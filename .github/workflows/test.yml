@@ -1,16 +1,20 @@
 name: ReviewHub
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
+    name: Test and package (${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -19,3 +23,43 @@ jobs:
       - run: npm run server
       - run: npm run package
       - run: node scripts/test-package.cjs
+      - name: Check packages and release version
+        if: runner.os == 'Linux'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must match package.json (v$version)"
+            exit 1
+          fi
+          unzip -tq reviewhub.vsix
+          test -s "reviewhub-server-$version.tgz"
+          sha256sum reviewhub.vsix "reviewhub-server-$version.tgz" > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: ReviewHub
+          if-no-files-found: error
+          path: |
+            reviewhub.vsix
+            reviewhub-server-*.tgz
+            SHA256SUMS
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ReviewHub
+      - name: Publish tested packages to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "ReviewHub $GITHUB_REF_NAME" \
+            --notes '在 Cursor 或 VS Code 的扩展面板中选择 Install from VSIX…，安装 reviewhub.vsix。独立部署服务端时再下载 .tgz。' \
+            reviewhub.vsix reviewhub-server-*.tgz SHA256SUMS

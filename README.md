@@ -21,7 +21,7 @@ ReviewHub 是一款在 **VS Code 和 Cursor** 中使用的 Git 代码审查工�
 ## 快速开始
 
 1. 在**仓库所在机器**准备 Git 和 Node.js 22.13+，建议使用 Node 24。首次体验可以只用本地审查和手动派发，无需安装 AI 工具或独立服务端。
-2. 在 VS Code 或 Cursor 的命令面板执行 **Extensions: Install from VSIX**，选择 `reviewhub.vsix`。从源码安装可先按[构建与验证](#构建与验证)生成安装包。
+2. 登录有仓库访问权限的 GitHub 账号，在 [最新发行版](https://github.com/HeavenKnows/ReviewHub/releases/latest) 的 **Assets** 中下载 `reviewhub.vsix`。在 Cursor 或 VS Code 按 `⌘⇧P`（Windows 和 Linux 用 `Ctrl+Shift+P`），执行 **Extensions: Install from VSIX…**，选中下载的文件。如果提示重新加载窗口，按提示操作。
 3. 打开受信任的 Git 工作区，执行 **ReviewHub: New Review**。如果想先看看项目结构，选择 **Module** 并指定一个目录，例如 `src`。
 4. 在左侧 **Review** 中打开文件。选中一段已保存的代码，右键选择 **ReviewHub: Add Comment**，输入意见并选定严重程度，再点 **Save**。这一步只保存草稿。
 5. 阅读完一个文件后执行 **Mark Reviewed**。下次可通过 **Switch Review** 返回这次审查。
@@ -108,6 +108,13 @@ reviewhub comments reopen COMMENT_ID
 - `comments resolve/reopen/edit` 走终端交互确认，MCP 不提供这些操作。Agent 协议和本地受信 UI 的权限边界详见部署文档。
 
 ## 构建与验证
+
+推送代码到 GitHub 后，[ReviewHub 工作流](https://github.com/HeavenKnows/ReviewHub/actions/workflows/test.yml) 会在 Linux、Windows 和 macOS 上测试并打包。仅在本地执行 `git commit` 不会触发云端构建。
+
+- **试用开发版**。打开对应提交的工作流运行记录，在 **Artifacts** 下载 `ReviewHub`，解压后安装其中的 `reviewhub.vsix`。
+- **发布正式版**。确认 `package.json` 和锁文件中的版本号已更新，将对应提交的 `v<版本号>` 标签推送到 GitHub。三个平台测试通过且标签与插件版本一致后，工作流会在 [Releases](https://github.com/HeavenKnows/ReviewHub/releases) 发布同一份 Linux 构建的插件、独立服务端包和 `SHA256SUMS`。普通分支推送不会创建发行版。
+
+也可以在本地构建和验证。
 
 ```sh
 npm ci --ignore-scripts
