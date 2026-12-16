@@ -1,11 +1,13 @@
 const path = require('node:path')
+const { readFileSync } = require('node:fs')
 const { execFileSync } = require('node:child_process')
 const assert = require('node:assert/strict')
 const fixture = require('../tests/fixture.cjs')()
 const { env, dir, repo } = fixture
 try {
   const archive = path.resolve('reviewhub-server-' + require('../package.json').version + '.tgz')
-  execFileSync('tar', ['-xzf', archive, '-C', dir])
+  // Let Node handle Unicode paths instead of passing them to Windows tar.
+  execFileSync('tar', ['-xzf', '-'], { cwd: dir, input: readFileSync(archive) })
   const cli = path.join(dir, 'package/dist/cli.js')
   function request(msg) {
     return JSON.parse(
