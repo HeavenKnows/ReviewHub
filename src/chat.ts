@@ -1,50 +1,163 @@
 import * as v from 'vscode'
 import { randomBytes } from 'node:crypto'
-import type { Task, Review } from './model'
-import { repairTurn } from './chatView'
+import type { Task, Review, FollowUp } from './model'
+import { repairTurn, repairQuestion } from './chatView'
+import { canContinue } from './followUp'
+import { ask } from './ask'
+import { AI, displayAI } from './providers'
+import { executableFor } from './projectAI'
+import { zh } from './labels'
 
+type Actions = {
+  open: (id: string, path?: string) => void
+  ai: () => AI
+  adjust: (request: FollowUp) => Promise<void>
+}
 export class FixChat implements v.Disposable {
   private panel?: v.WebviewPanel
   private id?: string
   private turns: ReturnType<typeof repairTurn>[] = []
+  private writable = false
   private ready = false
+  private focus?: string
+  private request?: AbortController
   constructor(
     private context: v.ExtensionContext,
-    private openDiff: (id: string, path: string) => void,
+    private actions: Actions,
   ) {}
   dispose() {
+    this.request?.abort()
     this.panel?.dispose()
     this.panel = undefined
     this.id = undefined
     this.turns = []
     this.ready = false
+    this.focus = undefined
   }
-  show(r: Review, tasks: Task[]) {
+  private publish() {
+    if (!this.ready || !this.panel) return
+    void this.panel.webview.postMessage({
+      type: 'turns',
+      turns: this.turns,
+      writable: this.writable,
+      focus: this.focus,
+    })
+    this.focus = undefined
+  }
+  show(r: Review, tasks: Task[], taskId?: string) {
     if (this.id !== r.id) this.dispose()
+    this.focus = taskId
     if (!this.panel) {
       const assets = v.Uri.joinPath(this.context.extensionUri, 'media')
       const panel = v.window.createWebviewPanel(
         'reviewhub.fixes',
         '修复对话 · ' + r.title,
-        { viewColumn: v.ViewColumn.Beside, preserveFocus: true },
+        { viewColumn: v.ViewColumn.Beside, preserveFocus: !taskId },
         { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [assets] },
       )
       this.panel = panel
       this.id = r.id
       this.ready = false
       const web = panel.webview
-      const listener = web.onDidReceiveMessage((msg) => {
-        if (panel !== this.panel || !msg) return
+      const root = r.root
+      let consent = '',
+        busy = false
+      const history: { scope: string; question: string; answer: string }[] = []
+      const send = (data: object) => {
+        if (this.panel === panel) void web.postMessage(data)
+      }
+      const listener = web.onDidReceiveMessage(async (msg) => {
+        if (this.panel !== panel || !msg) return
         if (msg.type === 'ready') {
           this.ready = true
-          void web.postMessage(this.turns)
+          this.publish()
+          return
         }
-        if (msg.type === 'diff' && typeof msg.id === 'string' && typeof msg.path === 'string')
-          this.openDiff(msg.id, msg.path)
+        if (msg.type === 'stop') {
+          this.request?.abort()
+          return
+        }
+        if (msg.type === 'diff' && typeof msg.id === 'string' && typeof msg.path === 'string') {
+          this.actions.open(msg.id, msg.path)
+          return
+        }
+        if (msg.type === 'raw' && typeof msg.id === 'string') {
+          this.actions.open(msg.id)
+          return
+        }
+        if (busy || !['ask', 'adjust'].includes(msg.type) || typeof msg.text !== 'string') return
+        const text = msg.text.trim()
+        const turn = this.turns.find((t) => t.id === msg.scope)
+        if (!text || text.length > 4000 || (!turn && msg.scope !== 'all')) {
+          send({ type: 'error', message: '请核对修复轮次并输入 1 至 4000 个字符。' })
+          return
+        }
+        busy = true
+        const dialog = history
+          .filter((x) => x.scope === msg.scope)
+          .slice(-4)
+          .map((x) => ({ question: x.question.slice(0, 800), answer: x.answer.slice(0, 2400) }))
+        try {
+          if (msg.type === 'adjust') {
+            if (!this.writable) throw Error('当前审查只能查看。')
+            await this.actions.adjust({
+              ...(turn ? { kind: 'round', taskId: turn.id } : { kind: 'all' }),
+              text,
+              ...(dialog.length ? { context: JSON.stringify(dialog).slice(0, 16000) } : {}),
+            })
+            send({ type: 'submitted' })
+            return
+          }
+          const ai = this.actions.ai()
+          const executable = executableFor(ai)
+          const key = JSON.stringify([ai, executable])
+          const request = new AbortController()
+          this.request = request
+          if (consent !== key) {
+            const ok = await v.window.showInformationMessage(
+              '使用 ' + displayAI(ai) + ' 讨论修复结果？',
+              {
+                modal: true,
+                detail:
+                  '会发送本次问题、所选修复记录摘要和近期问答。AI 可只读检索当前仓库，可能产生费用。\n' +
+                  root,
+              },
+              '发送',
+            )
+            if (!ok || request.signal.aborted) throw Error('未发送。')
+            consent = key
+          }
+          const answer = await ask(
+            executable,
+            root,
+            repairQuestion(turn ? [turn] : this.turns, text, dialog),
+            AbortSignal.any([request.signal, AbortSignal.timeout(180000)]),
+            (message) => send({ type: 'progress', message }),
+            undefined,
+            ai,
+          )
+          history.push({ scope: msg.scope, question: text, answer })
+          if (history.length > 12) history.shift()
+          send({ type: 'answer', question: text, answer, scope: msg.scope })
+        } catch (e) {
+          send({
+            type: 'error',
+            message: this.request?.signal.aborted
+              ? '已停止。'
+              : e instanceof Error
+                ? zh(e.message)
+                : '请求失败。',
+          })
+        } finally {
+          busy = false
+          if (panel === this.panel) this.request = undefined
+        }
       })
       panel.onDidDispose(() => {
         listener.dispose()
         if (this.panel === panel) {
+          this.request?.abort()
+          this.request = undefined
           this.panel = undefined
           this.turns = []
           this.ready = false
@@ -57,15 +170,25 @@ export class FixChat implements v.Disposable {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${asset('fixes.css')}"></head>
 <body><main aria-label="修复记录"></main>
+<section id="discussion" aria-live="polite"></section>
+<form hidden>
+<div class="scope"><select id="scope" aria-label="选择修复范围"></select><span id="count" class="meta"></span></div>
+<textarea rows="2" maxlength="4000" aria-label="讨论或调整修复" placeholder="询问修复思路，或说明还需要怎样调整…"></textarea>
+<div class="controls"><span role="status" id="hint" class="meta"></span><button type="submit" id="ask">只读提问</button><button type="button" id="adjust">继续修复</button></div>
+</form>
 <script nonce="${nonce}" src="${asset('fixes.js')}"></script></body></html>`
-    } else this.panel.reveal(this.panel.viewColumn, true)
+    } else this.panel.reveal(this.panel.viewColumn, !taskId)
     this.update(r, tasks)
   }
   update(r: Review, tasks: Task[]) {
     if (!this.panel || this.id !== r.id) return
-    const turns = tasks.filter((t) => t.mode !== 'manual').map(repairTurn)
-    if (JSON.stringify(turns) === JSON.stringify(this.turns)) return
+    const available = new Map(r.comments.filter(canContinue).map((c) => [c.id, c.revision]))
+    const turns = tasks.map((t) => repairTurn(t, available))
+    const writable = r.status === 'active' && !r.readOnly
+    if (!this.focus && writable === this.writable && JSON.stringify(turns) === JSON.stringify(this.turns))
+      return
     this.turns = turns
-    if (this.ready) void this.panel.webview.postMessage(turns)
+    this.writable = writable
+    this.publish()
   }
 }

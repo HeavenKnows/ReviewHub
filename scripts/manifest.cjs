@@ -24,6 +24,8 @@ const titles = {
   fixEdit: '保存修改并立即修复',
   cancelEdit: '取消',
   commitReply: '回复',
+  commitReplyFix: '回复并修复',
+  replyFix: '回复并修复',
   comments: '查看评论',
   comment: '添加评论',
   markRange: '选取评论范围（起点或终点）',
@@ -116,14 +118,14 @@ p.contributes = {
         key: 'ctrl+enter',
         mac: 'cmd+enter',
         command: command('submitFix'),
-        when: 'reviewhub.canAdd && !commentIsEmpty && commentThreadIsEmpty',
+        when: 'reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || (commentThread == followable && !comment))',
       },
       {
         key: 'ctrl+enter',
         mac: 'cmd+enter',
         command: command('submitFix'),
         args: 'edit',
-        when: 'reviewhub.canAdd && !commentIsEmpty && comment == reviewhubEditing',
+        when: 'reviewhub.canAdd && !commentIsEmpty && (comment == reviewhubEditing || comment == reviewhubReplyFix)',
       },
     ].map((binding) => ({
       ...binding,
@@ -210,10 +212,11 @@ p.contributes = {
     ),
     'scm/title': menu('working', 'scmProvider == git', 'reviewhub'),
     'comments/commentThread/context': [
+      ...menu('reply replyFix', 'commentController == reviewhub && commentThread == followable', 'inline'),
       ...menu('save askRange send', 'commentController == reviewhub && !commentThread', 'inline'),
       ...menu(
         'reply',
-        'commentController == reviewhub && (commentThread == saved || commentThread == aiPending)',
+        'commentController == reviewhub && (commentThread == saved || commentThread == resolved || commentThread == aiPending)',
         'inline',
       ),
     ],
@@ -229,6 +232,11 @@ p.contributes = {
         'inline',
       ),
       ...menu(
+        'commitReply commitReplyFix cancelEdit',
+        'commentController == reviewhub && comment == reviewhubReplyFix',
+        'inline',
+      ),
+      ...menu(
         'commitReply cancelEdit',
         'commentController == reviewhub && comment == reviewhubReply',
         'inline',
@@ -236,10 +244,11 @@ p.contributes = {
     ],
     'comments/commentThread/title': [
       ...menu(
-        'edit resolve reopen',
-        'commentController == reviewhub && commentThread == saved',
+        'edit resolve',
+        'commentController == reviewhub && (commentThread == saved || commentThread == followable)',
         'navigation',
       ),
+      ...menu('edit reopen', 'commentController == reviewhub && commentThread == resolved', 'navigation'),
       ...menu(
         'accept edit delete',
         'commentController == reviewhub && commentThread == aiPending',
@@ -247,7 +256,7 @@ p.contributes = {
       ),
     ],
     commandPalette: menu(
-      'save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply',
+      'save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply commitReplyFix replyFix',
       'false',
       'reviewhub',
     ),

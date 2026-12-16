@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -176,6 +176,16 @@
       {
         "command": "reviewhub.commitReply",
         "title": "回复",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.commitReplyFix",
+        "title": "回复并修复",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.replyFix",
+        "title": "回复并修复",
         "category": "ReviewHub"
       },
       {
@@ -392,14 +402,14 @@
         "key": "ctrl+enter",
         "mac": "cmd+enter",
         "command": "reviewhub.submitFix",
-        "when": "commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible && reviewhub.canAdd && !commentIsEmpty && commentThreadIsEmpty"
+        "when": "commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible && reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || (commentThread == followable && !comment))"
       },
       {
         "key": "ctrl+enter",
         "mac": "cmd+enter",
         "command": "reviewhub.submitFix",
         "args": "edit",
-        "when": "commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible && reviewhub.canAdd && !commentIsEmpty && comment == reviewhubEditing"
+        "when": "commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible && reviewhub.canAdd && !commentIsEmpty && (comment == reviewhubEditing || comment == reviewhubReplyFix)"
       }
     ],
     "configuration": {
@@ -727,6 +737,16 @@
       ],
       "comments/commentThread/context": [
         {
+          "command": "reviewhub.reply",
+          "when": "commentController == reviewhub && commentThread == followable",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.replyFix",
+          "when": "commentController == reviewhub && commentThread == followable",
+          "group": "inline@1"
+        },
+        {
           "command": "reviewhub.save",
           "when": "commentController == reviewhub && !commentThread",
           "group": "inline@0"
@@ -743,7 +763,7 @@
         },
         {
           "command": "reviewhub.reply",
-          "when": "commentController == reviewhub && (commentThread == saved || commentThread == aiPending)",
+          "when": "commentController == reviewhub && (commentThread == saved || commentThread == resolved || commentThread == aiPending)",
           "group": "inline@0"
         }
       ],
@@ -775,6 +795,21 @@
         },
         {
           "command": "reviewhub.commitReply",
+          "when": "commentController == reviewhub && comment == reviewhubReplyFix",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.commitReplyFix",
+          "when": "commentController == reviewhub && comment == reviewhubReplyFix",
+          "group": "inline@1"
+        },
+        {
+          "command": "reviewhub.cancelEdit",
+          "when": "commentController == reviewhub && comment == reviewhubReplyFix",
+          "group": "inline@2"
+        },
+        {
+          "command": "reviewhub.commitReply",
           "when": "commentController == reviewhub && comment == reviewhubReply",
           "group": "inline@0"
         },
@@ -787,18 +822,23 @@
       "comments/commentThread/title": [
         {
           "command": "reviewhub.edit",
-          "when": "commentController == reviewhub && commentThread == saved",
+          "when": "commentController == reviewhub && (commentThread == saved || commentThread == followable)",
           "group": "navigation@0"
         },
         {
           "command": "reviewhub.resolve",
-          "when": "commentController == reviewhub && commentThread == saved",
+          "when": "commentController == reviewhub && (commentThread == saved || commentThread == followable)",
           "group": "navigation@1"
         },
         {
+          "command": "reviewhub.edit",
+          "when": "commentController == reviewhub && commentThread == resolved",
+          "group": "navigation@0"
+        },
+        {
           "command": "reviewhub.reopen",
-          "when": "commentController == reviewhub && commentThread == saved",
-          "group": "navigation@2"
+          "when": "commentController == reviewhub && commentThread == resolved",
+          "group": "navigation@1"
         },
         {
           "command": "reviewhub.accept",
@@ -881,6 +921,16 @@
           "command": "reviewhub.commitReply",
           "when": "false",
           "group": "reviewhub@12"
+        },
+        {
+          "command": "reviewhub.commitReplyFix",
+          "when": "false",
+          "group": "reviewhub@13"
+        },
+        {
+          "command": "reviewhub.replyFix",
+          "when": "false",
+          "group": "reviewhub@14"
         }
       ]
     }

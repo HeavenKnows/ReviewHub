@@ -57,6 +57,11 @@ fs.appendFileSync(path.join(repo, 'src/中文.ts'), '// pending change\r\n')
 const r = f.create([{ kind: 'directory', path: 'src' }]),
   c = f.comment(r)
 f.rpc('comment.reply', c.id, { body: '回复', human: true })
+const task = f.rpc('enqueue', r.id)
+f.rpc('task.claim', task.id, { agent: 'fixture' })
+fs.appendFileSync(path.join(repo, 'src/中文.ts'), '// fixture repair\r\n')
+f.rpc('task.report', task.id, { result: f.report(task) })
+env.RH_TEST_TASK = task.id
 env.RH_TEST_RESULT = path.join(dir, 'result.json')
 env.RH_TEST_COMMENT = c.id
 env.RH_TEST_REVIEW = r.id
@@ -98,7 +103,7 @@ const state = f.rpc('state', r.id)
 if (!state.review.files.find((f) => f.path === 'src/中文.ts' && f.progress === 'reviewed'))
   throw Error('Mark reviewed failed')
 console.log('Reviewed state persisted')
-if (state.review.comments.length !== 2 || state.tasks.length)
+if (state.review.comments.length !== 2 || state.tasks.length !== 1)
   throw Error('Question created a comment or repair task')
 const edited = state.review.comments.find((x) => x.id === c.id)
 if (!edited.body.includes('补充') || !edited.replies.some((x) => x.body === '行内回复'))

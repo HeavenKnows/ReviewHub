@@ -59,8 +59,19 @@ exports.run = async () => {
   )
   const refs = await exec('vscode.executeReferenceProvider', doc.uri, pos)
   assert.ok(refs.length >= 2, 'Missing references')
+  const codeColumn = v.window.activeTextEditor.viewColumn
+  await exec('reviewhub.status', { id: process.env.RH_TEST_TASK })
+  await pause(500)
+  assert.match(v.window.tabGroups.activeTabGroup.activeTab.label, /^修复对话 · /)
+  const panelColumn = v.window.tabGroups.activeTabGroup.viewColumn
+  assert.notEqual(panelColumn, codeColumn)
   await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
   const ed = v.window.activeTextEditor
+  assert.equal(ed.viewColumn, codeColumn)
+  assert.match(
+    v.window.tabGroups.all.find((g) => g.viewColumn === panelColumn).activeTab.label,
+    /^修复对话 · /,
+  )
   assert.equal(ed.document.getText(ed.selection), '😀中文')
   const inline = () => v.workspace.textDocuments.filter((d) => d.uri.scheme === 'comment')
   for (let i = 0; i < 30 && !inline().some((d) => !d.uri.authority); i++) await pause(100)
@@ -167,7 +178,9 @@ exports.run = async () => {
   const ready = () => v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问 AI · 中文.ts'))
   for (let i = 0; i < 40 && !ready(); i++) await pause(150)
   assert.ok(ready(), 'Ask AI webview failed to load')
-  await v.window.showTextDocument(ed.document)
+  await exec('reviewhub.source', { path: 'src/中文.ts' })
+  assert.equal(v.window.activeTextEditor.viewColumn, codeColumn)
+  assert.ok(v.window.tabGroups.all.some((g) => g.activeTab?.label === '问 AI · 中文.ts'))
   await exec('reviewhub.ask', ed.document.uri)
   await pause(300)
   assert.equal(
@@ -207,6 +220,7 @@ exports.run = async () => {
       selection: '😀中文',
       diff: true,
       askPanel: true,
+      taskAndCodeColumns: true,
       modulePicker: true,
     }),
   )

@@ -261,3 +261,126 @@ footer {
     padding: 5px 0;
   }
 }
+body {
+  padding-bottom: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+main,
+form,
+#discussion {
+  width: 100%;
+  max-width: 830px;
+  margin: 0 auto;
+}
+main {
+  flex: 1;
+}
+button,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+.raw {
+  font-size: 11px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.raw:hover {
+  color: var(--accent);
+}
+.adjustment {
+  padding: 10px 14px;
+  border-radius: 7px;
+  background: var(--vscode-textBlockQuote-background);
+  margin: 12px 0;
+}
+.adjustment strong {
+  font-size: 12px;
+  color: var(--accent);
+}
+.reply.answer {
+  border-color: var(--accent);
+}
+#discussion article {
+  padding: 14px 2px;
+}
+form {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 0 14px;
+  background: var(--vscode-editor-background);
+  border-top: 1px solid var(--line);
+}
+.scope,
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scope {
+  justify-content: space-between;
+}
+select,
+textarea {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 6px;
+}
+select {
+  font-size: 12px;
+  padding: 3px 5px;
+  max-width: 100%;
+}
+textarea {
+  display: block;
+  resize: vertical;
+  width: 100%;
+  min-height: 62px;
+  max-height: 25vh;
+  padding: 8px 10px;
+  margin: 8px 0;
+}
+#hint {
+  margin-right: auto;
+  flex: 1 1 105px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.controls button {
+  cursor: pointer;
+  padding: 5px 11px;
+  border-radius: 5px;
+  background: var(--vscode-button-secondaryBackground);
+  border: 0;
+  color: var(--vscode-button-secondaryForeground);
+}
+#adjust {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+.controls button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+#adjust:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+.controls button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 420px) {
+  #hint {
+    flex-basis: 100%;
+  }
+  .controls {
+    justify-content: flex-end;
+  }
+}

@@ -37,6 +37,8 @@ export const frozen = z.strictObject({
   path: relativePath,
   range,
   selectedText: z.string(),
+  originalHash: z.string().optional(),
+  discussion: z.array(z.strictObject({ author: z.enum(['human', 'agent']), body: z.string() })).optional(),
   contentHash: z.string(),
   body: z.string().trim().min(1).max(32768),
   severity: z.enum(['note', 'warning', 'blocking']),
@@ -53,6 +55,13 @@ export const aiReport = z.strictObject({
     }),
   ),
 })
+export const followUpSchema = z.strictObject({
+  kind: z.enum(['thread', 'round', 'all']),
+  taskId: z.string().uuid().optional(),
+  text: z.string().trim().min(1).max(32768),
+  context: z.string().max(16000).optional(),
+})
+export type FollowUp = z.infer<typeof followUpSchema>
 export const taskSchema = z.strictObject({
   schemaVersion: z.literal(1),
   taskId: z.string(),
@@ -66,6 +75,7 @@ export const taskSchema = z.strictObject({
     includeRelated: z.literal(true).optional(),
   }),
   comments: z.array(frozen).min(1),
+  followUp: followUpSchema.optional(),
 })
 export const reportSchema = z.strictObject({
   schemaVersion: z.literal(1),

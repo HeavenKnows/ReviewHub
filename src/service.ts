@@ -1,6 +1,6 @@
 import { Tasks, markdown } from './tasks'
 import { run } from './runner'
-import { check } from './model'
+import { check, followUpSchema } from './model'
 import { identify, safePath, scopePaths } from './git'
 import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
@@ -124,7 +124,17 @@ export function execute(core: Tasks, q: Request, root?: string) {
         return comment
       }
       case 'enqueue':
-        return core.enqueue(id, q.ids, q.mode, q.key, q.allow, q.expected, q.ai)
+        if (q.followUp !== undefined) check(q.human === true, 'Requires human review')
+        return core.enqueue(
+          id,
+          q.ids,
+          q.mode,
+          q.key,
+          q.allow,
+          q.expected,
+          q.ai,
+          q.followUp === undefined ? undefined : followUpSchema.parse(q.followUp),
+        )
       case 'tasks':
         return core.tasks(id)
       case 'task.get':

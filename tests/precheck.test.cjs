@@ -134,8 +134,21 @@ test('Keyboard commands stay scoped to ReviewHub and immediate fix is separate f
   assert.equal(editor.find((k) => k.key === 'ctrl+enter').command, 'reviewhub.submitFix')
   assert.equal(new Set(bindings.map((k) => k.key)).size, 5)
   assert.ok(bindings.every((k) => k.when.includes('reviewhub.canComment')))
-  const actions = contributes.menus['comments/commentThread/context'].map((x) => x.command)
-  assert.deepEqual(actions, ['reviewhub.save', 'reviewhub.askRange', 'reviewhub.send', 'reviewhub.reply'])
+  const actions = contributes.menus['comments/commentThread/context']
+    .filter((x) => x.when.includes('!commentThread'))
+    .map((x) => x.command)
+  assert.deepEqual(actions, ['reviewhub.save', 'reviewhub.askRange', 'reviewhub.send'])
+  const followActions = (menu, match) =>
+    contributes.menus[menu].filter((x) => x.when.includes(match)).map((x) => x.command)
+  assert.deepEqual(followActions('comments/commentThread/context', 'followable'), [
+    'reviewhub.reply',
+    'reviewhub.replyFix',
+  ])
+  assert.deepEqual(followActions('comments/comment/context', 'reviewhubReplyFix'), [
+    'reviewhub.commitReply',
+    'reviewhub.commitReplyFix',
+    'reviewhub.cancelEdit',
+  ])
   const context = contributes.menus['editor/context'].map((x) => x.command)
   for (const name of ['comment', 'compose', 'ask', 'askRange'])
     assert.ok(!context.includes('reviewhub.' + name))

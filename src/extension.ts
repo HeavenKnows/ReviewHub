@@ -12,10 +12,11 @@ import {
 } from './repository'
 import { ProjectAI, generateReport, executableFor } from './projectAI'
 import { defaultAI, displayAI, displayModel } from './providers'
+import { canContinue, followTargets } from './followUp'
 import { FixChat } from './chat'
 import { Standards } from './standards'
 import { QuestionPanel } from './questions'
-import type { Review, Task, Comment, Range, Scope } from './model'
+import type { Review, Task, Comment, Range, Scope, FollowUp } from './model'
 
 type Item = {
   kind: string
@@ -52,9 +53,20 @@ export function activate(context: v.ExtensionContext) {
   const controller = v.comments.createCommentController('reviewhub', 'ReviewHub')
   const standards = new Standards(context)
   const projectAI = new ProjectAI(context)
-  const chat = new FixChat(context, (taskId, file) => {
-    const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
-    if (task?.changes?.some((c) => c.path === file)) void diff(file, task).catch(fail)
+  const chat = new FixChat(context, {
+    open(taskId, file) {
+      const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
+      if (!task) return
+      if (file === undefined) void showCode(virtual('task.json', JSON.stringify(task, null, 2))).catch(fail)
+      else if (task.changes?.some((c) => c.path === file)) void diff(file, task).catch(fail)
+    },
+    ai: () => projectAI.get(review()) ?? defaultAI,
+    async adjust(request) {
+      const current = review()
+      const targets = followTargets(current, tasks, request.taskId)
+      ensure(targets.length, '本轮没有可继续修复的评论。已解决的评论请先重新打开。')
+      await dispatch(targets, false, request)
+    },
   })
   context.subscriptions.push(standards, chat)
   controller.options = {
@@ -260,6 +272,31 @@ export function activate(context: v.ExtensionContext) {
       canComment(u)
     void cmd.executeCommand('setContext', 'reviewhub.canComment', available)
   }
+  let lastCodeColumn = active()?.viewColumn
+  function codeColumn() {
+    const groups = win.tabGroups.all.filter((g) => !(g.activeTab?.input instanceof v.TabInputWebview))
+    return (
+      groups.find((g) => g.viewColumn === lastCodeColumn)?.viewColumn ??
+      groups.find((g) => g.activeTab?.input instanceof v.TabInputText)?.viewColumn ??
+      groups[0]?.viewColumn ??
+      v.ViewColumn.Beside
+    )
+  }
+  async function showCode(u: v.Uri) {
+    return win.showTextDocument(u, { viewColumn: codeColumn(), preview: true })
+  }
+  const authorIcon = (name: string) => v.Uri.joinPath(context.extensionUri, 'media', name + '.svg')
+  const humanAuthor = { name: '我', iconPath: authorIcon('reviewer') }
+  const aiAuthor = { name: 'AI 修复', iconPath: authorIcon('assistant') }
+  function resultBody(text: string) {
+    const out = new v.MarkdownString()
+    // Restrict model formatting to inline code and keep links and commands inert.
+    for (const [i, part] of text.split(/`([^`\r\n]+)`/g).entries()) {
+      if (i % 2) out.appendMarkdown('`' + part + '`')
+      else out.appendText(part)
+    }
+    return out
+  }
   const rendered = new WeakMap<v.CommentThread, string>()
   type InlineComment = v.Comment & { id: string; revision: number }
   function renderThread(thread: v.CommentThread, c: Comment, mode?: 'edit' | 'reply') {
@@ -272,10 +309,20 @@ export function activate(context: v.ExtensionContext) {
       !r?.readOnly &&
       !c.ai?.pending &&
       !['historical', 'outdated', 'ambiguous'].includes(a.status)
-    thread.contextValue = c.ai?.pending ? 'aiPending' : 'saved'
+    const continuable = editable && !r?.readOnly && canContinue(c)
+    thread.contextValue = !editable
+      ? 'closed'
+      : c.ai?.pending
+        ? 'aiPending'
+        : c.status === 'resolved'
+          ? 'resolved'
+          : continuable
+            ? 'followable'
+            : 'saved'
     thread.label = [
-      zh(c.severity),
+      ...(c.severity === 'note' ? [] : [zh(c.severity)]),
       c.ai?.pending ? 'AI 待确认' : zh(c.status),
+      ...(c.replies.length ? [c.replies.length + ' 条回复'] : []),
       ...(['ambiguous', 'outdated'].includes(a.status) ? ['原始代码 · ' + zh(a.status)] : []),
     ].join(' · ')
     thread.state = c.status === 'resolved' ? v.CommentThreadState.Resolved : v.CommentThreadState.Unresolved
@@ -283,27 +330,34 @@ export function activate(context: v.ExtensionContext) {
     const first: InlineComment = {
       id: c.id,
       revision: c.revision,
-      author: { name: c.ai ? 'AI 初审' : '审查人' },
+      author: c.ai ? { ...aiAuthor, name: 'AI 初审' } : humanAuthor,
       body: c.ai && mode !== 'edit' ? c.body + '\n\n依据 · ' + c.ai.document + ' · ' + c.ai.rule : c.body,
       mode: mode === 'edit' ? v.CommentMode.Editing : v.CommentMode.Preview,
       contextValue: mode === 'edit' ? (fixable ? 'reviewhubEditing' : 'reviewhubEditOnly') : undefined,
     }
     const comments: v.Comment[] = [
       first,
-      ...c.replies.map((x) => ({
-        author: { name: zh(x.author) },
-        body: x.body,
-        mode: v.CommentMode.Preview,
-      })),
+      ...c.replies.map((x) => {
+        const result = x.author === 'agent' && /^(fixed|partial|blocked|not_addressed) · /.exec(x.body)
+        return {
+          author: x.author === 'human' ? humanAuthor : aiAuthor,
+          label: result ? zh(result[1]) : undefined,
+          body: result ? resultBody(x.body.slice(result[0].length)) : x.body,
+          mode: v.CommentMode.Preview,
+        }
+      }),
     ]
     if (mode === 'reply') {
       const reply: InlineComment = {
         id: c.id,
         revision: c.revision,
-        author: { name: '回复' },
+        author: { ...humanAuthor, name: '补充意见' },
+        label: continuable
+          ? (process.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+Enter 回复并修复'
+          : undefined,
         body: '',
         mode: v.CommentMode.Editing,
-        contextValue: 'reviewhubReply',
+        contextValue: continuable ? 'reviewhubReplyFix' : 'reviewhubReply',
       }
       comments.push(reply)
     }
@@ -494,6 +548,7 @@ export function activate(context: v.ExtensionContext) {
       }
     }
     updateStatus(r)
+    if (index >= 0) chat.update(r, tasks)
     syncThreads()
   }
   async function reload(
@@ -623,12 +678,24 @@ export function activate(context: v.ExtensionContext) {
         'tasklist',
         [...tasks]
           .reverse()
-          .map((t) =>
+          .map((t, index) =>
             item(
               'task',
-              zh(t.mode) + ' · ' + t.payload.comments.length + ' 条评论',
-              t.warnings.length ? 'warning' : 'tasklist',
-              { id: t.id, detail: zh(t.state) + ' · ' + t.id.slice(0, 8), action: 'status' },
+              '第 ' +
+                (tasks.length - index) +
+                ' 轮 · ' +
+                (t.payload.followUp ? '继续修复' : zh(t.mode)) +
+                ' · ' +
+                t.payload.comments.length +
+                ' 条评论',
+              t.state === 'succeeded'
+                ? 'pass'
+                : t.state === 'running'
+                  ? 'sync'
+                  : t.state === 'queued'
+                    ? 'clock'
+                    : 'warning',
+              { id: t.id, detail: t.state === 'succeeded' ? '待验收' : zh(t.state), action: 'status' },
             ),
           ),
       ),
@@ -809,14 +876,19 @@ export function activate(context: v.ExtensionContext) {
     )
   }
   async function diff(p: string, t?: Task) {
+    const reviewId = review().id
     const d = await rpc('compare', { path: p, taskId: t?.id })
+    ensure(r?.id === reviewId, '审查已切换。')
     const left = virtual(p, d.before),
       right = virtual(p, d.after)
     if (!t) {
       virtualSources.set(left.toString(), { id: review().id, path: d.originalPath, historical: true })
       virtualSources.set(right.toString(), { id: review().id, path: p, historical: false })
     }
-    await cmd.executeCommand('vscode.diff', left, right, (t ? '修复' : '审查') + ' · ' + p)
+    await cmd.executeCommand('vscode.diff', left, right, (t ? '修复' : '审查') + ' · ' + p, {
+      viewColumn: codeColumn(),
+      preview: true,
+    })
     syncThreads()
   }
   async function open(p: string) {
@@ -830,10 +902,10 @@ export function activate(context: v.ExtensionContext) {
       ensure(current.id === r?.id, '审查已切换。')
       const u = virtual(p, before)
       virtualSources.set(u.toString(), { id: current.id, path: p, historical: true })
-      return win.showTextDocument(u)
+      return showCode(u)
     }
     await rpc('validate', { path: p })
-    return win.showTextDocument(uri(p))
+    return showCode(uri(p))
   }
   async function browse(entry: RepositoryEntry) {
     const current = review()
@@ -843,12 +915,12 @@ export function activate(context: v.ExtensionContext) {
       ensure(r?.id === current.id, '审查已切换。')
       const u = virtual(entry.path, text)
       virtualSources.set(u.toString(), { id: current.id, path: entry.path, historical: false })
-      return win.showTextDocument(u)
+      return showCode(u)
     }
     const target = uri(entry.path)
     await rpc('validate', { path: entry.path })
     ensure(r?.id === current.id, '审查已切换。')
-    return win.showTextDocument(target, { preview: true })
+    return showCode(target)
   }
   async function findFile() {
     const choices = (repository?.files ?? []).map((entry) => ({
@@ -865,7 +937,7 @@ export function activate(context: v.ExtensionContext) {
   const questions = new QuestionPanel(context, async (p, line, column) => {
     ensure(sources.has(p), '引用超出可用源码范围。')
     await rpc('validate', { path: p })
-    const editor = await win.showTextDocument(uri(p), { viewColumn: column, preview: true })
+    const editor = await win.showTextDocument(uri(p), { viewColumn: codeColumn(), preview: true })
     const pos = editor.document.validatePosition(new v.Position(line - 1, 0))
     editor.selection = new v.Selection(pos, pos)
     editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.InCenterIfOutsideViewport)
@@ -930,16 +1002,20 @@ export function activate(context: v.ExtensionContext) {
       if (r?.id === t.reviewId) await reload()
     }
   }
-  async function dispatch(comments: Comment[], manual = false) {
+  async function dispatch(comments: Comment[], manual = false, followUp?: FollowUp) {
     ensure(comments.length, '没有待修复的草稿。')
     const target = review()
     ensure(target.status === 'active' && !target.readOnly, '只有进行中的工作树审查可以修复。')
     const ai = manual ? undefined : (projectAI.get(target) ?? (await projectAI.configure(target)))
-    if (!manual && !ai) return
+    if (!manual && !ai) {
+      ensure(!followUp, '未设置项目 AI，未发送补充意见。')
+      return
+    }
     ensure(target.id === r?.id, '审查已切换。')
     const t: Task = await rpc('enqueue', {
       id: target.id,
       ids: comments.map((c) => c.id),
+      ...(followUp ? { human: true, followUp } : {}),
       expected: comments.map((c) => ({
         id: c.id,
         revision: c.revision,
@@ -1001,8 +1077,14 @@ export function activate(context: v.ExtensionContext) {
   async function save(kind: string, input?: v.CommentReply) {
     if (input && kind === 'save' && consumeFix(input.text)) kind = 'send'
 
-    if (kind === 'reply') ensure(input && threads.has(input.thread), '评论已变化，请重新打开讨论。')
+    if (kind === 'reply' || kind === 'replyFix')
+      ensure(input && threads.has(input.thread), '评论已变化，请重新打开讨论。')
     if (input?.thread && threads.has(input.thread)) {
+      if (kind === 'replyFix' || (kind === 'reply' && consumeFix(input.text))) {
+        const c = review().comments.find((c) => c.id === threads.get(input.thread))
+        ensure(c && canContinue(c) && input.text.trim(), '请填写补充意见并确认评论仍可修复。')
+        return dispatch([c], false, { kind: 'thread', text: input.text.trim() })
+      }
       const data = await rpc('comment.reply', {
         id: threads.get(input.thread),
         body: input.text,
@@ -1081,6 +1163,16 @@ export function activate(context: v.ExtensionContext) {
     const thread = [...threads.keys()].find((t) => t.comments.includes(input))
     ensure(thread && c && input.mode === v.CommentMode.Editing, '评论已变化，请重新打开。')
     const body = String(input.body)
+    if (k === 'commitReplyFix' || (k === 'commitReply' && consumeFix(body, true))) {
+      ensure(
+        input.contextValue === 'reviewhubReplyFix' &&
+          c.revision === input.revision &&
+          canContinue(c) &&
+          body.trim(),
+        '请填写补充意见并确认评论仍可修复。',
+      )
+      return dispatch([c], false, { kind: 'thread', text: body.trim() })
+    }
     const immediate = k === 'fixEdit' || (k === 'applyEdit' && consumeFix(body, true))
     rendered.delete(thread)
     if (k === 'cancelEdit' || (k === 'commitReply' && !body.trim())) {
@@ -1281,10 +1373,11 @@ export function activate(context: v.ExtensionContext) {
     }
     // Editor menus may supply a URI. Only thread actions supply a CommentReply.
     if (k === 'submitFix') return submitFix(x === 'edit')
-    if (['applyEdit', 'fixEdit', 'cancelEdit', 'commitReply'].includes(k)) return finishEdit(k, x)
+    if (['applyEdit', 'fixEdit', 'cancelEdit', 'commitReply', 'commitReplyFix'].includes(k))
+      return finishEdit(k, x)
     if (k === 'comment') return commentShortcut('compose')
     if (k === 'reanchor') return save(k)
-    if (['save', 'send', 'reply'].includes(k)) return save(k, x)
+    if (['save', 'send', 'reply', 'replyFix'].includes(k)) return save(k, x)
     if (k === 'ask') return askSelection()
     if (k === 'askRange') {
       ensure(x?.thread && !threads.has(x.thread), '请在新圈选的代码范围内提问。')
@@ -1339,7 +1432,7 @@ export function activate(context: v.ExtensionContext) {
             historical: true,
             originalComment: c.id,
           })
-          editor = await win.showTextDocument(u)
+          editor = await showCode(u)
           syncThreads()
         } else if (current.readOnly || a.status === 'historical') {
           const f = current.files.find((f) => f.path === a.path || f.from === a.path)
@@ -1348,7 +1441,7 @@ export function activate(context: v.ExtensionContext) {
           const historical = a.status === 'historical'
           const u = virtual(a.path, historical ? compare.before : compare.after)
           virtualSources.set(u.toString(), { id: current.id, path: a.path, historical })
-          editor = await win.showTextDocument(u)
+          editor = await showCode(u)
           syncThreads()
         } else editor = await open(a.path)
         ensure(
@@ -1396,7 +1489,7 @@ export function activate(context: v.ExtensionContext) {
     if (['fix', 'status', 'copy', 'export', 'cancel', 'run'].includes(k)) {
       const t = await selectTask(x)
       if (!t) return
-      if (k === 'status') return win.showTextDocument(virtual('task.json', JSON.stringify(t, null, 2)))
+      if (k === 'status') return chat.show(current, tasks, t.id)
       if (k === 'fix') {
         ensure(t.changes?.length, '未检测到改动。')
         const file = await win.showQuickPick(
@@ -1480,7 +1573,16 @@ export function activate(context: v.ExtensionContext) {
           return await command(name.split('.')[1], args[0], args[1])
         } catch (e) {
           // A resolved comment-form action clears the input, including on validation errors.
-          if (name === 'reviewhub.askRange') throw e
+          if (
+            [
+              'reviewhub.askRange',
+              'reviewhub.commitReplyFix',
+              'reviewhub.replyFix',
+              'reviewhub.reply',
+              'reviewhub.commitReply',
+            ].includes(name)
+          )
+            throw e
           fail(e)
         }
       }),
@@ -1521,6 +1623,7 @@ export function activate(context: v.ExtensionContext) {
       }
     }),
     win.onDidChangeActiveTextEditor((e) => {
+      if (e?.viewColumn && e.document.uri.scheme !== 'comment') lastCodeColumn = e.viewColumn
       editorContext(e)
       revealActive(e)
       void decorate(e).catch(fail)

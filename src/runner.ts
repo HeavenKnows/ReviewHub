@@ -82,7 +82,7 @@ export async function run(core: Tasks, id: string, progress?: (message: string) 
       .map((x) =>
         x.payload.comments.slice(0, 8).map((c) => ({
           path: c.path,
-          request: c.body.slice(0, 300),
+          request: (x.payload.followUp?.text ?? c.body).slice(0, 300),
           result: x.report!.comments.find((y) => y.commentId === c.id)?.report.slice(0, 400),
         })),
       )
