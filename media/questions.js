@@ -5,6 +5,7 @@ const input = el('textarea'),
   statusLine = el('#status'),
   send = el('#send')
 let busy = false,
+  inline = false,
   submitted = ''
 function node(tag, text) {
   const x = document.createElement(tag)
@@ -60,6 +61,7 @@ el('form').onsubmit = (e) => {
     api.postMessage({ type: 'stop' })
     return
   }
+  inline = false
   submitted = input.value.trim()
   if (!submitted) return
   setBusy(true, '正在准备问题…')
@@ -83,7 +85,11 @@ window.addEventListener('message', ({ data: m }) => {
     case 'source':
       el('#location').textContent = label(m.source)
       el('#preview').textContent = m.source.text
-      input.focus()
+      if (m.question) {
+        inline = true
+        submitted = m.question
+        setBusy(true, '正在准备问题…')
+      } else input.focus()
       break
     case 'clear':
       turns.replaceChildren()
@@ -91,7 +97,7 @@ window.addEventListener('message', ({ data: m }) => {
       setBusy(false, '上下文已清空')
       break
     case 'pending':
-      input.value = ''
+      if (!inline) input.value = ''
       addTurn('你 · ' + label(m.source), m.text)
       statusLine.textContent = '正在分析选区…'
       break
@@ -103,7 +109,8 @@ window.addEventListener('message', ({ data: m }) => {
       setBusy(false, '最近 6 轮对话将用于追问')
       break
     case 'error':
-      input.value = submitted
+      if (!inline || !input.value) input.value = submitted
+      else if (m.cancelled) addTurn('未发送的问题', submitted)
       setBusy(false, m.message)
       break
   }

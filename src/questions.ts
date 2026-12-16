@@ -8,12 +8,8 @@ type Jump = (path: string, line: number, column?: v.ViewColumn) => Promise<void>
 export class QuestionPanel implements v.Disposable {
   private panel?: v.WebviewPanel
   private state?: {
-    source: Source
-    column?: v.ViewColumn
     root: string
-    turns: Turn[]
-    running?: AbortController
-    consent?: string
+    select: (source: Source, column?: v.ViewColumn, question?: string) => void
   }
   constructor(
     private context: v.ExtensionContext,
@@ -22,18 +18,11 @@ export class QuestionPanel implements v.Disposable {
   dispose() {
     this.panel?.dispose()
   }
-  show(root: string, source: Source, ai: AI, column?: v.ViewColumn) {
+  show(root: string, source: Source, ai: AI, column?: v.ViewColumn, initialQuestion?: string) {
     if (this.state?.root !== root) this.dispose()
     if (this.panel && this.state) {
-      if (this.state.running) {
-        void v.window.showInformationMessage('请先等待回答或停止本轮提问，再切换选区。')
-        return
-      }
-      this.state.source = source
-      this.state.column = column
-      this.panel.title = '问 AI · ' + basename(source.path)
       this.panel.reveal(this.panel.viewColumn)
-      void this.panel.webview.postMessage({ type: 'source', source })
+      this.state.select(source, column, initialQuestion)
       return
     }
     const assets = v.Uri.joinPath(this.context.extensionUri, 'media')
@@ -48,18 +37,44 @@ export class QuestionPanel implements v.Disposable {
       },
     )
     this.panel = panel
-    this.state = { root, source, column, turns: [] }
-    const state = this.state
+    const state: {
+      source: Source
+      column?: v.ViewColumn
+      turns: Turn[]
+      running?: AbortController
+      consent?: string
+    } = { source, column, turns: [] }
+    let ready = false,
+      pendingQuestion = initialQuestion
     const web = panel.webview
     const send = (type: string, data: object = {}) => {
       if (this.panel === panel) void web.postMessage({ type, ...data })
     }
+    // The first question must wait for the webview listener. Reusing a panel
+    // keeps the same consent, history and cancellation rules as a follow-up.
+    const select = (next: Source, target?: v.ViewColumn, text?: string) => {
+      if (state.running || (!ready && pendingQuestion))
+        throw Error('请先等待回答或停止本轮提问，再切换选区。')
+      state.source = next
+      state.column = target
+      if (!ready) {
+        pendingQuestion = text
+        return
+      }
+      panel.title = '问 AI · ' + basename(next.path)
+      send('source', { source: next, question: text })
+      if (text) void submit(text)
+    }
+    this.state = { root, select }
     const listener = web.onDidReceiveMessage(async (msg) => {
       if (this.panel !== panel || !msg) return
       switch (msg.type) {
         case 'ready':
-          panel.title = '问 AI · ' + basename(state.source.path)
-          send('source', { source: state.source })
+          if (!ready) {
+            ready = true
+            select(state.source, state.column, pendingQuestion)
+            pendingQuestion = undefined
+          }
           return
         case 'open':
           if (typeof msg.path === 'string' && Number.isSafeInteger(msg.line) && msg.line > 0) {
@@ -80,12 +95,12 @@ export class QuestionPanel implements v.Disposable {
           }
           return
         case 'ask':
-          break
-        default:
+          if (typeof msg.text === 'string') await submit(msg.text.trim())
           return
       }
-      if (state.running || typeof msg.text !== 'string') return
-      const question = msg.text.trim()
+    })
+    const submit = async (question: string) => {
+      if (state.running) return
       if (!question || question.length > 4000) {
         send('error', { message: '请输入 1 至 4000 个字符的问题。' })
         return
@@ -111,7 +126,7 @@ export class QuestionPanel implements v.Disposable {
             '发送',
           )
           if (!accepted || request.signal.aborted) {
-            send('error', { message: '未发送。' })
+            send('error', { message: '未发送。', cancelled: true })
             return
           }
           state.consent = executable
@@ -144,7 +159,7 @@ export class QuestionPanel implements v.Disposable {
         clearTimeout(timer)
         state.running = undefined
       }
-    })
+    }
     panel.onDidDispose(() => {
       listener.dispose()
       state.running?.abort()
@@ -161,7 +176,7 @@ export class QuestionPanel implements v.Disposable {
  <link rel="stylesheet" href="${asset('questions.css')}"></head><body>
  <header><strong>代码问答</strong><span>${ai.provider === 'codex' ? 'Codex' : 'Claude Code'} · 只读</span><button id="clear">清空对话</button></header>
  <main><section id="start"><h2>想了解这段代码的哪一部分？</h2>
- <p>在编辑器中选中其他代码，再点「问 AI」 就能切换上下文。</p>
+ <p>拖动行号旁的「+」圈选其他代码，点「问 AI（只读）」切换上下文。</p>
  <div id="suggestions"><button>这段代码负责什么？</button><button>哪些地方会调用它？</button><button>这里有哪些边界情况？</button></div></section>
  <div id="turns" role="log" aria-live="polite"></div></main>
  <footer><details><summary id="location"></summary><pre id="preview"></pre></details>

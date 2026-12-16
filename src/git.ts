@@ -55,11 +55,21 @@ function line(root: string, ...args: string[]) {
     .replace(/\r?\n$/, '')
 }
 export function identify(dir: string, host: string) {
-  const paths = line(dir, 'rev-parse', '--show-toplevel', '--git-common-dir').split(/\r?\n/)
-  // A directory name may itself contain a newline.
-  const root = fs.realpathSync(paths.length === 2 ? paths[0] : line(dir, 'rev-parse', '--show-toplevel'))
-  const common = paths.length === 2 ? paths[1] : line(dir, 'rev-parse', '--git-common-dir')
-  const commonDir = fs.realpathSync(path.resolve(fs.realpathSync(dir), common))
+  // Git and Node can spell the same Windows drive differently. Derive both
+  // paths from Git so the caller's spelling cannot change the worktree ID.
+  const paths = line(
+    dir,
+    'rev-parse',
+    '--show-toplevel',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ).split(/\r?\n/)
+  // Older Git may echo the unknown option. Paths can also contain newlines.
+  const absolute = paths.length === 2 && paths.every((p) => path.isAbsolute(p))
+  const root = fs.realpathSync(absolute ? paths[0] : line(dir, 'rev-parse', '--show-toplevel'))
+  const commonDir = fs.realpathSync(
+    absolute ? paths[1] : path.resolve(root, line(root, 'rev-parse', '--git-common-dir')),
+  )
   const repositoryId = hash(JSON.stringify([host, commonDir]))
   return { root, commonDir, repositoryId, worktreeId: hash(JSON.stringify([repositoryId, root])) }
 }

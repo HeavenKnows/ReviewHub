@@ -267,3 +267,21 @@ test('A03 historical target, deleted source and base-side discussion', (t) => {
   assert.equal(history.scopes[0].target, git('rev-parse', 'HEAD'))
   assert.equal(rpc('compare', history.id, { path: 'main.ts' }).before, before)
 })
+
+test('Git identity survives creation, reopening, nested paths and Windows drive spelling', (t) => {
+  const f = sample(t)
+  const review = f.create()
+  const roots = [f.repo, review.root, path.join(f.repo, 'src')]
+  if (process.platform === 'win32' && /^[a-z]:/i.test(f.repo)) {
+    for (const drive of [f.repo[0].toUpperCase(), f.repo[0].toLowerCase()])
+      roots.push(drive + f.repo.slice(1))
+  }
+  for (const repo of roots) {
+    const id = f.rpc('identity', null, { repo })
+    assert.equal(id.commonDir, review.commonDir)
+    assert.equal(id.worktreeId, review.worktreeId)
+    assert.equal(f.rpc('list', null, { repo })[0].id, review.id)
+  }
+  f.comment(review)
+  assert.equal(f.rpc('refresh', review.id).comments.length, 1)
+})

@@ -52,6 +52,10 @@ const labels = new Map(
     'unsafe parent': '上级目录不可用',
     'link/submodule': '链接或子模块',
     'dependency/generated': '依赖或生成文件',
+    'Unverified attribution. May include concurrent edits. Tests are agent-reported.':
+      '改动可能包含同时进行的编辑，测试结果由 AI 提供。',
+    'Lease expired. Verify writer stopped before cancellation.': '任务已中断，取消前请确认写入已停止。',
+    'Check for surviving processes and partial edits.': '请检查残留进程和未完成的修改。',
     'No observed changes': '未检测到改动',
     'Unsupported Codex CLI': '当前 Codex CLI 版本不受支持。',
     'Expected a queued Codex task': '请选择排队中的 Codex 任务。',
@@ -95,6 +99,7 @@ export function zh(value: string) {
   return (
     labels.get(value) ??
     value
+      .replace(/^Superseded revision: /, '评论已更新 · ')
       .replace(/^Out of scope: /, '超出修改范围 · ')
       .replace(/^Re-anchor stale comment /, '请重新定位已过期的评论 · ')
       .replace(/^Symlink or non-canonical path: /, '不支持符号链接或非规范路径 · ')

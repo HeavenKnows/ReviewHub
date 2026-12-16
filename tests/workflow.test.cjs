@@ -70,7 +70,7 @@ for (const provider of ['codex', 'claude'])
     { skip: process.platform === 'win32' },
     (t) => {
       const f = sample(t),
-        r = f.create()
+        r = f.create([{ kind: 'directory', path: 'src' }])
       const bin = path.join(f.dir, 'cli')
       const ai = { provider, model: 'sample-model-1', effort: 'high' }
       f.env['REVIEWHUB_' + provider.toUpperCase()] = bin
@@ -88,8 +88,11 @@ else{
  assert.equal(args[args.indexOf(claude?'--effort':'-c')+1],claude?'high':'model_reasoning_effort="high"')
  const p=JSON.parse(input.split('## Task JSON')[1].split('\\nThis is an automated run')[0])
  if(p.comments.length>1)assert.ok(input.includes('上次修复'))
- fs.appendFileSync(p.comments[0].path,'// test\\n')
- const report={schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths:[p.comments[0].path],comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'上次修复'})),tests:[]}
+ assert.equal(p.fixScope.includeRelated,true)
+ assert.doesNotMatch(input,/Only edit allowedPaths/)
+ const changedPaths=p.comments.length===1?['main.ts']:['main.ts',p.comments[0].path]
+ for(const file of changedPaths) fs.appendFileSync(file,'// test\\n')
+ const report={schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths,comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'上次修复'})),tests:[]}
  const send=e=>console.log(JSON.stringify(e))
  if(claude){
  send({type:'assistant',message:{content:[{type:'thinking',text:'secret'},{type:'text',text:'公开进展'}]}})
@@ -114,6 +117,9 @@ else{
         assert.equal(task.effort, 'high')
         const done = f.rpc('task.run', task.id)
         assert.equal(done.state, 'succeeded')
+        assert.ok(!done.warnings.some((w) => w.startsWith('Out of scope')))
+        assert.match(f.rpc('compare', r.id, { taskId: task.id, path: 'main.ts' }).after, /test/)
+        assert.ok(!f.rpc('state', r.id).review.files.some((x) => x.path === 'main.ts'))
         assert.match(JSON.stringify(done.events), /公开进展/)
         assert.doesNotMatch(JSON.stringify(done.events), /secret/)
       }
@@ -134,4 +140,57 @@ test('Report prompt uses status and replies without attaching source text or wor
   assert.match(input, /答复/)
   assert.match(input, /草稿/)
   assert.ok(input.includes(c.body))
+})
+
+test('Repair scope is explicit and the chat pairs results by ID and collapses command noise', (t) => {
+  const f = sample(t),
+    r = f.create()
+  f.comment(r, '第一条')
+  f.comment(r, '第二条')
+  for (const options of [{ mode: 'manual' }, { mode: 'codex', allow: ['main.ts'] }]) {
+    const strict = f.rpc('enqueue', r.id, options)
+    assert.ok(!strict.payload.fixScope.includeRelated)
+    assert.match(f.rpc('task.export', strict.id, { format: 'markdown' }), /Only edit allowedPaths/)
+    f.rpc('task.cancel', strict.id)
+  }
+  const task = f.rpc('enqueue', r.id, { mode: 'codex' })
+  assert.equal(task.payload.fixScope.includeRelated, true)
+  assert.match(f.rpc('task.export', task.id, { format: 'markdown' }), /callers in other modules/)
+  const outfile = path.join(f.dir, 'chatView.cjs')
+  require('esbuild').buildSync({
+    entryPoints: ['src/chatView.ts'],
+    platform: 'node',
+    bundle: true,
+    outfile,
+  })
+  const { repairTurn } = require(outfile)
+  task.state = 'needs_attention'
+  task.report = f.report(task)
+  task.report.comments.reverse()
+  task.report.comments[0].outcome = 'blocked'
+  task.changes = [
+    { path: file, status: 'modified' },
+    { path: 'main.ts', status: 'modified' },
+  ]
+  task.events.push(
+    ...[
+      '正在执行本地命令…',
+      '命令结束 · 退出码 0',
+      '正在执行本地命令…',
+      '命令结束 · 退出码 1',
+      '检查调用方',
+      '调用 Read',
+    ].map((type) => ({ type: 'chat ' + type })),
+  )
+  const view = repairTurn(task)
+  assert.deepEqual(
+    view.issues.map((x) => [x.body, x.label]),
+    [
+      ['第一条', '已修复'],
+      ['第二条', '受阻'],
+    ],
+  )
+  assert.equal(view.files[1].extra, '联动')
+  assert.deepEqual(view.progress, ['检查调用方'])
+  assert.deepEqual([view.commands, view.failed, view.tools], [2, 1, 1])
 })

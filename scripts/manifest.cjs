@@ -37,7 +37,8 @@ const titles = {
   delete: '删除 AI 问题',
   ask: '问 AI',
   save: '保存评论',
-  send: '立即解决（AI 修复）',
+  askRange: '问 AI（只读）',
+  send: '保存并修复',
   reply: '回复',
   edit: '编辑评论',
   reanchor: '重新定位到选区',
@@ -200,11 +201,7 @@ p.contributes = {
       const view = kind === 'repositoryCandidate' ? 'reviewhub.repository' : 'reviewhub.session'
       return menu(keys, 'view == ' + view + ' && viewItem == ' + kind, 'inline')
     }),
-    'editor/context': [
-      ...menu('ask', 'reviewhub.canComment && resourceScheme != reviewhub', 'reviewhub'),
-      ...menu('comment', 'reviewhub.canComment', 'reviewhub'),
-      ...menu('add diff reviewed unreviewed', 'editorTextFocus', 'reviewhubMore'),
-    ],
+    'editor/context': menu('add diff reviewed unreviewed', 'editorTextFocus', 'reviewhubMore'),
     'editor/title': menu('ask', 'reviewhub.canComment && resourceScheme != reviewhub', 'navigation'),
     'explorer/context': menu(
       'module files add',
@@ -213,7 +210,7 @@ p.contributes = {
     ),
     'scm/title': menu('working', 'scmProvider == git', 'reviewhub'),
     'comments/commentThread/context': [
-      ...menu('save send', 'commentController == reviewhub && !commentThread', 'inline'),
+      ...menu('save askRange send', 'commentController == reviewhub && !commentThread', 'inline'),
       ...menu(
         'reply',
         'commentController == reviewhub && (commentThread == saved || commentThread == aiPending)',
@@ -250,7 +247,7 @@ p.contributes = {
       ),
     ],
     commandPalette: menu(
-      'save send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply',
+      'save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply',
       'false',
       'reviewhub',
     ),

@@ -1,0 +1,263 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  --muted: var(--vscode-descriptionForeground);
+  --line: var(--vscode-panel-border, var(--vscode-widget-border, #80808040));
+  --accent: var(--vscode-textLink-foreground);
+  --green: var(--vscode-testing-iconPassed, #56a27b);
+  --amber: var(--vscode-editorWarning-foreground, #c69037);
+  --red: var(--vscode-errorForeground);
+  margin: 0;
+  padding: 0 20px 32px;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+main {
+  max-width: 830px;
+  margin: auto;
+}
+h2 {
+  font-size: 1.15em;
+  margin: 16vh 0 8px;
+}
+p {
+  white-space: pre-wrap;
+  margin: 0;
+}
+strong,
+b {
+  font-weight: 600;
+}
+summary,
+.info,
+.location,
+.file {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+summary {
+  cursor: pointer;
+  padding: 11px 2px;
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary:before {
+  content: '';
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 3px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+details[open] > summary:before {
+  transform: rotate(45deg) translateY(-2px);
+}
+summary:hover,
+.file:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+.turn {
+  border-bottom: 1px solid var(--line);
+  padding: 5px 0;
+}
+.turn > summary {
+  font-size: 1.08em;
+}
+.turn[open] > summary {
+  padding-bottom: 5px;
+}
+.meta,
+.number {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.info {
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 14px 20px;
+}
+.info strong {
+  font-size: 12px;
+}
+time,
+.badge,
+.result,
+details:not(.turn) > summary .meta {
+  margin-left: auto;
+}
+.badge,
+.tag,
+.result {
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: nowrap;
+  font-weight: 550;
+}
+.badge,
+.tag {
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  padding: 1px 8px;
+  border-radius: 5px;
+}
+.fixed,
+.succeeded {
+  color: var(--green);
+}
+.blocked,
+.partial,
+.not_addressed,
+.needs_attention,
+.interrupted {
+  color: var(--amber);
+}
+.failed,
+.failed > summary .meta {
+  color: var(--red);
+}
+.cancelled {
+  color: var(--muted);
+}
+.running:before,
+.result:before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  vertical-align: 2px;
+  margin-right: 6px;
+}
+.live,
+.alert {
+  padding: 9px 12px;
+  margin: 8px 0 14px;
+  border-left: 2px solid var(--accent);
+  background: var(--vscode-textBlockQuote-background);
+}
+.alert {
+  border-color: var(--amber);
+}
+.issues {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+article {
+  padding: 13px 15px;
+}
+article + article,
+details:not(.turn) + details {
+  border-top: 1px solid var(--line);
+}
+.location {
+  font-size: 12px;
+  gap: 7px;
+}
+.filename {
+  font-family: var(--vscode-editor-font-family, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.number {
+  font-variant-numeric: tabular-nums;
+}
+.request {
+  margin-top: 5px;
+  font-weight: 550;
+}
+.reply {
+  border-left: 2px solid var(--amber);
+  margin-top: 7px;
+  padding-left: 10px;
+  color: var(--vscode-foreground);
+}
+.reply.fixed {
+  border-color: var(--green);
+}
+code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.94em;
+  background: var(--vscode-textCodeBlock-background);
+  border-radius: 3px;
+  padding: 1px 4px;
+  white-space: pre-wrap;
+}
+details[open]:not(.turn) {
+  padding-bottom: 10px;
+}
+.file {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  border: 0;
+  padding: 5px 8px;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+.file .path {
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+.file .meta {
+  white-space: nowrap;
+}
+.arrow {
+  opacity: 0.75;
+}
+.test,
+.log p {
+  padding: 8px 10px;
+}
+.test b {
+  font-size: 12px;
+  margin-right: 9px;
+}
+.test p {
+  margin-top: 5px;
+}
+footer {
+  padding: 10px 0 13px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 480px) {
+  body {
+    padding: 0 10px 24px;
+  }
+  article {
+    padding: 10px;
+  }
+  .info {
+    margin-left: 2px;
+    gap: 4px 8px;
+  }
+  summary {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .turn > summary {
+    font-size: 1em;
+  }
+  .file {
+    gap: 5px;
+    padding: 5px 0;
+  }
+}

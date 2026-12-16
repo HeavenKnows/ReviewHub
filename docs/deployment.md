@@ -16,16 +16,16 @@
 
 ## 安装服务端
 
-将构建产物 `reviewhub-server-0.2.7.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
+将构建产物 `reviewhub-server-0.2.8.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
 
 ```sh
 mkdir -p "$HOME/apps/reviewhub"
-tar -xzf reviewhub-server-0.2.7.tgz -C "$HOME/apps/reviewhub" --strip-components=1
+tar -xzf reviewhub-server-0.2.8.tgz -C "$HOME/apps/reviewhub" --strip-components=1
 node "$HOME/apps/reviewhub/dist/cli.js" --help
 node "$HOME/apps/reviewhub/dist/cli.js" reviews list --repo /srv/project
 ```
 
-也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.7.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.7.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
+也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.8.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.8.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
 
 ### 从另一台机器访问
 
@@ -53,7 +53,7 @@ printf '%s\n' '{"schemaVersion":1,"requestId":"1","op":"list"}' |
 - macOS、Linux 在本地 IDE 安装 VSIX。图形会话 PATH 缺少 Node 时指定 `reviewhub.node`。Windows 使用 node.exe，Codex 配置指向可直接执行的程序，避免 .cmd 包装脚本。扩展以 argv 启动子进程。
 - Remote SSH 先连接目标，在远程窗口打开远端仓库根目录，确认扩展安装在远程环境。输出面板 ReviewHub 显示宿主平台与连接类型。在远端终端用同一账户验证 `git rev-parse --show-toplevel`、`node -v` 和 `reviews list --repo .`。VSIX 和独立 CLI 只有使用相同数据目录、仓库工作树与宿主身份才能共享任务。远端未装语言插件时需在该宿主配置所需语言服务。
 - 将 MCP 客户端的 command 设为宿主 Node，可执行参数数组设为 `["/opt/reviewhub/dist/cli.js","mcp","--repo","/srv/project"]`。实现 stdio 协议版本 2025-06-18，提供 list_reviews、list_comments、get_comment、get_task、get_review_status、claim_task、reply_comment、submit_fix。在目标机没有工作树访问能力的 Agent 应使用手动导出。需在任务宿主领取和回报，检查目标工作树映射，禁止把宿主绝对路径直接套用到其他机器。
-- 建议先用纯手动任务验证全流程。启用自动派发前在同一账户检查 `codex --version`、`codex login status` 和 `codex exec --help`。可用 REVIEWHUB_CODEX 指定程序。自动任务使用工作树 cwd、workspace-write、结构化结果和临时会话，传递评论及代码片段给所配置的 Agent，遵循该 Agent 的数据政策与网络设置。Fix Scope 是可审计约定。外部工具和同一系统账户仍能修改其他文件，建议在独立账户或隔离工作树运行。
+- 建议先用纯手动任务验证全流程。启用自动派发前在同一账户检查 `codex --version`、`codex login status` 和 `codex exec --help`。可用 REVIEWHUB_CODEX 指定程序。自动任务使用工作树 cwd、workspace-write、结构化结果和临时会话，传递评论及代码片段给所配置的 Agent，遵循该 Agent 的数据政策与网络设置。新自动任务的 `fixScope.includeRelated` 为 true 时，`allowedPaths` 是起点，可按需修改同一工作树内的相关代码和测试。没有该字段的任务仍严格核对路径列表。Fix Scope 是可审计约定。外部工具和同一系统账户仍能修改其他文件，建议在独立账户或隔离工作树运行。
 
 ## 数据和维护
 

@@ -52,14 +52,17 @@ export function activate(context: v.ExtensionContext) {
   const controller = v.comments.createCommentController('reviewhub', 'ReviewHub')
   const standards = new Standards(context)
   const projectAI = new ProjectAI(context)
-  const chat = new FixChat()
+  const chat = new FixChat(context, (taskId, file) => {
+    const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
+    if (task?.changes?.some((c) => c.path === file)) void diff(file, task).catch(fail)
+  })
   context.subscriptions.push(standards, chat)
   controller.options = {
-    prompt: '保存评论或交给 AI 修复',
+    prompt: '写评论或向 AI 提问',
     placeHolder:
       process.platform === 'darwin'
-        ? 'Enter 保存 · Shift+Enter 换行 · Cmd+Enter 立即修复'
-        : 'Enter 保存 · Shift+Enter 换行 · Ctrl+Enter 立即修复',
+        ? 'Enter 保存评论 · 点「问 AI」只读提问 · Cmd+Enter 修复'
+        : 'Enter 保存评论 · 点「问 AI」只读提问 · Ctrl+Enter 修复',
   }
   const change = new v.EventEmitter<Item | void>()
   const content = new Map<string, string>(),
@@ -868,6 +871,37 @@ export function activate(context: v.ExtensionContext) {
     editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.InCenterIfOutsideViewport)
   })
   context.subscriptions.push(questions)
+  async function askSelection(input?: v.CommentReply) {
+    const current = review()
+    // Dragging the gutter + moves the editor cursor to the last line. The thread
+    // retains the actual range and URI, even when focus moves to another editor.
+    const editor = input
+      ? win.visibleTextEditors.find((e) => e.document.uri.toString() === input.thread.uri.toString())
+      : active()
+    const doc = editor?.document
+    const p = relative(doc?.uri)
+    const selected = input ? input.thread.range : editor?.selection
+    ensure(editor && doc && selected && p && canComment(doc.uri), '请选择当前审查仓库中的源码。')
+    ensure(!doc.isDirty, '提问前请先保存文件。')
+    const version = doc.version
+    const selection = selected.isEmpty ? doc.lineAt(selected.start.line).range : selected
+    const text = doc.getText(selection)
+    const question = input?.text.trim()
+    ensure(text.length <= 16000, '选区最多支持 16,000 个字符。')
+    ensure(!question || question.length <= 4000, '问题最多支持 4,000 个字符。')
+    await rpc('validate', { path: p })
+    ensure(current.id === r?.id && canComment(doc.uri), '审查已切换。')
+    ensure(!doc.isDirty && doc.version === version, '源码已变化，请重新选择。')
+    const end = selection.end.line + (selection.end.character === 0 && !selection.isEmpty ? 0 : 1)
+    questions.show(
+      current.root,
+      { path: p, line: selection.start.line + 1, end, text },
+      projectAI.get(current) ?? defaultAI,
+      editor.viewColumn,
+      question,
+    )
+    input?.thread.dispose()
+  }
   async function launch(t: Task) {
     const target = review()
     ensure(
@@ -1251,26 +1285,10 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'comment') return commentShortcut('compose')
     if (k === 'reanchor') return save(k)
     if (['save', 'send', 'reply'].includes(k)) return save(k, x)
-    if (k === 'ask') {
-      const editor = active()
-      const doc = editor?.document
-      const p = relative(doc?.uri)
-      ensure(editor && doc && p && canComment(doc.uri), '请选择当前审查仓库中的源码。')
-      ensure(!doc.isDirty, '提问前请先保存文件。')
-      const selection = editor.selection.isEmpty
-        ? doc.lineAt(editor.selection.active.line).range
-        : editor.selection
-      const text = doc.getText(selection)
-      ensure(text.length <= 16000, '选区最多支持 16,000 个字符。')
-      await rpc('validate', { path: p })
-      ensure(current.id === r?.id, '审查已切换。')
-      questions.show(
-        current.root,
-        { path: p, line: selection.start.line + 1, end: selection.end.line + 1, text },
-        projectAI.get(current) ?? defaultAI,
-        editor.viewColumn,
-      )
-      return
+    if (k === 'ask') return askSelection()
+    if (k === 'askRange') {
+      ensure(x?.thread && !threads.has(x.thread), '请在新圈选的代码范围内提问。')
+      return askSelection(x)
     }
     if (['source', 'diff', 'reviewed', 'unreviewed'].includes(k)) {
       const p =
@@ -1381,8 +1399,18 @@ export function activate(context: v.ExtensionContext) {
       if (k === 'status') return win.showTextDocument(virtual('task.json', JSON.stringify(t, null, 2)))
       if (k === 'fix') {
         ensure(t.changes?.length, '未检测到改动。')
-        const p = await win.showQuickPick(t.changes.map((c) => c.path))
-        if (p) return diff(p, t)
+        const file = await win.showQuickPick(
+          t.changes.map((c) => ({
+            label: c.path,
+            description: t.payload.fixScope.allowedPaths.includes(c.path)
+              ? '评论或指定文件'
+              : t.payload.fixScope.includeRelated
+                ? '联动改动'
+                : '范围外改动',
+          })),
+          { title: '验收本轮修改 · 选择文件查看差异' },
+        )
+        if (file) return diff(file.label, t)
       }
       if (k === 'copy')
         await v.env.clipboard.writeText(await rpc('task.export', { id: t.id, format: 'markdown' }))
@@ -1410,7 +1438,15 @@ export function activate(context: v.ExtensionContext) {
             '？ ' +
             current.root +
             '。仅在运行后检查修改范围。',
-          { modal: true, detail: t.payload.fixScope.allowedPaths.join('\n') },
+          {
+            modal: true,
+            detail:
+              (t.payload.fixScope.includeRelated
+                ? '可以联动修改本仓库中与评论相关的文件和测试。评论位置如下。'
+                : '仅限以下文件。') +
+              '\n' +
+              t.payload.fixScope.allowedPaths.join('\n'),
+          },
           '运行',
         ))
       )
@@ -1443,6 +1479,8 @@ export function activate(context: v.ExtensionContext) {
         try {
           return await command(name.split('.')[1], args[0], args[1])
         } catch (e) {
+          // A resolved comment-form action clears the input, including on validation errors.
+          if (name === 'reviewhub.askRange') throw e
           fail(e)
         }
       }),

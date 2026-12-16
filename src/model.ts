@@ -61,7 +61,10 @@ export const taskSchema = z.strictObject({
   repositoryRoot: z.string(),
   worktreeId: z.string(),
   beforeSnapshotId: z.string(),
-  fixScope: z.strictObject({ allowedPaths: z.array(relativePath).min(1) }),
+  fixScope: z.strictObject({
+    allowedPaths: z.array(relativePath).min(1),
+    includeRelated: z.literal(true).optional(),
+  }),
   comments: z.array(frozen).min(1),
 })
 export const reportSchema = z.strictObject({

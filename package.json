@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -249,8 +249,13 @@
         "category": "ReviewHub"
       },
       {
+        "command": "reviewhub.askRange",
+        "title": "问 AI（只读）",
+        "category": "ReviewHub"
+      },
+      {
         "command": "reviewhub.send",
-        "title": "立即解决（AI 修复）",
+        "title": "保存并修复",
         "category": "ReviewHub"
       },
       {
@@ -669,16 +674,6 @@
       ],
       "editor/context": [
         {
-          "command": "reviewhub.ask",
-          "when": "reviewhub.canComment && resourceScheme != reviewhub",
-          "group": "reviewhub@0"
-        },
-        {
-          "command": "reviewhub.comment",
-          "when": "reviewhub.canComment",
-          "group": "reviewhub@0"
-        },
-        {
           "command": "reviewhub.add",
           "when": "editorTextFocus",
           "group": "reviewhubMore@0"
@@ -737,9 +732,14 @@
           "group": "inline@0"
         },
         {
-          "command": "reviewhub.send",
+          "command": "reviewhub.askRange",
           "when": "commentController == reviewhub && !commentThread",
           "group": "inline@1"
+        },
+        {
+          "command": "reviewhub.send",
+          "when": "commentController == reviewhub && !commentThread",
+          "group": "inline@2"
         },
         {
           "command": "reviewhub.reply",
@@ -823,59 +823,64 @@
           "group": "reviewhub@0"
         },
         {
-          "command": "reviewhub.send",
+          "command": "reviewhub.askRange",
           "when": "false",
           "group": "reviewhub@1"
         },
         {
-          "command": "reviewhub.reply",
+          "command": "reviewhub.send",
           "when": "false",
           "group": "reviewhub@2"
         },
         {
-          "command": "reviewhub.browse",
+          "command": "reviewhub.reply",
           "when": "false",
           "group": "reviewhub@3"
         },
         {
-          "command": "reviewhub.includeFile",
+          "command": "reviewhub.browse",
           "when": "false",
           "group": "reviewhub@4"
         },
         {
-          "command": "reviewhub.accept",
+          "command": "reviewhub.includeFile",
           "when": "false",
           "group": "reviewhub@5"
         },
         {
-          "command": "reviewhub.delete",
+          "command": "reviewhub.accept",
           "when": "false",
           "group": "reviewhub@6"
         },
         {
-          "command": "reviewhub.submitFix",
+          "command": "reviewhub.delete",
           "when": "false",
           "group": "reviewhub@7"
         },
         {
-          "command": "reviewhub.applyEdit",
+          "command": "reviewhub.submitFix",
           "when": "false",
           "group": "reviewhub@8"
         },
         {
-          "command": "reviewhub.fixEdit",
+          "command": "reviewhub.applyEdit",
           "when": "false",
           "group": "reviewhub@9"
         },
         {
-          "command": "reviewhub.cancelEdit",
+          "command": "reviewhub.fixEdit",
           "when": "false",
           "group": "reviewhub@10"
         },
         {
-          "command": "reviewhub.commitReply",
+          "command": "reviewhub.cancelEdit",
           "when": "false",
           "group": "reviewhub@11"
+        },
+        {
+          "command": "reviewhub.commitReply",
+          "when": "false",
+          "group": "reviewhub@12"
         }
       ]
     }

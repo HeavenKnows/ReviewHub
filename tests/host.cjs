@@ -150,10 +150,30 @@ exports.run = async () => {
   assert.equal(panels.length, 1)
   await v.window.tabGroups.close(panels[0])
   await v.window.showTextDocument(ed.document)
-  await exec('reviewhub.ask', ed.document.uri)
+  // An empty question opens the panel for the gutter's range. The active cursor
+  // can be elsewhere and the temporary thread should disappear without a save.
+  let disposed = false
+  await exec('reviewhub.askRange', {
+    thread: {
+      uri: ed.document.uri,
+      range: new v.Range(1, 0, 1, 0),
+      dispose() {
+        disposed = true
+      },
+    },
+    text: '',
+  })
+  assert.ok(disposed, 'Question left an empty comment thread')
   const ready = () => v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问 AI · 中文.ts'))
   for (let i = 0; i < 40 && !ready(); i++) await pause(150)
   assert.ok(ready(), 'Ask AI webview failed to load')
+  await v.window.showTextDocument(ed.document)
+  await exec('reviewhub.ask', ed.document.uri)
+  await pause(300)
+  assert.equal(
+    v.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.label === '问 AI · 中文.ts').length,
+    1,
+  )
   await exec('workbench.action.closeActiveEditor')
   await exec('reviewhub.source', { path: 'src/中文.ts' })
   await exec('reviewhub.diff')

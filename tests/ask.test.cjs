@@ -61,3 +61,72 @@ console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',tex
     assert.equal(f.git('status', '--porcelain'), '')
   },
 )
+
+test('Gutter questions wait for the panel, respect consent and use the selected range on follow-ups', async (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const outfile = path.join(f.dir, 'questions.cjs')
+  const mock = path.join(f.dir, 'mock.cjs')
+  fs.writeFileSync(
+    mock,
+    `
+    const messages=exports.messages=[]
+    const calls=exports.calls=[]
+    exports.executableFor=()=> 'fixture-only'
+    exports.prompt=(source,question,history)=>({source,question,count:history.length})
+    exports.ask=async (_exe,_repo,payload)=>{ calls.push(payload); return 'answer' }
+    exports.Uri={joinPath:()=>''}
+    exports.ViewColumn={Beside:2}
+    exports.window={
+      createWebviewPanel:()=>({
+        webview:{asWebviewUri:()=>'',postMessage:m=>messages.push(m),onDidReceiveMessage(fn){exports.receive=fn}},
+        onDidDispose(){}, reveal(){}
+      }),
+      showInformationMessage:async()=>exports.allow
+    }
+  `,
+  )
+  await require('esbuild').build({
+    entryPoints: ['src/questions.ts'],
+    platform: 'node',
+    bundle: true,
+    outfile,
+    plugins: [
+      {
+        name: 'question-panel-fixture',
+        setup(build) {
+          build.onResolve({ filter: /^(vscode|\.\/(ask|projectAI))$/ }, () => ({
+            path: './mock.cjs',
+            external: true,
+          }))
+        },
+      },
+    ],
+  })
+  const probe = require(mock)
+  const { QuestionPanel } = require(outfile)
+  const panel = new QuestionPanel({}, () => {})
+  const ai = { provider: 'codex', model: '' }
+  const initial = { path: 'main.ts', line: 1, end: 2, text: 'first\nsecond' }
+  const next = { path: 'src/中文.ts', line: 2, end: 2, text: 'answer' }
+  panel.show(f.repo, initial, ai, 1, '为什么？')
+  assert.equal(probe.messages.length, 0)
+  await probe.receive({ type: 'ready' })
+  assert.equal(probe.messages[0].question, '为什么？')
+  assert.deepEqual(probe.messages[0].source, initial)
+  assert.ok(probe.messages.at(-1).cancelled)
+  assert.equal(probe.calls.length, 0)
+  probe.allow = '发送'
+  panel.show(f.repo, initial, ai, 1, '为什么？')
+  assert.throws(() => panel.show(f.repo, next, ai, 1, 'too soon'), /等待/)
+  await new Promise((resolve) => setImmediate(resolve))
+  panel.show(f.repo, next, ai, 1, '下游呢？')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(probe.calls, [
+    { source: initial, question: '为什么？', count: 0 },
+    { source: next, question: '下游呢？', count: 1 },
+  ])
+  panel.show(f.repo, next, ai, 1, '')
+  assert.equal(probe.calls.length, 2)
+  assert.equal(probe.messages.at(-1).type, 'source')
+})
