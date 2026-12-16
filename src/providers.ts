@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 export type AI = { provider: 'codex' | 'claude'; model: string }
 export const defaultAI: AI = { provider: 'codex', model: '' }
 export function validModel(model: unknown): model is string {
-  return typeof model === 'string' && (!model || /^[a-zA-Z0-9][\w./:@+-]{0,149}$/.test(model))
+  return typeof model === 'string' && (!model || /^[a-zA-Z0-9][\w./:@+-]{0,149}(?:\[1m\])?$/.test(model))
 }
 export function modelArgs(model: string) {
   if (!validModel(model)) throw Error('模型名称无效。')

@@ -18,12 +18,32 @@ fs.writeFileSync(
   }),
 )
 fs.writeFileSync(path.join(extension, 'index.js'), 'exports.activate=()=>{}')
+const modelProbe = path.join(dir, 'fixture-codex')
+if (process.platform !== 'win32') {
+  env.RH_MODEL_RESULT = path.join(dir, 'models.json')
+  fs.writeFileSync(
+    modelProbe,
+    `#!/usr/bin/env node
+  const send=msg=>console.log(JSON.stringify(msg))
+  require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    const q=JSON.parse(line)
+    if(q.method==='initialize')send({id:q.id,result:{}})
+    if(q.method==='model/list'){
+      require('node:fs').writeFileSync(process.env.RH_MODEL_RESULT,'ok')
+      send({id:q.id,result:{data:[{model:'fixture-model',displayName:'Fixture Model'}]}})
+    }
+  })
+  `,
+    { mode: 0o700 },
+  )
+}
 const data = path.join(dir, 'profile')
 fs.mkdirSync(path.join(data, 'User'), { recursive: true })
 fs.writeFileSync(
   path.join(data, 'User/settings.json'),
   JSON.stringify({
     'reviewhub.node': process.execPath,
+    'reviewhub.codex': modelProbe,
     'reviewhub.dataDir': f.home,
     'telemetry.telemetryLevel': 'off',
     'extensions.autoUpdate': false,

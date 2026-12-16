@@ -1,5 +1,5 @@
 import * as v from 'vscode'
-import { zh } from './labels'
+import { zh, fileDescription } from './labels'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -15,6 +15,7 @@ type Item = {
   kind: string
   label: string
   detail?: string
+  hint?: string
   icon: string
   id?: string
   path?: string
@@ -86,7 +87,7 @@ export function activate(context: v.ExtensionContext) {
         i.contextValue = x.kind
         i.description = x.detail
         i.iconPath = new v.ThemeIcon(x.icon)
-        i.tooltip = [x.label, x.detail].filter(Boolean).join('\n')
+        i.tooltip = [x.label, x.detail, x.hint].filter(Boolean).join('\n')
         if (x.action) i.command = { command: 'reviewhub.' + x.action, title: x.label, arguments: [x] }
         return i
       },
@@ -441,12 +442,11 @@ export function activate(context: v.ExtensionContext) {
                   : 'file-code',
             {
               path: f.path,
-              detail: [
-                counts.has(f.path) ? counts.get(f.path) + ' 条评论' : '',
-                (f.skip && zh(f.skip)) || [zh(f.status), zh(f.progress)].join(' · '),
-              ]
-                .filter(Boolean)
-                .join(' · '),
+              detail: fileDescription(f, counts.get(f.path)),
+              hint:
+                f.status === 'modified'
+                  ? '已修改 · 相对基准有改动（内容或可执行权限），与是否已审无关。'
+                  : undefined,
               action: 'source',
             },
           ),

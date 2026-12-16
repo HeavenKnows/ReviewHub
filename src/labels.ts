@@ -100,3 +100,8 @@ export function zh(value: string) {
       .replace(/^Symlink or non-canonical path: /, '不支持符号链接或非规范路径 · ')
   )
 }
+
+export function fileDescription(file: { status: string; progress: string; skip?: string }, count = 0) {
+  const state = file.skip ? zh(file.skip) : [zh(file.status), zh(file.progress)].join(' · ')
+  return count ? state + ' · ' + count + ' 条评论' : state
+}

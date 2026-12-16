@@ -3,6 +3,7 @@ import { mkdtemp, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { ask, codexExecutable } from './ask'
+import { choices, listModels, ModelOption } from './modelList'
 import { AI, displayAI, validModel } from './providers'
 import type { Review } from './model'
 import { reportPrompt } from './report'
@@ -13,6 +14,85 @@ export function executableFor(ai: AI) {
   return ai.provider === 'claude'
     ? config.get('claude', process.env.REVIEWHUB_CLAUDE || 'claude')
     : codexExecutable(config.get('codex', 'codex'))
+}
+async function selectModel(
+  project: Project,
+  provider: AI['provider'],
+  label: string,
+  version: string,
+  current?: string,
+) {
+  const picker = v.window.createQuickPick<ModelOption>()
+  const refresh = { iconPath: new v.ThemeIcon('refresh'), tooltip: '重新读取模型列表' }
+  const custom = { iconPath: new v.ThemeIcon('edit'), tooltip: '手动指定自定义模型 ID' }
+  picker.title = '选择模型 · ' + label
+  picker.buttons = [refresh, custom]
+  picker.matchOnDescription = true
+  const manual = Symbol('manual')
+  const model = await new Promise<string | undefined | typeof manual>((resolve) => {
+    let active: AbortController | undefined
+    function update(items: ModelOption[]) {
+      const options = choices(items, current)
+      picker.items = options
+      if (!picker.value) picker.activeItems = [options.find((x) => x.model === current) ?? options[0]]
+    }
+    async function load() {
+      active?.abort()
+      const controller = (active = new AbortController())
+      picker.busy = true
+      picker.placeholder = '正在读取模型列表…'
+      try {
+        const items = await listModels(
+          provider,
+          executableFor({ provider, model: '' }),
+          project.root,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          version,
+        )
+        if (controller.signal.aborted) return
+        update(items)
+        picker.placeholder = items.length
+          ? '输入名称或 ID 筛选模型'
+          : 'CLI 未返回其他模型，可使用默认模型或刷新重试。'
+      } catch (e) {
+        if (!controller.signal.aborted)
+          picker.placeholder = e instanceof Error ? e.message : '读取模型失败，请刷新重试。'
+      } finally {
+        if (!controller.signal.aborted) picker.busy = false
+      }
+    }
+    function finish(value?: string | typeof manual) {
+      active?.abort()
+      resolve(value)
+      picker.hide()
+    }
+    picker.onDidTriggerButton((button) => {
+      if (button === refresh) void load()
+      else if (button === custom) finish(manual)
+    })
+    picker.onDidAccept(() => {
+      const selected = picker.selectedItems[0] ?? picker.activeItems[0]
+      if (selected) finish(selected.model)
+    })
+    picker.onDidHide(() => {
+      active?.abort()
+      resolve(undefined)
+    })
+    update([])
+    picker.show()
+    void load()
+  })
+  picker.dispose()
+  if (model !== manual) return model
+  return (
+    await v.window.showInputBox({
+      title: '自定义模型 · ' + label,
+      prompt: '仅用于 CLI 列表未包含的模型',
+      value: current,
+      validateInput: (value) =>
+        value.trim() && validModel(value.trim()) ? undefined : '请输入有效的模型 ID。',
+    })
+  )?.trim()
 }
 export class ProjectAI {
   constructor(private context: v.ExtensionContext) {}
@@ -31,15 +111,15 @@ export class ProjectAI {
     )
     if (!selected) return
     const provider = selected.provider
-    const model = await v.window.showInputBox({
-      title: '项目 AI · ' + selected.label,
-      prompt: '输入 CLI 支持的模型 ID，留空使用该 CLI 的默认模型',
-      value: old?.provider === provider ? old.model : '',
-      validateInput: (value) =>
-        validModel(value.trim()) ? undefined : '请输入模型 ID，不要包含命令行参数。',
-    })
+    const model = await selectModel(
+      p,
+      provider,
+      selected.label,
+      this.context.extension.packageJSON.version,
+      old?.provider === provider ? old.model : undefined,
+    )
     if (model === undefined) return
-    const ai = { provider, model: model.trim() }
+    const ai = { provider, model }
     if (
       await v.window.showWarningMessage(
         '将 ' + displayAI(ai) + ' 用于这个项目？',

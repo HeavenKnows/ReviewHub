@@ -12,6 +12,16 @@ exports.run = async () => {
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   await pause(400)
   await exec('reviewhub.switch')
+  if (process.env.RH_MODEL_RESULT) {
+    const configure = exec('reviewhub.configureAI')
+    await pause(500)
+    await exec('workbench.action.acceptSelectedQuickOpenItem')
+    for (let i = 0; i < 30 && !fs.existsSync(process.env.RH_MODEL_RESULT); i++) await pause(150)
+    assert.ok(fs.existsSync(process.env.RH_MODEL_RESULT), 'Model discovery did not run')
+    await pause(300)
+    await exec('workbench.action.closeQuickOpen')
+    await configure
+  }
   await exec('reviewhub.source', { path: 'src/中文.ts' })
   assert.equal(v.window.activeTextEditor.document.uri.scheme, root.scheme)
   assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputText)
