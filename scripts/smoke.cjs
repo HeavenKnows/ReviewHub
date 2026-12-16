@@ -88,4 +88,11 @@ const jump = state.review.comments.find((c) => c.body === '跳转评论')
 if (!jump || jump.anchors[0].path !== 'main.ts' || !state.review.files.some((x) => x.path === 'main.ts'))
   throw Error('Jump comment or scope expansion missing')
 console.log('Native comment on jump target and scope expansion passed')
+const latest = f.rpc('list', null, { repo })[0]
+const moduleReview = f.rpc('state', latest.id).review
+require('node:assert/strict').deepEqual(moduleReview.scopes, [
+  { kind: 'directory', path: 'src' },
+  { kind: 'file', path: 'main.ts' },
+])
+console.log('Mixed module picker persisted a directory and a separate file')
 f.cleanup()

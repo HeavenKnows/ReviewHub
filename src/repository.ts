@@ -1,4 +1,25 @@
 import path from 'node:path'
+import type { Scope } from './model'
+
+// A folder remains a scope so newly created files join the review on refresh.
+export function moduleChoices(paths: string[], existing: Scope[] = [], filesOnly = false) {
+  const folders = new Set<string>()
+  const files = new Set(paths)
+  if (!filesOnly) {
+    for (const file of files) {
+      for (let i = file.indexOf('/'); i >= 0; i = file.indexOf('/', i + 1)) {
+        folders.add(file.slice(0, i))
+      }
+    }
+  }
+  const choices: { kind: 'directory' | 'file'; path: string }[] = []
+  for (const kind of ['directory', 'file'] as const) {
+    const candidates = kind === 'directory' ? folders : files
+    for (const s of existing) if (s.kind === kind && s.path) candidates.delete(s.path)
+    for (const p of [...candidates].sort()) choices.push({ kind, path: p })
+  }
+  return choices
+}
 
 export type RepositoryEntry = {
   reviewId: string
@@ -40,4 +61,17 @@ export class RepositoryIndex {
     if (parent && parent.reviewId !== this.reviewId) return []
     return this.directories.get(parent?.path ?? '') ?? []
   }
+}
+
+// Explicit module paths are for reading, even in a combined working-tree review.
+export function showWorkingChanges(scopes: Scope[], file: string) {
+  return (
+    scopes.some((s) => s.kind === 'working') &&
+    !scopes.some(
+      (s) =>
+        s.kind === 'repository' ||
+        (s.kind === 'directory' && file.startsWith(s.path + '/')) ||
+        (s.kind === 'file' && s.path === file),
+    )
+  )
 }

@@ -1,8 +1,9 @@
 import * as v from 'vscode'
+import { zh } from './labels'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { RepositoryIndex, RepositoryEntry } from './repository'
+import { RepositoryIndex, RepositoryEntry, moduleChoices, showWorkingChanges } from './repository'
 import { QuestionPanel } from './questions'
 import type { Review, Task, Comment, Range, Scope } from './model'
 
@@ -97,12 +98,20 @@ export function activate(context: v.ExtensionContext) {
         i.tooltip = p
         i.iconPath = directory ? v.ThemeIcon.Folder : v.ThemeIcon.File
         if (!r?.readOnly) i.resourceUri = uri(p)
+        if (
+          directory &&
+          r?.status === 'active' &&
+          !r.readOnly &&
+          !r.scopes.some((s) => s.kind === 'directory' && s.path === p)
+        ) {
+          i.contextValue = 'repositoryCandidate'
+        }
         if (!directory) {
           const inReview = included.has(p)
-          i.description = inReview ? 'In review' : undefined
+          i.description = inReview ? '已加入审查' : undefined
           i.contextValue =
             !inReview && r?.status === 'active' && !r.readOnly ? 'repositoryCandidate' : 'repositoryFile'
-          i.command = { command: 'reviewhub.browse', title: 'Open Repository File', arguments: [entry] }
+          i.command = { command: 'reviewhub.browse', title: '打开仓库文件', arguments: [entry] }
         }
         return i
       },
@@ -125,7 +134,7 @@ export function activate(context: v.ExtensionContext) {
   )
   const fail = (e: any) => {
     log.appendLine(e.message)
-    void win.showErrorMessage('ReviewHub · ' + e.message)
+    void win.showErrorMessage('ReviewHub · ' + zh(e.message))
   }
   function rpc(op: string, data: any = {}, repo = root?.fsPath): Promise<any> {
     return new Promise((resolve, reject) => {
@@ -143,13 +152,15 @@ export function activate(context: v.ExtensionContext) {
         error = ''
       child.stdout.setEncoding('utf8').on('data', (s) => (out += s))
       child.stderr.setEncoding('utf8').on('data', (s) => (error += s))
-      child.once('error', reject)
+      child.once('error', () =>
+        reject(Error('无法启动 Node.js，请检查仓库所在机器上的 reviewhub.node 设置。')),
+      )
       child.once('close', (code) => {
-        if (code) return reject(Error(error.trim().slice(-800) || 'Check workspace Node.js and Git'))
+        if (code) return reject(Error(error.trim().slice(-800) || '请检查仓库所在机器的 Node.js 和 Git。'))
         try {
           resolve(JSON.parse(out))
         } catch {
-          reject(Error('Invalid response from workspace host'))
+          reject(Error('仓库所在机器返回了无效数据。'))
         }
       })
       child.stdin.on('error', () => {})
@@ -166,7 +177,7 @@ export function activate(context: v.ExtensionContext) {
       return p.split(path.sep).join('/')
   }
   function review() {
-    ensure(r, 'Create or switch to a review first')
+    ensure(r, '请先新建或切换审查。')
     return r
   }
   let sources = new Set<string>()
@@ -212,13 +223,13 @@ export function activate(context: v.ExtensionContext) {
         threads.set(thread, c.id)
         thread.contextValue = 'saved'
       }
-      thread.label = c.severity + ' · ' + c.status
+      thread.label = zh(c.severity) + ' · ' + zh(c.status)
       thread.state =
         c.status === 'resolved' ? v.CommentThreadState.Resolved : v.CommentThreadState.Unresolved
-      thread.comments = [{ author: 'Reviewer', body: c.body }, ...c.replies].map((x) => ({
+      thread.comments = [{ author: '审查人', body: c.body }, ...c.replies].map((x) => ({
         body: x.body,
         mode: v.CommentMode.Preview,
-        author: { name: x.author },
+        author: { name: zh(x.author) },
       }))
     }
     for (const [thread, id] of threads)
@@ -233,10 +244,16 @@ export function activate(context: v.ExtensionContext) {
       p = relative(doc.uri),
       id = r?.id
     editor.setDecorations(highlights, [])
-    if (!p || !r || r.readOnly || !r.files.some((f) => f.path === p && !f.skip && f.status !== 'unchanged'))
+    if (
+      !p ||
+      !r ||
+      r.readOnly ||
+      !showWorkingChanges(r.scopes, p) ||
+      !r.files.some((f) => f.path === p && !f.skip && f.status !== 'unchanged')
+    )
       return
     const diff = await rpc('compare', { path: p })
-    if (id !== r?.id || hash(doc.getText()) !== diff.hash) return
+    if (!r || id !== r.id || !showWorkingChanges(r.scopes, p) || hash(doc.getText()) !== diff.hash) return
     editor.setDecorations(
       highlights,
       diff.hunks.map((h: any) => new v.Range(h.start, 0, h.start + Math.max(0, h.count - 1), 0)),
@@ -255,7 +272,7 @@ export function activate(context: v.ExtensionContext) {
           data.tasks.some((n: Task) => n.id === t.id && !['running', 'queued'].includes(n.state)),
       )
     )
-      void win.showInformationMessage('ReviewHub · Task updated. Inspect the result in Tasks.')
+      void win.showInformationMessage('ReviewHub · 任务已更新，请在「任务」中查看结果。')
     if (
       r.current !== data.review.current &&
       r.files.some(
@@ -266,9 +283,7 @@ export function activate(context: v.ExtensionContext) {
           ),
       )
     ) {
-      void win.showInformationMessage(
-        'ReviewHub · Previously reviewed files changed. Check needs_rereview.',
-      )
+      void win.showInformationMessage('ReviewHub · 已审文件发生变化，请检查标记为「需复审」的文件。')
     }
     const refreshRanges =
       r.current !== data.review.current || r.status !== data.review.status || sources.size === 0
@@ -277,24 +292,32 @@ export function activate(context: v.ExtensionContext) {
     if (refreshRanges) controller.commentingRangeProvider = ranges
     if (refreshRanges || repository?.reviewId !== r.id) repository = new RepositoryIndex(r.id, sources)
     included = new Set(r.files.map((f) => f.path))
-    browser.description = (r.readOnly ? 'Snapshot · ' : '') + sources.size + ' files'
+    browser.description = (r.readOnly ? '快照 · ' : '') + sources.size + ' 个文件'
     void cmd.executeCommand('setContext', 'reviewhub.hasReview', true)
     repositoryChange.fire()
     editorContext(active())
     tasks = data.tasks
     const pending = r.comments.filter((c) => c.status !== 'resolved').length
-    status.text = '$(comment-discussion) ' + r.title + ' · ' + pending + ' open'
+    status.text = '$(comment-discussion) ' + r.title + ' · ' + pending + ' 条未解决'
     status.command = 'reviewhub.session.focus'
     status.show()
-    tree.title = r.title + ' · ' + r.status
+    tree.title = r.title + ' · ' + zh(r.status)
     items = [
-      group(
-        'Scope',
+      item(
+        r.status === 'active' && !r.readOnly ? 'scopeGroup' : 'group',
+        '审查范围 · ' + r.scopes.length,
         'target',
-        r.scopes.map((s, index) => item('scope', s.path || s.kind, 'folder', { index, detail: s.kind })),
+        {
+          children: r.scopes.map((s, index) =>
+            item('scope', s.path || zh(s.kind), s.kind === 'file' ? 'file' : 'folder', {
+              index,
+              detail: s.path ? zh(s.kind) : undefined,
+            }),
+          ),
+        },
       ),
       group(
-        'Files ' + r.files.filter((f) => f.progress === 'reviewed').length + ' reviewed',
+        '审查文件 · ' + r.files.filter((f) => f.progress === 'reviewed').length + ' 个已审',
         'files',
         r.files.map((f) =>
           item(
@@ -307,40 +330,44 @@ export function activate(context: v.ExtensionContext) {
                 : f.progress === 'needs_rereview'
                   ? 'history'
                   : 'file-code',
-            { path: f.path, detail: f.skip || [f.status, f.progress].join(' · '), action: 'source' },
+            {
+              path: f.path,
+              detail: (f.skip && zh(f.skip)) || [zh(f.status), zh(f.progress)].join(' · '),
+              action: 'source',
+            },
           ),
         ),
       ),
       group(
-        'Comments',
+        '评论',
         'comment-discussion',
         r.comments.map((c) =>
           item('comment', c.body, c.status === 'resolved' ? 'check' : 'comment', {
             id: c.id,
             path: latest(c).path,
-            detail: [c.status, latest(c).status].join(' · '),
+            detail: [zh(c.status), zh(latest(c).status)].join(' · '),
             action: 'comments',
           }),
         ),
       ),
       group(
-        'Tasks',
+        '任务',
         'tasklist',
         [...tasks]
           .reverse()
           .map((t) =>
             item(
               'task',
-              t.mode + ' · ' + t.payload.comments.length,
+              zh(t.mode) + ' · ' + t.payload.comments.length + ' 条评论',
               t.warnings.length ? 'warning' : 'tasklist',
-              { id: t.id, detail: t.state + ' · ' + t.id.slice(0, 8), action: 'status' },
+              { id: t.id, detail: zh(t.state) + ' · ' + t.id.slice(0, 8), action: 'status' },
             ),
           ),
       ),
     ]
     change.fire()
     syncThreads()
-    await decorate()
+    await Promise.all(win.visibleTextEditors.map((editor) => decorate(editor)))
   }
   async function chooseRoot(u?: v.Uri) {
     const folders = ws.workspaceFolders || []
@@ -349,7 +376,7 @@ export function activate(context: v.ExtensionContext) {
       : folders.length === 1
         ? folders[0]
         : await win.showWorkspaceFolderPick()
-    ensure(folder, 'Open a Git workspace folder')
+    ensure(folder, '请先打开 Git 仓库文件夹。')
     return folder.uri
   }
   async function activateReview(next: Review, base: v.Uri) {
@@ -363,17 +390,18 @@ export function activate(context: v.ExtensionContext) {
     await cmd.executeCommand('reviewhub.session.focus')
   }
   async function start(kind: string, u?: v.Uri, selection?: v.Uri[]) {
-    if (kind === 'add') review()
+    const adding = kind === 'add' ? review() : undefined
+    if (adding) ensure(!adding.readOnly && adding.status === 'active', '只能向进行中的工作树审查添加范围。')
     const base = kind === 'add' ? root! : await chooseRoot(u instanceof v.Uri ? u : undefined)
-    const list = await rpc('list', {}, base.fsPath)
     if (kind === 'switch') {
+      const list = await rpc('list', {}, base.fsPath)
       const pick =
         list.length === 1
           ? list[0]
           : await win.showQuickPick(
               list.map((x: Review) => ({
                 label: x.title,
-                description: x.status + ' ' + x.id.slice(0, 8),
+                description: zh(x.status) + ' ' + x.id.slice(0, 8),
                 id: x.id,
               })) as { label: string; id: string }[],
             )
@@ -382,68 +410,91 @@ export function activate(context: v.ExtensionContext) {
     }
     const scopes: Scope[] = []
     if (kind === 'new') {
-      const choice = await win.showQuickPick([
-        'Working tree',
-        'Module',
-        'Selected files',
-        'Working tree + module',
-        'Repository',
-        'Staged',
-        'Commit pair',
-        'Branch merge base',
-      ])
+      const choice = await win.showQuickPick(
+        [
+          { label: '工作树改动', value: 'working' },
+          { label: '模块', description: '跨目录勾选多个文件夹和文件', value: 'module' },
+          { label: '指定文件', description: '可跨目录多选', value: 'files' },
+          { label: '工作树改动 + 模块', value: 'combined' },
+          { label: '整个仓库', value: 'repository' },
+          { label: '暂存区', value: 'staged' },
+          { label: '对比两次提交', value: 'commit' },
+          { label: '从分支共同祖先对比', value: 'branch' },
+        ] as const,
+        { title: '新建审查', placeHolder: '选择审查范围' },
+      )
       if (!choice) return
-      if (choice.includes('Working')) scopes.push({ kind: 'working' })
-      if (choice === 'Repository') scopes.push({ kind: 'repository' })
-      if (choice === 'Staged') scopes.push({ kind: 'staged' })
-      if (choice === 'Commit pair' || choice === 'Branch merge base') {
-        const a = await win.showInputBox({ prompt: 'Base ref' }),
-          b = await win.showInputBox({ prompt: 'Target ref' })
-        if (!a || !b) return
-        scopes.push({
-          kind: choice === 'Commit pair' ? 'commit' : 'branch',
-          base: a,
-          target: b,
-          mergeBase: choice !== 'Commit pair',
-        })
+      kind = choice.value
+      if (choice.value === 'combined') {
+        scopes.push({ kind: 'working' })
+        kind = 'module'
+      } else if (choice.value === 'repository' || choice.value === 'staged') {
+        scopes.push({ kind: choice.value })
+      } else if (choice.value === 'commit' || choice.value === 'branch') {
+        const a = await win.showInputBox({ prompt: '基准分支或提交' })
+        if (!a) return
+        const b = await win.showInputBox({ prompt: '目标分支或提交' })
+        if (!b) return
+        scopes.push({ kind: choice.value, base: a, target: b, mergeBase: choice.value === 'branch' })
       }
-      kind = choice.toLowerCase().includes('module')
-        ? 'module'
-        : choice === 'Selected files'
-          ? 'files'
-          : 'new'
     }
     if (kind === 'working') scopes.push({ kind: 'working' })
     if (['module', 'files', 'add'].includes(kind)) {
-      const selected = selection?.length
-        ? selection
-        : u instanceof v.Uri
-          ? [u]
-          : kind === 'add' && active()
-            ? [active()!.document.uri]
-            : await win.showOpenDialog({
-                defaultUri: base,
-                canSelectFiles: kind !== 'module',
-                canSelectFolders: kind === 'module',
-                canSelectMany: true,
-              })
-      if (!selected) return
-      const info = await rpc('identity', {}, base.fsPath)
-      for (const file of selected) {
-        ensure(file.authority === base.authority && file.scheme === base.scheme, 'Wrong workspace host')
-        const p = path.relative(info.root, file.fsPath).split(path.sep).join('/')
-        const dir = (await ws.fs.stat(file)).type === v.FileType.Directory
-        scopes.push(!p ? { kind: 'repository' } : { kind: dir ? 'directory' : 'file', path: p })
+      const selected =
+        selection?.length && selection.every((x) => x instanceof v.Uri)
+          ? selection
+          : u instanceof v.Uri
+            ? [u]
+            : []
+      if (selected.length) {
+        const info = await rpc('identity', {}, base.fsPath)
+        for (const file of selected) {
+          ensure(
+            file.authority === base.authority && file.scheme === base.scheme,
+            '请选择同一台机器上的文件。',
+          )
+          const rel = path.relative(info.root, file.fsPath)
+          ensure(
+            !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep),
+            '请选择同一个 Git 仓库内的文件或文件夹。',
+          )
+          const p = rel.split(path.sep).join('/')
+          const dir = (await ws.fs.stat(file)).type === v.FileType.Directory
+          scopes.push(!p ? { kind: 'repository' } : { kind: dir ? 'directory' : 'file', path: p })
+        }
+      } else {
+        const paths: string[] = await rpc('scopePaths', {}, base.fsPath)
+        const choices = moduleChoices(paths, adding?.scopes, kind === 'files')
+        ensure(choices.length, '仓库中没有可添加的路径。')
+        const picked = await win.showQuickPick(
+          choices.map((scope) => ({
+            label: scope.path + (scope.kind === 'directory' ? '/' : ''),
+            iconPath: scope.kind === 'directory' ? v.ThemeIcon.Folder : v.ThemeIcon.File,
+            scope,
+          })),
+          {
+            canPickMany: true,
+            title: adding ? '添加审查范围' : kind === 'files' ? '选择文件' : '选择模块范围',
+            placeHolder: '搜索路径并勾选，可清空搜索继续选，按 Enter 确认',
+          },
+        )
+        if (!picked?.length) return
+        for (const entry of picked) scopes.push(entry.scope)
       }
     }
-    if (kind === 'add') {
+    if (adding) {
+      ensure(adding.id === r?.id, '审查已切换，请重新选择。')
       await rpc('addScope', { scopes })
       await reload()
       return
     }
     const title = await win.showInputBox({
-      prompt: 'Review title',
-      value: scopes.map((x) => x.path || x.kind).join(' + '),
+      prompt: '审查名称',
+      value:
+        scopes
+          .slice(0, 3)
+          .map((x) => x.path || zh(x.kind))
+          .join(' + ') + (scopes.length > 3 ? ' 等 ' + scopes.length + ' 项' : ''),
     })
     if (title) await activateReview(await rpc('create', { title, scopes }, base.fsPath), base)
   }
@@ -455,7 +506,7 @@ export function activate(context: v.ExtensionContext) {
         await win.showQuickPick(
           review().comments.map((c) => ({
             label: c.body,
-            description: c.status,
+            description: zh(c.status),
             detail: latest(c).path,
             c,
           })),
@@ -468,7 +519,9 @@ export function activate(context: v.ExtensionContext) {
       tasks.find((t) => t.id === x?.id) ||
       (
         await win.showQuickPick(
-          [...tasks].reverse().map((t) => ({ label: t.state + ' · ' + t.mode, description: t.id, t })),
+          [...tasks]
+            .reverse()
+            .map((t) => ({ label: zh(t.state) + ' · ' + zh(t.mode), description: t.id, t })),
         )
       )?.t
     )
@@ -481,47 +534,53 @@ export function activate(context: v.ExtensionContext) {
       virtualSources.set(left.toString(), { id: review().id, path: d.originalPath, historical: true })
       virtualSources.set(right.toString(), { id: review().id, path: p, historical: false })
     }
-    await cmd.executeCommand('vscode.diff', left, right, (t ? 'Fix' : 'Review') + ' · ' + p)
+    await cmd.executeCommand('vscode.diff', left, right, (t ? '修复' : '审查') + ' · ' + p)
   }
   async function open(p: string) {
     const f = review().files.find((f) => f.path === p)
-    ensure(!f?.skip, 'Skipped: ' + f?.skip)
-    if (f?.status === 'deleted' || review().readOnly) return diff(p)
+    ensure(!f?.skip, '已跳过 · ' + zh(f?.skip ?? ''))
+    const current = review()
+    if (current.readOnly) return diff(p)
+    if (f?.status === 'deleted') {
+      if (showWorkingChanges(current.scopes, p)) return diff(p)
+      const { before } = await rpc('compare', { path: p })
+      ensure(current.id === r?.id, '审查已切换。')
+      const u = virtual(p, before)
+      virtualSources.set(u.toString(), { id: current.id, path: p, historical: true })
+      return win.showTextDocument(u)
+    }
     await rpc('validate', { path: p })
     return win.showTextDocument(uri(p))
   }
   async function browse(entry: RepositoryEntry) {
     const current = review()
-    ensure(
-      entry.reviewId === current.id && sources.has(entry.path),
-      'File list changed. Refresh and select again.',
-    )
+    ensure(entry.reviewId === current.id && sources.has(entry.path), '文件列表已变化，请刷新后重新选择。')
     if (current.readOnly) {
       const text = await rpc('snapshotSource', { path: entry.path })
-      ensure(r?.id === current.id, 'Review switched.')
+      ensure(r?.id === current.id, '审查已切换。')
       const u = virtual(entry.path, text)
       virtualSources.set(u.toString(), { id: current.id, path: entry.path, historical: false })
       return win.showTextDocument(u)
     }
     const target = uri(entry.path)
     await rpc('validate', { path: entry.path })
-    ensure(r?.id === current.id, 'Review switched.')
+    ensure(r?.id === current.id, '审查已切换。')
     return win.showTextDocument(target, { preview: true })
   }
   async function findFile() {
     const choices = (repository?.files ?? []).map((entry) => ({
       label: entry.path,
-      description: included.has(entry.path) ? 'In review' : undefined,
+      description: included.has(entry.path) ? '已加入审查' : undefined,
       entry,
     }))
     const pick = await win.showQuickPick(choices, {
-      title: 'Find Repository File',
-      placeHolder: 'Search by file name or path · opening a file keeps your scope unchanged',
+      title: '查找仓库文件',
+      placeHolder: '搜索文件名或路径，打开文件不会改变审查范围',
     })
     if (pick) return browse(pick.entry)
   }
   const questions = new QuestionPanel(context, async (p, line, column) => {
-    ensure(sources.has(p), 'Reference is outside the available sources.')
+    ensure(sources.has(p), '引用超出可用源码范围。')
     await rpc('validate', { path: p })
     const editor = await win.showTextDocument(uri(p), { viewColumn: column, preview: true })
     const pos = editor.document.validatePosition(new v.Position(line - 1, 0))
@@ -534,39 +593,41 @@ export function activate(context: v.ExtensionContext) {
       const result = await rpc('task.run', { id: t.id })
       log.appendLine('Codex ' + t.id + ' · ' + result.state)
       if (result.state !== 'succeeded')
-        void win.showWarningMessage('ReviewHub · ' + result.state + ' · ' + result.warnings[0])
+        void win.showWarningMessage(
+          'ReviewHub · ' + zh(result.state) + ' · ' + zh(result.warnings[0] || '请查看任务状态。'),
+        )
     } finally {
       await reload()
     }
   }
   async function dispatch(comments: Comment[]) {
-    ensure(comments.length, 'No pending comments')
+    ensure(comments.length, '没有待派发的评论。')
     const mode = await win.showQuickPick([
-      { label: 'Manual · prepare task only', value: 'manual' },
-      { label: 'Codex CLI · run now on workspace host', value: 'codex' },
+      { label: '手动派发 · 仅创建任务', value: 'manual' },
+      { label: 'Codex CLI · 立即在仓库所在机器执行', value: 'codex' },
     ])
     if (!mode) return
     const target = review()
     const allowed = [...new Set(comments.map((c) => latest(c).path))]
     if (
       (await win.showWarningMessage(
-        'Queue ' + comments.length + ' comments · ' + mode.value,
+        '派发 ' + comments.length + ' 条评论 · ' + zh(mode.value),
         {
           modal: true,
           detail: [
             target.root,
             ...allowed,
-            'Scope is audited after execution, not enforced by a path sandbox.',
+            '任务结束后会检查修改范围。执行期间不会限制文件写入路径。',
             mode.value === 'codex'
-              ? 'Codex can edit files and use your API quota.'
-              : 'Copy the prompt to your agent after queueing.',
+              ? 'Codex 可以修改文件并消耗你的 API 额度。'
+              : '创建任务后，请将提示词复制给智能体。',
           ].join('\n'),
         },
-        'Queue',
-      )) !== 'Queue'
+        '确认派发',
+      )) !== '确认派发'
     )
       return
-    ensure(target.id === r?.id, 'Review switched')
+    ensure(target.id === r?.id, '审查已切换。')
     const t = await rpc('enqueue', {
       ids: comments.map((c) => c.id),
       expected: comments.map((c) => ({
@@ -581,13 +642,12 @@ export function activate(context: v.ExtensionContext) {
     await reload()
     if (t.mode === 'codex') void launch(t).catch(fail)
     else if (
-      (await win.showInformationMessage('Prepared manual task. Awaiting claim.', 'Copy prompt')) ===
-      'Copy prompt'
+      (await win.showInformationMessage('手动任务已创建，等待领取。', '复制提示词')) === '复制提示词'
     )
       await v.env.clipboard.writeText(await rpc('task.export', { id: t.id, format: 'markdown' }))
   }
   async function save(kind: string, input?: v.CommentReply) {
-    if (kind === 'reply') ensure(input && threads.has(input.thread), 'Comment changed. Re-open the thread.')
+    if (kind === 'reply') ensure(input && threads.has(input.thread), '评论已变化，请重新打开讨论。')
     if (input?.thread && threads.has(input.thread)) {
       await rpc('comment.reply', { id: threads.get(input.thread), body: input.text, human: true })
       await reload()
@@ -596,14 +656,14 @@ export function activate(context: v.ExtensionContext) {
     const editor = active(),
       doc = input ? await ws.openTextDocument(input.thread.uri) : editor?.document
     const snapshot = doc && virtualSources.get(doc.uri.toString())
-    if (snapshot) ensure(snapshot.id === review().id, 'Switch back to the source review')
+    if (snapshot) ensure(snapshot.id === review().id, '请切回原审查。')
     const selection = input ? input.thread.range : editor?.selection,
       p = snapshot?.path || relative(doc?.uri)
     ensure(
       doc && selection && p && (snapshot || canComment(doc.uri)),
-      'Select a supported file in the active review repository. External libraries and ignored files are excluded.',
+      '请选择当前仓库中的源码。外部库和已忽略文件不支持评论。',
     )
-    ensure(!doc.isDirty, 'Save your changes before commenting.')
+    ensure(!doc.isDirty, '评论前请先保存文件。')
     const reviewId = review().id
     const version = doc.version,
       text = doc.getText()
@@ -611,24 +671,28 @@ export function activate(context: v.ExtensionContext) {
     const end = selection.isEmpty ? doc.lineAt(selection.end.line).range.end : selection.end
     const previous = kind === 'reanchor' ? await selectComment() : undefined
     if (kind === 'reanchor' && !previous) return
-    const body = input?.text || previous?.body || (await win.showInputBox({ prompt: 'Review comment' }))
+    const body = input?.text || previous?.body || (await win.showInputBox({ prompt: '输入审查意见' }))
     if (!body) return
     const severity =
       previous?.severity ||
-      (await win.showQuickPick(['note', 'warning', 'blocking'], {
-        title: p + ' · L' + (start.line + 1) + '–' + (end.line + 1),
-        placeHolder:
-          'Confirm selection and severity · ' + doc.getText(new v.Range(start, end)).slice(0, 100),
-      }))
+      (
+        await win.showQuickPick(
+          ['note', 'warning', 'blocking'].map((value) => ({ label: zh(value), value })),
+          {
+            title: p + ' · L' + (start.line + 1) + '–' + (end.line + 1),
+            placeHolder: '选择评论级别 · ' + doc.getText(new v.Range(start, end)).slice(0, 100),
+          },
+        )
+      )?.value
     if (!severity) return
     const action = input
       ? kind
       : previous || snapshot?.historical || review().readOnly
         ? 'save'
-        : await win.showQuickPick(['Save', 'Save & Send'])
+        : await win.showQuickPick(['保存', '保存并派发'])
     if (!action) return
-    ensure(reviewId === r?.id, 'Review switched. Select again.')
-    ensure(version === doc.version && !doc.isDirty, 'Source changed. Select again.')
+    ensure(reviewId === r?.id, '审查已切换，请重新选择。')
+    ensure(version === doc.version && !doc.isDirty, '源码已变化，请重新选择。')
     const c = await rpc('add', {
       path: p,
       body,
@@ -646,7 +710,7 @@ export function activate(context: v.ExtensionContext) {
     })
     input?.thread.dispose()
     await reload()
-    if (['send', 'Save & Send'].includes(action)) await dispatch([c])
+    if (['send', '保存并派发'].includes(action)) await dispatch([c])
   }
   async function command(k: string, x?: any, multi?: any[]) {
     if (['new', 'working', 'module', 'files', 'add', 'switch'].includes(k)) return start(k, x, multi)
@@ -656,11 +720,14 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'browse') return browse(x)
     if (k === 'includeFile') {
       ensure(
-        x?.reviewId === current.id && sources.has(x.path) && !current.readOnly,
-        'Select a file in the active worktree.',
+        x?.reviewId === current.id &&
+          !current.readOnly &&
+          current.status === 'active' &&
+          (x.directory ? repository?.children(x).length : sources.has(x.path)),
+        '请选择当前工作树中的文件或文件夹。',
       )
-      if (!included.has(x.path)) {
-        await rpc('addScope', { scopes: [{ kind: 'file', path: x.path }] })
+      if (x.directory || !included.has(x.path)) {
+        await rpc('addScope', { scopes: [{ kind: x.directory ? 'directory' : 'file', path: x.path }] })
         await reload()
       }
       return
@@ -668,8 +735,11 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'remove') {
       const index =
         x?.index ??
-        (await win.showQuickPick(current.scopes.map((s, index) => ({ label: s.path || s.kind, index }))))
-          ?.index
+        (
+          await win.showQuickPick(
+            current.scopes.map((s, index) => ({ label: s.path || zh(s.kind), index })),
+          )
+        )?.index
       if (index === undefined) return
       await rpc('removeScope', { index })
     }
@@ -680,18 +750,15 @@ export function activate(context: v.ExtensionContext) {
       const editor = active()
       const doc = editor?.document
       const p = relative(doc?.uri)
-      ensure(
-        editor && doc && p && canComment(doc.uri),
-        'Select a source file in the active review repository.',
-      )
-      ensure(!doc.isDirty, 'Save changes before asking about this file.')
+      ensure(editor && doc && p && canComment(doc.uri), '请选择当前审查仓库中的源码。')
+      ensure(!doc.isDirty, '提问前请先保存文件。')
       const selection = editor.selection.isEmpty
         ? doc.lineAt(editor.selection.active.line).range
         : editor.selection
       const text = doc.getText(selection)
-      ensure(text.length <= 16000, 'Select at most 16,000 characters.')
+      ensure(text.length <= 16000, '选区最多支持 16,000 个字符。')
       await rpc('validate', { path: p })
-      ensure(current.id === r?.id, 'Review switched.')
+      ensure(current.id === r?.id, '审查已切换。')
       questions.show(
         current.root,
         { path: p, line: selection.start.line + 1, end: selection.end.line + 1, text },
@@ -709,7 +776,7 @@ export function activate(context: v.ExtensionContext) {
       if (k === 'diff') return diff(p)
       ensure(
         !ws.textDocuments.some((d) => relative(d.uri) === p && d.isDirty),
-        'Save before marking reviewed',
+        '标记为已审前请先保存文件。',
       )
       await rpc('reviewed', { path: p, snapshot: current.current })
     }
@@ -756,7 +823,7 @@ export function activate(context: v.ExtensionContext) {
       if (!t) return
       if (k === 'status') return win.showTextDocument(virtual('task.json', JSON.stringify(t, null, 2)))
       if (k === 'fix') {
-        ensure(t.changes?.length, 'No observed changes')
+        ensure(t.changes?.length, '未检测到改动。')
         const p = await win.showQuickPick(t.changes.map((c) => c.path))
         if (p) return diff(p, t)
       }
@@ -765,23 +832,23 @@ export function activate(context: v.ExtensionContext) {
       if (k === 'export') {
         const dir = await rpc('task.pack', { id: t.id })
         await v.env.clipboard.writeText(dir)
-        void win.showInformationMessage('Workspace path copied · ' + dir)
+        void win.showInformationMessage('已复制工作区路径 · ' + dir)
       }
       if (
         k === 'cancel' &&
         (await win.showWarningMessage(
-          'Cancel task? Manual writers must already be stopped. Existing changes will remain.',
+          '确认取消任务？请确保手动写入已停止。已有改动将保留。',
           { modal: true },
-          'Cancel task',
+          '取消任务',
         ))
       )
         await rpc('task.cancel', { id: t.id, confirm: true })
       if (
         k === 'run' &&
         (await win.showWarningMessage(
-          'Run Codex on ' + current.root + '? Scope is audited only.',
+          '在以下目录运行 Codex 吗？ ' + current.root + '。仅在运行后检查修改范围。',
           { modal: true, detail: t.payload.fixScope.allowedPaths.join('\n') },
-          'Run',
+          '运行',
         ))
       )
         return launch(t)
@@ -791,16 +858,16 @@ export function activate(context: v.ExtensionContext) {
       const session = review()
       if (
         await win.showWarningMessage(
-          'Complete review?',
+          '确认完成审查？',
           {
             modal: true,
             detail:
               session.comments.filter((c) => c.status !== 'resolved').length +
-              ' unresolved · ' +
+              ' 条评论未解决 · ' +
               session.files.filter((f) => f.progress !== 'reviewed').length +
-              ' unreviewed or stale files',
+              ' 个文件待审或需复审',
           },
-          'Complete',
+          '完成审查',
         )
       )
         await rpc('complete', { confirm: true })

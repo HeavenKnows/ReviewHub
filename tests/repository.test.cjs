@@ -49,3 +49,67 @@ test('Browsing uses the historical target without adding the file or reading liv
   assert.throws(() => f.rpc('snapshotSource', r.id, { path: '../outside' }))
   assert.deepEqual(f.rpc('state', r.id, { includeSources: true }), before)
 })
+
+test('Mixed module scopes span folders and files, survive refresh and retain overlapping paths once', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const fs = require('node:fs')
+  for (const d of ['api/v1', 'tests', 'node_modules/lib'])
+    fs.mkdirSync(path.join(f.repo, d), { recursive: true })
+  f.write('api/v1/login.ts', 'login')
+  f.write('tests/login.test.ts', 'test login')
+  f.write('tests/other.test.ts', 'other')
+  f.write('node_modules/lib/main.ts', 'ignored dependency')
+  f.write('ignored', 'excluded')
+  const paths = f.rpc('scopePaths', null, { repo: path.join(f.repo, 'src') })
+  assert.ok(paths.includes('src/中文.ts') && paths.includes('api/v1/login.ts'))
+  assert.ok(!paths.includes('ignored') && !paths.includes('node_modules/lib/main.ts'))
+  const outfile = path.join(f.dir, 'picker.cjs')
+  require('esbuild').buildSync({
+    entryPoints: ['src/repository.ts'],
+    platform: 'node',
+    outfile,
+    bundle: true,
+  })
+  const { moduleChoices, showWorkingChanges } = require(outfile)
+  const choices = moduleChoices(paths)
+  const scopes = choices.filter((s) => ['src', 'api/v1', 'tests/login.test.ts'].includes(s.path))
+  assert.deepEqual(scopes, [
+    { kind: 'directory', path: 'api/v1' },
+    { kind: 'directory', path: 'src' },
+    { kind: 'file', path: 'tests/login.test.ts' },
+  ])
+  assert.ok(!moduleChoices(paths, scopes).some((s) => scopes.some((x) => x.path === s.path)))
+  assert.ok(moduleChoices(paths, [], true).every((s) => s.kind === 'file'))
+  const r = f.create(scopes)
+  const files = (id) =>
+    f
+      .rpc('state', id)
+      .review.files.map((x) => x.path)
+      .sort()
+  assert.deepEqual(files(r.id), ['api/v1/login.ts', 'src/中文.ts', 'tests/login.test.ts'])
+  f.write('api/v1/new.ts', 'added later')
+  f.rpc('addScope', r.id, { scopes: [{ kind: 'directory', path: 'api' }, ...scopes] })
+  assert.deepEqual(files(r.id), ['api/v1/login.ts', 'api/v1/new.ts', 'src/中文.ts', 'tests/login.test.ts'])
+  assert.equal(f.rpc('state', r.id).review.scopes.length, 4)
+  f.rpc('removeScope', r.id, { index: 0 })
+  assert.equal(files(r.id).length, 4)
+  const mixed = [{ kind: 'working' }, ...scopes]
+  assert.equal(showWorkingChanges(scopes, 'src/中文.ts'), false)
+  assert.equal(showWorkingChanges(mixed, 'src/中文.ts'), false)
+  assert.equal(showWorkingChanges(mixed, 'tests/login.test.ts'), false)
+  assert.equal(showWorkingChanges(mixed, 'src2/other.ts'), true)
+  assert.equal(showWorkingChanges([{ kind: 'working' }], 'src/中文.ts'), true)
+  assert.equal(showWorkingChanges([{ kind: 'repository' }], 'main.ts'), false)
+})
+
+test('Chinese command labels preserve existing IDs and the scope add action', () => {
+  const { contributes } = require('../package.json')
+  assert.ok(contributes.commands.every((c) => /[\u4e00-\u9fff]/.test(c.title)))
+  assert.equal(contributes.commands.find((c) => c.command === 'reviewhub.module').title, '审查模块')
+  assert.ok(
+    contributes.menus['view/item/context'].some(
+      (item) => item.command === 'reviewhub.add' && item.when.includes('scopeGroup'),
+    ),
+  )
+})

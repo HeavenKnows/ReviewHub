@@ -54,7 +54,7 @@ async function serve(core: Tasks, mcp: boolean) {
         result = {
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'reviewhub', version: '0.2.2' },
+          serverInfo: { name: 'reviewhub', version: '0.2.3' },
         }
       else if (msg.method === 'ping') result = {}
       else if (msg.method === 'tools/list')

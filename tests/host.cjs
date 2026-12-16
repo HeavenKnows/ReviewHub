@@ -12,6 +12,9 @@ exports.run = async () => {
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   await pause(400)
   await exec('reviewhub.switch')
+  await exec('reviewhub.source', { path: 'src/中文.ts' })
+  assert.equal(v.window.activeTextEditor.document.uri.scheme, root.scheme)
+  assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputText)
   await exec('reviewhub.repository.focus')
   await pause(300)
   const pick = exec('reviewhub.findFile')
@@ -85,6 +88,19 @@ exports.run = async () => {
     v.window.visibleTextEditors.some((e) => e.document.uri.scheme === 'reviewhub'),
     'No virtual diff',
   )
+  await exec('workbench.action.closeActiveEditor')
+  // Use the actual multi-select picker. The fixture lists src/, .gitignore and main.ts first.
+  const moduleReview = exec('reviewhub.module')
+  await pause(800)
+  await exec('workbench.action.quickOpenSelectNext')
+  await exec('workbench.action.quickPickManyToggle')
+  await exec('workbench.action.quickOpenSelectNext')
+  await exec('workbench.action.quickOpenSelectNext')
+  await exec('workbench.action.quickPickManyToggle')
+  await exec('workbench.action.acceptSelectedQuickOpenItem')
+  await pause(450)
+  await exec('workbench.action.acceptSelectedQuickOpenItem')
+  await moduleReview
   fs.writeFileSync(
     process.env.RH_TEST_RESULT,
     JSON.stringify({
@@ -98,6 +114,7 @@ exports.run = async () => {
       selection: '😀中文',
       diff: true,
       askPanel: true,
+      modulePicker: true,
     }),
   )
 }

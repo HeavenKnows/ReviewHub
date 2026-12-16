@@ -92,6 +92,11 @@ function list(root: string, args: string[]) {
   check(Buffer.from(s).equals(bytes), 'Non UTF-8 Git path')
   return s.split('\0').filter(Boolean)
 }
+// Enumerate paths on the workspace host without reading or snapshotting file contents.
+export function scopePaths(root: string) {
+  const paths = list(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+  return [...new Set(paths)].filter((p) => !excluded.test(p) && relativePath.safeParse(p).success)
+}
 type Put = (h: string, text: string) => void
 function entry(buf: Buffer, mode: string, put: Put): Entry {
   const h = hash(buf),

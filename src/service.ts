@@ -1,14 +1,14 @@
 import { Tasks, markdown } from './tasks'
 import { run } from './runner'
 import { check } from './model'
-import { identify, safePath } from './git'
+import { identify, safePath, scopePaths } from './git'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
 export function execute(core: Tasks, q: Request, root?: string) {
   const id = q.id!
   if (root) {
     const wt = identify(root, core.host).worktreeId
-    if (q.op === 'list' || q.op === 'create' || q.op === 'identity') q.repo = root
+    if (['list', 'create', 'identity', 'scopePaths'].includes(q.op)) q.repo = root
     else {
       const review = q.op.startsWith('task.')
         ? core.task(id).reviewId
@@ -24,6 +24,8 @@ export function execute(core: Tasks, q: Request, root?: string) {
     switch (q.op) {
       case 'identity':
         return identify(q.repo!, core.host)
+      case 'scopePaths':
+        return scopePaths(identify(q.repo!, core.host).root)
       case 'snapshotSource': {
         const r = core.review(id)
         check(r.readOnly, 'Use live source for worktree reviews')

@@ -1,9 +1,9 @@
 {
   "name": "reviewhub",
   "displayName": "ReviewHub",
-  "description": "Local Git reviews, inline discussions and supervised agent fixes",
+  "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -47,184 +47,185 @@
     "commands": [
       {
         "command": "reviewhub.new",
-        "title": "New Review",
+        "title": "新建审查",
         "category": "ReviewHub",
         "icon": "$(add)"
       },
       {
         "command": "reviewhub.working",
-        "title": "Review Working Tree",
+        "title": "审查工作树改动",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.module",
-        "title": "Review Module",
+        "title": "审查模块",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.files",
-        "title": "Review Selected Files",
+        "title": "审查指定文件",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.add",
-        "title": "Add to Current Review",
-        "category": "ReviewHub"
+        "title": "添加到当前审查",
+        "category": "ReviewHub",
+        "icon": "$(add)"
       },
       {
         "command": "reviewhub.remove",
-        "title": "Remove Scope",
+        "title": "移除审查范围",
         "category": "ReviewHub",
         "icon": "$(close)"
       },
       {
         "command": "reviewhub.switch",
-        "title": "Switch Review",
+        "title": "切换审查",
         "category": "ReviewHub",
         "icon": "$(list-selection)"
       },
       {
         "command": "reviewhub.source",
-        "title": "Open Full Source",
+        "title": "打开完整源码",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.browse",
-        "title": "Open Repository File",
+        "title": "打开仓库文件",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.findFile",
-        "title": "Find Repository File",
+        "title": "查找仓库文件",
         "category": "ReviewHub",
         "icon": "$(search)"
       },
       {
         "command": "reviewhub.includeFile",
-        "title": "Add File to Review",
+        "title": "加入审查范围",
         "category": "ReviewHub",
         "icon": "$(add)"
       },
       {
         "command": "reviewhub.diff",
-        "title": "Open Diff",
+        "title": "查看差异",
         "category": "ReviewHub",
         "icon": "$(diff)"
       },
       {
         "command": "reviewhub.reviewed",
-        "title": "Mark Reviewed",
+        "title": "标记为已审",
         "category": "ReviewHub",
         "icon": "$(check)"
       },
       {
         "command": "reviewhub.comments",
-        "title": "Show Review Comments",
+        "title": "查看评论",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.comment",
-        "title": "Add Comment",
+        "title": "添加评论",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.ask",
-        "title": "Ask AI",
+        "title": "问 AI",
         "category": "ReviewHub",
         "icon": "$(sparkle)"
       },
       {
         "command": "reviewhub.save",
-        "title": "Save Comment",
+        "title": "保存评论",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.send",
-        "title": "Save & Send",
+        "title": "保存并派发",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.reply",
-        "title": "Reply",
+        "title": "回复",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.edit",
-        "title": "Edit Comment",
+        "title": "编辑评论",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.reanchor",
-        "title": "Re-anchor to Selection",
+        "title": "重新定位到选区",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.selected",
-        "title": "Send Selected",
+        "title": "派发选中评论",
         "category": "ReviewHub",
         "icon": "$(send)"
       },
       {
         "command": "reviewhub.all",
-        "title": "Send All Pending",
+        "title": "派发全部待处理评论",
         "category": "ReviewHub",
         "icon": "$(send)"
       },
       {
         "command": "reviewhub.export",
-        "title": "Export Tasks",
+        "title": "导出任务",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.copy",
-        "title": "Copy Agent Prompt",
+        "title": "复制任务提示词",
         "category": "ReviewHub",
         "icon": "$(copy)"
       },
       {
         "command": "reviewhub.status",
-        "title": "Show Task Status",
+        "title": "查看任务状态",
         "category": "ReviewHub",
         "icon": "$(info)"
       },
       {
         "command": "reviewhub.cancel",
-        "title": "Cancel Task",
+        "title": "取消任务",
         "category": "ReviewHub",
         "icon": "$(close)"
       },
       {
         "command": "reviewhub.run",
-        "title": "Run Queued Codex Task",
+        "title": "运行排队中的 Codex 任务",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.fix",
-        "title": "Review Fix",
+        "title": "验收修复",
         "category": "ReviewHub",
         "icon": "$(diff)"
       },
       {
         "command": "reviewhub.resolve",
-        "title": "Resolve",
+        "title": "标记为已解决",
         "category": "ReviewHub",
         "icon": "$(check)"
       },
       {
         "command": "reviewhub.reopen",
-        "title": "Reopen",
+        "title": "重新打开评论",
         "category": "ReviewHub",
         "icon": "$(discard)"
       },
       {
         "command": "reviewhub.refresh",
-        "title": "Refresh Snapshot",
+        "title": "刷新快照",
         "category": "ReviewHub",
         "icon": "$(refresh)"
       },
       {
         "command": "reviewhub.complete",
-        "title": "Complete Review",
+        "title": "完成审查",
         "category": "ReviewHub"
       }
     ],
@@ -235,19 +236,19 @@
           "type": "string",
           "scope": "machine",
           "default": "node",
-          "description": "Workspace host node path"
+          "description": "仓库所在机器的 Node.js 可执行文件路径"
         },
         "reviewhub.codex": {
           "type": "string",
           "scope": "machine",
           "default": "codex",
-          "description": "Workspace host codex path"
+          "description": "仓库所在机器的 Codex CLI 可执行文件路径"
         },
         "reviewhub.dataDir": {
           "type": "string",
           "scope": "machine",
           "default": "",
-          "description": "Workspace host dataDir path"
+          "description": "仓库所在机器的审查数据目录，留空使用默认位置"
         }
       }
     },
@@ -264,12 +265,12 @@
       "reviewhub": [
         {
           "id": "reviewhub.session",
-          "name": "Review",
+          "name": "代码审查",
           "canToggleVisibility": false
         },
         {
           "id": "reviewhub.repository",
-          "name": "Repository Files",
+          "name": "仓库文件",
           "when": "reviewhub.hasReview",
           "collapsed": true,
           "canToggleVisibility": false
@@ -279,7 +280,7 @@
     "viewsWelcome": [
       {
         "view": "reviewhub.session",
-        "contents": "Start with local changes or review an unchanged module.\n[New Review](command:reviewhub.new)\n[Switch Review](command:reviewhub.switch)"
+        "contents": "审查工作树改动，或跨目录选择文件和文件夹组成模块。\n[新建审查](command:reviewhub.new)\n[切换审查](command:reviewhub.switch)"
       }
     ],
     "menus": {
@@ -360,6 +361,11 @@
           "command": "reviewhub.cancel",
           "when": "view == reviewhub.session && viewItem == task",
           "group": "inline@2"
+        },
+        {
+          "command": "reviewhub.add",
+          "when": "view == reviewhub.session && viewItem == scopeGroup",
+          "group": "inline@0"
         },
         {
           "command": "reviewhub.remove",
