@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "taskId": {
+      "type": "string"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "reviewId": {
+      "type": "string"
+    },
+    "repositoryRoot": {
+      "type": "string"
+    },
+    "worktreeId": {
+      "type": "string"
+    },
+    "beforeSnapshotId": {
+      "type": "string"
+    },
+    "fixScope": {
+      "type": "object",
+      "properties": {
+        "allowedPaths": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "allowedPaths"
+      ],
+      "additionalProperties": false
+    },
+    "comments": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "range": {
+            "type": "object",
+            "properties": {
+              "startLine": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "startColumn": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endLine": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endColumn": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "startLine",
+              "startColumn",
+              "endLine",
+              "endColumn"
+            ],
+            "additionalProperties": false
+          },
+          "selectedText": {
+            "type": "string"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "note",
+              "warning",
+              "blocking"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "path",
+          "range",
+          "selectedText",
+          "contentHash",
+          "body",
+          "severity"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "taskId",
+    "attempt",
+    "reviewId",
+    "repositoryRoot",
+    "worktreeId",
+    "beforeSnapshotId",
+    "fixScope",
+    "comments"
+  ],
+  "additionalProperties": false
+}

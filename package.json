@@ -1,0 +1,491 @@
+{
+  "name": "reviewhub",
+  "displayName": "ReviewHub",
+  "description": "Local Git reviews, inline discussions and supervised agent fixes",
+  "publisher": "reviewhub-local",
+  "version": "0.2.2",
+  "private": true,
+  "engines": {
+    "vscode": "^1.96.0",
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "reviewhub": "dist/cli.js"
+  },
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "scripts": {
+    "build": "tsc && node scripts/build.cjs",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "package": "npm run build && vsce package --allow-missing-repository --no-rewrite-relative-links --no-dependencies -o reviewhub.vsix",
+    "smoke": "node scripts/smoke.cjs",
+    "server": "npm run build && node scripts/server.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "@types/vscode": "1.96.0",
+    "@vscode/vsce": "3.6.0",
+    "esbuild": "0.25.12",
+    "prettier": "3.6.2",
+    "typescript": "5.8.3",
+    "zod": "4.1.12"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "reviewhub.new",
+        "title": "New Review",
+        "category": "ReviewHub",
+        "icon": "$(add)"
+      },
+      {
+        "command": "reviewhub.working",
+        "title": "Review Working Tree",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.module",
+        "title": "Review Module",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.files",
+        "title": "Review Selected Files",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.add",
+        "title": "Add to Current Review",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.remove",
+        "title": "Remove Scope",
+        "category": "ReviewHub",
+        "icon": "$(close)"
+      },
+      {
+        "command": "reviewhub.switch",
+        "title": "Switch Review",
+        "category": "ReviewHub",
+        "icon": "$(list-selection)"
+      },
+      {
+        "command": "reviewhub.source",
+        "title": "Open Full Source",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.browse",
+        "title": "Open Repository File",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.findFile",
+        "title": "Find Repository File",
+        "category": "ReviewHub",
+        "icon": "$(search)"
+      },
+      {
+        "command": "reviewhub.includeFile",
+        "title": "Add File to Review",
+        "category": "ReviewHub",
+        "icon": "$(add)"
+      },
+      {
+        "command": "reviewhub.diff",
+        "title": "Open Diff",
+        "category": "ReviewHub",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "reviewhub.reviewed",
+        "title": "Mark Reviewed",
+        "category": "ReviewHub",
+        "icon": "$(check)"
+      },
+      {
+        "command": "reviewhub.comments",
+        "title": "Show Review Comments",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.comment",
+        "title": "Add Comment",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.ask",
+        "title": "Ask AI",
+        "category": "ReviewHub",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "reviewhub.save",
+        "title": "Save Comment",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.send",
+        "title": "Save & Send",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.reply",
+        "title": "Reply",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.edit",
+        "title": "Edit Comment",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.reanchor",
+        "title": "Re-anchor to Selection",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.selected",
+        "title": "Send Selected",
+        "category": "ReviewHub",
+        "icon": "$(send)"
+      },
+      {
+        "command": "reviewhub.all",
+        "title": "Send All Pending",
+        "category": "ReviewHub",
+        "icon": "$(send)"
+      },
+      {
+        "command": "reviewhub.export",
+        "title": "Export Tasks",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.copy",
+        "title": "Copy Agent Prompt",
+        "category": "ReviewHub",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "reviewhub.status",
+        "title": "Show Task Status",
+        "category": "ReviewHub",
+        "icon": "$(info)"
+      },
+      {
+        "command": "reviewhub.cancel",
+        "title": "Cancel Task",
+        "category": "ReviewHub",
+        "icon": "$(close)"
+      },
+      {
+        "command": "reviewhub.run",
+        "title": "Run Queued Codex Task",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.fix",
+        "title": "Review Fix",
+        "category": "ReviewHub",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "reviewhub.resolve",
+        "title": "Resolve",
+        "category": "ReviewHub",
+        "icon": "$(check)"
+      },
+      {
+        "command": "reviewhub.reopen",
+        "title": "Reopen",
+        "category": "ReviewHub",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "reviewhub.refresh",
+        "title": "Refresh Snapshot",
+        "category": "ReviewHub",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "reviewhub.complete",
+        "title": "Complete Review",
+        "category": "ReviewHub"
+      }
+    ],
+    "configuration": {
+      "title": "ReviewHub",
+      "properties": {
+        "reviewhub.node": {
+          "type": "string",
+          "scope": "machine",
+          "default": "node",
+          "description": "Workspace host node path"
+        },
+        "reviewhub.codex": {
+          "type": "string",
+          "scope": "machine",
+          "default": "codex",
+          "description": "Workspace host codex path"
+        },
+        "reviewhub.dataDir": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Workspace host dataDir path"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "reviewhub",
+          "title": "ReviewHub",
+          "icon": "media/review.svg"
+        }
+      ]
+    },
+    "views": {
+      "reviewhub": [
+        {
+          "id": "reviewhub.session",
+          "name": "Review",
+          "canToggleVisibility": false
+        },
+        {
+          "id": "reviewhub.repository",
+          "name": "Repository Files",
+          "when": "reviewhub.hasReview",
+          "collapsed": true,
+          "canToggleVisibility": false
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "reviewhub.session",
+        "contents": "Start with local changes or review an unchanged module.\n[New Review](command:reviewhub.new)\n[Switch Review](command:reviewhub.switch)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "reviewhub.new",
+          "when": "view == reviewhub.session",
+          "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.switch",
+          "when": "view == reviewhub.session",
+          "group": "navigation@1"
+        },
+        {
+          "command": "reviewhub.refresh",
+          "when": "view == reviewhub.session",
+          "group": "navigation@2"
+        },
+        {
+          "command": "reviewhub.all",
+          "when": "view == reviewhub.session",
+          "group": "navigation@3"
+        },
+        {
+          "command": "reviewhub.findFile",
+          "when": "view == reviewhub.session && reviewhub.hasReview",
+          "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.findFile",
+          "when": "view == reviewhub.repository",
+          "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.refresh",
+          "when": "view == reviewhub.repository",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "reviewhub.diff",
+          "when": "view == reviewhub.session && viewItem == file",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.reviewed",
+          "when": "view == reviewhub.session && viewItem == file",
+          "group": "inline@1"
+        },
+        {
+          "command": "reviewhub.resolve",
+          "when": "view == reviewhub.session && viewItem == comment",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.reopen",
+          "when": "view == reviewhub.session && viewItem == comment",
+          "group": "inline@1"
+        },
+        {
+          "command": "reviewhub.selected",
+          "when": "view == reviewhub.session && viewItem == comment",
+          "group": "inline@2"
+        },
+        {
+          "command": "reviewhub.fix",
+          "when": "view == reviewhub.session && viewItem == task",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.copy",
+          "when": "view == reviewhub.session && viewItem == task",
+          "group": "inline@1"
+        },
+        {
+          "command": "reviewhub.cancel",
+          "when": "view == reviewhub.session && viewItem == task",
+          "group": "inline@2"
+        },
+        {
+          "command": "reviewhub.remove",
+          "when": "view == reviewhub.session && viewItem == scope",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.includeFile",
+          "when": "view == reviewhub.repository && viewItem == repositoryCandidate",
+          "group": "inline@0"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "reviewhub.ask",
+          "when": "reviewhub.canComment && resourceScheme != reviewhub",
+          "group": "reviewhub@0"
+        },
+        {
+          "command": "reviewhub.comment",
+          "when": "reviewhub.canComment",
+          "group": "reviewhub@0"
+        },
+        {
+          "command": "reviewhub.add",
+          "when": "editorTextFocus",
+          "group": "reviewhubMore@0"
+        },
+        {
+          "command": "reviewhub.diff",
+          "when": "editorTextFocus",
+          "group": "reviewhubMore@1"
+        },
+        {
+          "command": "reviewhub.reviewed",
+          "when": "editorTextFocus",
+          "group": "reviewhubMore@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "reviewhub.ask",
+          "when": "reviewhub.canComment && resourceScheme != reviewhub",
+          "group": "navigation@0"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "reviewhub.module",
+          "when": "resourceScheme == file || resourceScheme == vscode-remote",
+          "group": "reviewhub@0"
+        },
+        {
+          "command": "reviewhub.files",
+          "when": "resourceScheme == file || resourceScheme == vscode-remote",
+          "group": "reviewhub@1"
+        },
+        {
+          "command": "reviewhub.add",
+          "when": "resourceScheme == file || resourceScheme == vscode-remote",
+          "group": "reviewhub@2"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "reviewhub.working",
+          "when": "scmProvider == git",
+          "group": "reviewhub@0"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "reviewhub.save",
+          "when": "commentController == reviewhub && !commentThread",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.send",
+          "when": "commentController == reviewhub && !commentThread",
+          "group": "inline@1"
+        },
+        {
+          "command": "reviewhub.reply",
+          "when": "commentController == reviewhub && commentThread == saved",
+          "group": "inline@0"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "reviewhub.resolve",
+          "when": "commentController == reviewhub && commentThread == saved",
+          "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.reopen",
+          "when": "commentController == reviewhub && commentThread == saved",
+          "group": "navigation@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "reviewhub.save",
+          "when": "false",
+          "group": "reviewhub@0"
+        },
+        {
+          "command": "reviewhub.send",
+          "when": "false",
+          "group": "reviewhub@1"
+        },
+        {
+          "command": "reviewhub.reply",
+          "when": "false",
+          "group": "reviewhub@2"
+        },
+        {
+          "command": "reviewhub.browse",
+          "when": "false",
+          "group": "reviewhub@3"
+        },
+        {
+          "command": "reviewhub.includeFile",
+          "when": "false",
+          "group": "reviewhub@4"
+        }
+      ]
+    }
+  }
+}

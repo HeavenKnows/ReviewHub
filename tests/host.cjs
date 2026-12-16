@@ -1,0 +1,103 @@
+const v = require('vscode'),
+  fs = require('node:fs'),
+  assert = require('node:assert/strict')
+exports.run = async () => {
+  const ext = v.extensions.getExtension('reviewhub-local.reviewhub')
+  assert.ok(ext, 'ReviewHub absent')
+  await ext.activate()
+  const exec = v.commands.executeCommand
+  const root = v.workspace.workspaceFolders[0].uri
+  const doc = await v.workspace.openTextDocument(v.Uri.joinPath(root, 'main.ts'))
+  await v.window.showTextDocument(doc)
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  await pause(400)
+  await exec('reviewhub.switch')
+  await exec('reviewhub.repository.focus')
+  await pause(300)
+  const pick = exec('reviewhub.findFile')
+  await pause(400)
+  await exec('workbench.action.acceptSelectedQuickOpenItem')
+  await pick
+  assert.ok(
+    v.window.activeTextEditor.document.uri.path.endsWith('/.gitignore'),
+    'Quick pick should open an out-of-scope file',
+  )
+  const reviewId = process.env.RH_TEST_REVIEW
+  await exec('reviewhub.browse', { reviewId, path: 'tsconfig.json' })
+  assert.ok(
+    v.window.activeTextEditor.document.uri.path.endsWith('/tsconfig.json'),
+    'Repository source did not open',
+  )
+  await exec('reviewhub.includeFile', { reviewId, path: 'tsconfig.json' })
+  await v.window.showTextDocument(doc)
+  const pos = new v.Position(0, 10)
+  let defs = []
+  for (let i = 0; i < 20 && !defs.some((d) => (d.uri || d.targetUri).path.endsWith('src/中文.ts')); i++) {
+    await new Promise((done) => setTimeout(done, 450))
+    defs = (await exec('vscode.executeDefinitionProvider', doc.uri, pos)) || []
+  }
+  assert.ok(
+    defs.some((d) => (d.uri || d.targetUri).path.endsWith('src/中文.ts')),
+    'Missing definition ' + JSON.stringify(defs),
+  )
+  const refs = await exec('vscode.executeReferenceProvider', doc.uri, pos)
+  assert.ok(refs.length >= 2, 'Missing references')
+  await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
+  const ed = v.window.activeTextEditor
+  assert.equal(ed.document.getText(ed.selection), '😀中文')
+  // Navigate back via a language-service reference to an already-open, unchanged file outside src.
+  const outside = refs.find(
+    (ref) => ref.uri.toString() === doc.uri.toString() && ref.range.start.line === 1,
+  )
+  assert.ok(outside, 'No external reference')
+  const dest = await v.window.showTextDocument(outside.uri, { selection: outside.range })
+  await pause(600)
+  await exec('workbench.action.addComment')
+  await pause(500)
+  const docs = () =>
+    v.workspace.textDocuments.filter((d) => d.uri.scheme === 'comment' && d.uri.authority === 'reviewhub')
+  const commentDoc = docs().at(-1)
+  assert.ok(commentDoc, 'Native comment unavailable at jump destination')
+  await exec('type', { text: '跳转评论' })
+  await pause(250)
+  assert.ok(
+    docs().some((d) => d.getText() === '跳转评论'),
+    JSON.stringify({
+      count: docs().length,
+      content: docs().map((d) => d.getText()),
+      sourceDirty: dest.document.isDirty,
+    }),
+  )
+  await exec('editor.action.submitComment')
+  await pause(500)
+  await exec('workbench.action.acceptSelectedQuickOpenItem')
+  await pause(900)
+  await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
+  await exec('reviewhub.reviewed')
+  await exec('reviewhub.ask', ed.document.uri)
+  const ready = () => v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问 AI · 中文.ts'))
+  for (let i = 0; i < 40 && !ready(); i++) await pause(150)
+  assert.ok(ready(), 'Ask AI webview failed to load')
+  await exec('workbench.action.closeActiveEditor')
+  await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
+  await exec('reviewhub.diff')
+  assert.ok(
+    v.window.visibleTextEditors.some((e) => e.document.uri.scheme === 'reviewhub'),
+    'No virtual diff',
+  )
+  fs.writeFileSync(
+    process.env.RH_TEST_RESULT,
+    JSON.stringify({
+      app: v.env.appName,
+      vscode: v.version,
+      extension: ext.packageJSON.version,
+      host: process.platform,
+      remote: v.env.remoteName || 'local',
+      definitions: defs.length,
+      references: refs.length,
+      selection: '😀中文',
+      diff: true,
+      askPanel: true,
+    }),
+  )
+}

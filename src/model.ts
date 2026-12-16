@@ -1,0 +1,176 @@
+import { z } from 'zod'
+import { createHash, randomUUID } from 'node:crypto'
+export const uid = () => randomUUID(),
+  now = () => new Date().toISOString()
+export const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
+export function check(ok: unknown, msg: string): asserts ok {
+  if (!ok) throw Error(msg)
+}
+export const relativePath = z
+  .string()
+  .min(1)
+  .refine(
+    (p) =>
+      !/[\\:\x00]/.test(p) &&
+      p.split('/').every((s) => s && s !== '.' && s !== '..' && !/^\.git[ .]*$/i.test(s)),
+    'Unsafe repository path',
+  )
+export const scope = z.strictObject({
+  kind: z.enum(['working', 'directory', 'file', 'repository', 'staged', 'commit', 'branch']),
+  path: relativePath.optional(),
+  base: z.string().optional(),
+  target: z.string().optional(),
+  mergeBase: z.boolean().optional(),
+})
+export type Scope = z.infer<typeof scope>
+const index = z.number().int().nonnegative()
+export const range = z.strictObject({
+  startLine: index,
+  startColumn: index,
+  endLine: index,
+  endColumn: index,
+})
+export type Range = z.infer<typeof range>
+export const frozen = z.strictObject({
+  id: z.string(),
+  revision: index,
+  path: relativePath,
+  range,
+  selectedText: z.string(),
+  contentHash: z.string(),
+  body: z.string().trim().min(1).max(32768),
+  severity: z.enum(['note', 'warning', 'blocking']),
+})
+export const taskSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  taskId: z.string(),
+  attempt: index,
+  reviewId: z.string(),
+  repositoryRoot: z.string(),
+  worktreeId: z.string(),
+  beforeSnapshotId: z.string(),
+  fixScope: z.strictObject({ allowedPaths: z.array(relativePath).min(1) }),
+  comments: z.array(frozen).min(1),
+})
+export const reportSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  taskId: z.string(),
+  attempt: index,
+  comments: z
+    .array(
+      z.strictObject({
+        commentId: z.string(),
+        revision: index,
+        outcome: z.enum(['fixed', 'partial', 'blocked', 'not_addressed']),
+        report: z.string().min(1).max(8192),
+      }),
+    )
+    .min(1),
+  changedPaths: z.array(relativePath),
+  tests: z.array(
+    z.strictObject({ command: z.string(), exitCode: z.number().int().nullable(), summary: z.string() }),
+  ),
+})
+export type Payload = z.infer<typeof taskSchema>
+export type Report = z.infer<typeof reportSchema>
+export type Entry = { hash: string; mode: string; skip?: string }
+export type Snapshot = {
+  id: string
+  at: string
+  head: string | null
+  reason: string
+  files: Record<string, Entry>
+  complete: boolean
+}
+export type Change = {
+  path: string
+  from?: string
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'unchanged'
+}
+export type Anchor = {
+  snapshot: string
+  path: string
+  contentHash: string
+  range: Range
+  selectedText: string
+  before: string
+  after: string
+  version?: number
+  status: 'exact' | 'mapped' | 'ambiguous' | 'outdated' | 'manual' | 'historical'
+  candidates?: Range[]
+}
+export type Comment = {
+  id: string
+  body: string
+  severity: z.infer<typeof frozen>['severity']
+  revision: number
+  status: 'draft' | 'queued' | 'running' | 'ready_for_review' | 'resolved'
+  anchors: Anchor[]
+  replies: { author: string; body: string; at: string }[]
+  createdAt: string
+  updatedAt: string
+}
+export type Review = {
+  id: string
+  title: string
+  root: string
+  worktreeId: string
+  repositoryId: string
+  commonDir: string
+  createdAt: string
+  updatedAt: string
+  status: 'active' | 'complete'
+  initialScopes: Scope[]
+  scopes: Scope[]
+  base: string
+  initial: string
+  current: string
+  readOnly: boolean
+  files: (Change & { progress: string; skip?: string })[]
+  reviewed: Record<string, { hash: string; snapshot: string; at: string }>
+  comments: Comment[]
+}
+export type Task = {
+  id: string
+  reviewId: string
+  key: string
+  mode: 'manual' | 'codex'
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'needs_attention'
+  payload: Payload
+  after?: string
+  report?: Report
+  changes?: Change[]
+  warnings: string[]
+  agent?: string
+  heartbeat?: number
+  cancelRequested?: boolean
+  events: { at: string; type: string }[]
+}
+export const last = (c: Comment) => c.anchors[c.anchors.length - 1]
+export const active = (t: Task) => ['queued', 'running', 'interrupted'].includes(t.state)
+export const fingerprint = (e?: Entry) => (e ? e.mode + ':' + e.hash : 'absent')
+export function differences(a: Snapshot, b: Snapshot) {
+  const changes: Change[] = []
+  const added = new Map<string, string[]>(),
+    removed = new Map<string, string[]>()
+  for (const p of new Set([...Object.keys(a.files), ...Object.keys(b.files)])) {
+    const x = a.files[p],
+      y = b.files[p]
+    if (fingerprint(x) === fingerprint(y)) continue
+    if (x && y) {
+      changes.push({ path: p, status: 'modified' })
+      continue
+    }
+    const map = x ? removed : added,
+      h = (x || y).hash
+    map.set(h, [...(map.get(h) || []), p])
+  }
+  for (const [h, paths] of removed) {
+    if (paths.length === 1 && added.get(h)?.length === 1) {
+      changes.push({ path: added.get(h)![0], from: paths[0], status: 'renamed' })
+      added.delete(h)
+    } else for (const path of paths) changes.push({ path, status: 'deleted' })
+  }
+  for (const paths of added.values()) for (const path of paths) changes.push({ path, status: 'added' })
+  return changes
+}
