@@ -5,6 +5,7 @@ const http = require('node:http'),
 const { spawn, execFileSync } = require('node:child_process')
 const assert = require('node:assert/strict')
 const f = require('../tests/fixture.cjs')()
+const session = process.argv.includes('--session')
 const isAsk = process.argv.includes('--ask')
 const isCheck = process.argv.includes('--precheck')
 const finding = {
@@ -17,11 +18,11 @@ const finding = {
 }
 const r = f.create(),
   comment = f.comment(r, 'Change the exported answer to 43 and keep the text constant intact.')
-const task = f.rpc('enqueue', r.id, {
+let task = f.rpc('enqueue', r.id, {
   mode: 'codex',
   ai: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
 })
-const report = f.report(task)
+let report = f.report(task)
 let calls = 0
 const server = http.createServer((req, res) => {
   let data = ''
@@ -44,6 +45,7 @@ const server = http.createServer((req, res) => {
     } else {
       assert.ok(body.text?.format?.schema?.properties?.taskId)
       assert.ok(data.includes(task.id))
+      if (session && calls === 2) assert.ok(data.includes('Change the exported answer to 43'))
     }
     const id = 'resp_' + ++calls
     const patch =
@@ -167,6 +169,45 @@ enabled = false
     `,
       outfile,
     )
+  }
+  if (session) {
+    const { createInterface } = require('node:readline')
+    const child = spawn(process.execPath, [f.cli, 'repair-worker', '--repo', f.repo], {
+      cwd: f.repo,
+      env,
+      stdio: ['pipe', 'pipe', 'inherit'],
+      timeout: 60000,
+    })
+    let turns = 0
+    const submit = () => child.stdin.write(JSON.stringify({ id: task.id }) + '\n')
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      const msg = JSON.parse(line)
+      console.log(msg.activity ?? msg.message ?? msg.error ?? msg.result?.state)
+      if (msg.message !== undefined) return
+      assert.ok(msg.result?.events.some((e) => e.type === 'session ' + (turns ? 'continued' : 'new')))
+      assert.equal(msg.result.state, turns ? 'needs_attention' : 'succeeded')
+      if (++turns === 2) {
+        child.stdin.end()
+        return
+      }
+      f.comment(r, 'Review current code without editing')
+      task = f.rpc('enqueue', r.id, {
+        mode: 'codex',
+        ai: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
+      })
+      report = f.report(task)
+      report.changedPaths = []
+      submit()
+    })
+    child.on('close', (code) => {
+      server.close()
+      f.cleanup()
+      assert.equal(code, 0)
+      assert.equal(turns, 2)
+      console.log('Codex app-server · two turns, same ephemeral thread passed')
+    })
+    submit()
+    return
   }
   const runner = spawn(process.execPath, args, {
     cwd: f.repo,

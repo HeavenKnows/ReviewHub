@@ -3,7 +3,7 @@ import { displayModel } from './providers'
 import { zh } from './labels'
 
 // Old tasks only persist progress as text. Collapse command chatter for them too.
-export function repairTurn(t: Task, available?: Map<string, number>) {
+export function repairTurn(t: Task, available?: Map<string, number>, findings?: Set<string>) {
   const progress: string[] = []
   let starts = 0,
     exits = 0,
@@ -21,11 +21,17 @@ export function repairTurn(t: Task, available?: Map<string, number>) {
       progress.push(msg)
   }
   const reports = new Map(t.report?.comments.map((c) => [c.commentId, c]))
+  const unchanged = t.warnings.includes('No observed changes')
   const issues = t.payload.comments.map((c, index) => {
     const result = reports.get(c.id)
     const start = c.range.startLine + 1
     const end = Math.max(start, c.range.endLine + (c.range.endColumn ? 1 : 0))
     return {
+      id: c.id,
+      finding: findings?.has(c.id),
+      line: start,
+      code: c.selectedText.slice(0, 1400).split(/\r?\n/).slice(0, 5),
+      truncated: c.selectedText.length > 1400 || c.selectedText.split('\n', 6).length > 5,
       number: index + 1,
       path: c.path,
       location: 'L' + start + (end > start ? '–' + end : ''),
@@ -33,7 +39,7 @@ export function repairTurn(t: Task, available?: Map<string, number>) {
       historical: !!c.originalHash,
       report: result?.report,
       outcome: result?.outcome,
-      label: result && zh(result.outcome),
+      label: result?.outcome === 'fixed' && unchanged ? '未检测到改动' : result && zh(result.outcome),
     }
   })
   const files = (t.changes ?? []).map((c) => ({
@@ -50,6 +56,14 @@ export function repairTurn(t: Task, available?: Map<string, number>) {
   return {
     id: t.id,
     time: t.events[0]?.at,
+    end: ['queued', 'running'].includes(t.state) ? undefined : t.events.at(-1)?.at,
+    session: t.events.some((e) => e.type === 'session continued')
+      ? '延续会话'
+      : t.events.some((e) => e.type === 'session new')
+        ? '新会话'
+        : t.mode !== 'manual'
+          ? '独立运行'
+          : undefined,
     provider: zh(t.mode),
     model: t.mode === 'manual' ? t.agent || '手动任务' : displayModel(t),
     adjustment: t.payload.followUp?.text,
@@ -78,15 +92,13 @@ export function repairQuestion(
     provider: t.provider,
     state: t.label,
     request: t.adjustment?.slice(0, 800),
-    comments: t.issues
-      .slice(0, 16)
-      .map((c) => ({
-        file: c.path,
-        line: c.location,
-        comment: c.body.slice(0, 500),
-        result: c.label,
-        report: c.report?.slice(0, 700),
-      })),
+    comments: t.issues.slice(0, 16).map((c) => ({
+      file: c.path,
+      line: c.location,
+      comment: c.body.slice(0, 500),
+      result: c.label,
+      report: c.report?.slice(0, 700),
+    })),
     files: t.files.slice(0, 40).map((f) => f.path),
     tests: t.tests.slice(0, 8).map((x) => ({ exit: x.exitCode, summary: x.summary.slice(0, 200) })),
   }))

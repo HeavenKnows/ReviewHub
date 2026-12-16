@@ -1,11 +1,13 @@
 import { Tasks, markdown } from './tasks'
+import type { CodexSession } from './codexSession'
+import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, followUpSchema } from './model'
 import { identify, safePath, scopePaths } from './git'
 import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
-export function execute(core: Tasks, q: Request, root?: string) {
+export function execute(core: Tasks, q: Request, root?: string, session?: CodexSession) {
   const id = q.id!
   const worktree = root ? identify(root, core.host) : undefined
   // add validates the same identity inside its write transaction.
@@ -23,7 +25,8 @@ export function execute(core: Tasks, q: Request, root?: string) {
       check(row.worktree === wt, 'Request outside server worktree')
     }
   }
-  if (q.op === 'task.run') return run(core, id, typeof q.progress === 'function' ? q.progress : undefined)
+  if (q.op === 'task.run')
+    return run(core, id, typeof q.progress === 'function' ? q.progress : undefined, session)
   core.tx(() => core.recover())
   return core.tx(() => {
     switch (q.op) {
@@ -52,12 +55,14 @@ export function execute(core: Tasks, q: Request, root?: string) {
         return core.list(q.repo)
       case 'poll': {
         const review = core.review(id)
-        const states = core.db
-          .prepare('SELECT state FROM tasks WHERE review=? ORDER BY rowid')
-          .all(id)
-          .map((row) => row.state)
+        const rows = core.db.prepare('SELECT id,state FROM tasks WHERE review=? ORDER BY rowid').all(id)
+        const states = rows.map((row) => row.state)
+        // The launching window already receives progress over stdio. Other windows still poll.
+        const externalWriter = rows.some(
+          (row) => row.state === 'running' && !(Array.isArray(q.streaming) && q.streaming.includes(row.id)),
+        )
         return review.updatedAt === q.updatedAt &&
-          !states.includes('running') &&
+          !externalWriter &&
           JSON.stringify(states) === JSON.stringify(q.states)
           ? null
           : core.state(id, true)
@@ -137,6 +142,30 @@ export function execute(core: Tasks, q: Request, root?: string) {
         )
       case 'tasks':
         return core.tasks(id)
+      case 'task.context': {
+        const task = core.task(id)
+        const byFile = new Map<string, typeof task.payload.comments>()
+        for (const c of task.payload.comments) {
+          const key = c.originalHash ?? c.contentHash
+          if (!byFile.has(key)) byFile.set(key, [])
+          byFile.get(key)!.push(c)
+        }
+        const contexts: Record<string, ReturnType<typeof preview>> = {}
+        for (const [key, comments] of byFile) {
+          const lines = core.blob(key).split(/\r?\n/)
+          for (const c of comments) {
+            const range = c.range
+            const end = Math.max(range.startLine, range.endLine - Number(!range.endColumn))
+            contexts[c.id] = preview(lines, range.startLine, end, q.symbols?.[c.id])
+          }
+        }
+        return contexts
+      }
+      case 'task.source': {
+        const item = core.task(id).payload.comments.find((c) => c.id === q.commentId)
+        check(item, 'Unknown comment')
+        return core.blob(item.originalHash ?? item.contentHash)
+      }
       case 'task.get':
         return core.task(id)
       case 'task.export': {

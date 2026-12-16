@@ -1,3 +1,4 @@
+import { CodexSession } from './codexSession'
 import { Tasks } from './tasks'
 import { execute, Request } from './service'
 import { createInterface } from 'node:readline/promises'
@@ -41,6 +42,8 @@ async function serve(core: Tasks, mcp: boolean) {
           ![
             'deleteReview',
             'comment.source',
+            'task.source',
+            'task.context',
             'unreviewed',
             'ai.plan',
             'ai.import',
@@ -116,10 +119,32 @@ async function main() {
   }
   const core = new Tasks()
   if (group === 'serve' || group === 'mcp') return serve(core, group === 'mcp')
+  if (group === 'repair-worker') {
+    check(repo, 'Explicit --repo required')
+    const session = new CodexSession()
+    try {
+      for await (const line of createInterface({ input: process.stdin, terminal: false })) {
+        const { id } = JSON.parse(line)
+        try {
+          check(core.task(id).mode === 'codex', 'Expected a queued Codex task')
+          const progress = (message: string, activity?: object) => send({ id, message, activity })
+          const result = await execute(core, { op: 'task.run', id, progress }, repo, session)
+          send({ id, result })
+        } catch (e) {
+          session.dispose()
+          send({ id, error: err(e) })
+        }
+      }
+    } finally {
+      session.dispose()
+    }
+    return
+  }
   if (group === 'rpc') {
     const request = JSON.parse(readFileSync(0, 'utf8'))
     if (request.op === 'task.run')
-      request.progress = (message: string) => process.stderr.write(JSON.stringify({ message }) + '\n')
+      request.progress = (message: string, activity?: object) =>
+        process.stderr.write(JSON.stringify({ message, activity }) + '\n')
     send(await execute(core, request, repo))
     return
   }

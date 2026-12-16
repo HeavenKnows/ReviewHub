@@ -1,0 +1,52 @@
+.snippet {
+  position: relative;
+  padding: 7px 0;
+  margin: 0;
+  overflow: auto;
+  max-height: 42vh;
+  line-height: 1.65;
+  font-size: 12px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  border-bottom: 1px solid var(--vscode-panel-border);
+  background: color-mix(in srgb, var(--vscode-foreground) 2%, transparent);
+  tab-size: 4;
+}
+.snippet > div {
+  padding: 0 12px 0 8px;
+  border-left: 2px solid transparent;
+  width: max-content;
+  min-width: 100%;
+}
+.snippet .lineno {
+  display: inline-block;
+  text-align: right;
+  min-width: 3ch;
+  color: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  margin-right: 12px;
+  user-select: none;
+}
+.snippet .in-range {
+  border-color: var(--vscode-textLink-foreground);
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 13%, transparent);
+}
+.snippet .in-range .lineno {
+  color: var(--vscode-textLink-foreground);
+}
+.snippet .omitted {
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  user-select: none;
+}
+.expand-code {
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  border: none;
+  width: 100%;
+  padding: 4px 10px;
+}
+.expand-code:hover {
+  background: var(--vscode-list-hoverBackground);
+}

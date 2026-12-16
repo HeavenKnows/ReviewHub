@@ -13,6 +13,11 @@ import {
 import { ProjectAI, generateReport, executableFor } from './projectAI'
 import { defaultAI, displayAI, displayModel } from './providers'
 import { canContinue, followTargets } from './followUp'
+import { dispatchable, pickRepairs, singleDraft } from './repairSelection'
+import { functionsIn } from './editorPreview'
+import { preview, type Bounds } from './sourcePreview'
+import { RepairWorker } from './repairWorker'
+import type { Progress } from './codexSession'
 import { FixChat } from './chat'
 import { Standards } from './standards'
 import { QuestionPanel } from './questions'
@@ -53,12 +58,64 @@ export function activate(context: v.ExtensionContext) {
   const controller = v.comments.createCommentController('reviewhub', 'ReviewHub')
   const standards = new Standards(context)
   const projectAI = new ProjectAI(context)
+  const worker = new RepairWorker()
+  context.subscriptions.push(worker)
   const chat = new FixChat(context, {
     open(taskId, file) {
       const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       if (!task) return
       if (file === undefined) void showCode(virtual('task.json', JSON.stringify(task, null, 2))).catch(fail)
       else if (task.changes?.some((c) => c.path === file)) void diff(file, task).catch(fail)
+    },
+    async context(id) {
+      const task = tasks.find((t) => t.id === id && t.reviewId === r?.id)
+      if (!task) return {}
+      const symbols: Record<string, Bounds> = {}
+      const files = new Map(ws.textDocuments.map((doc) => [relative(doc.uri), doc]))
+      const open = new Map<v.TextDocument, Promise<Bounds[]>>()
+      for (const c of task.payload.comments) {
+        const doc = files.get(c.path)
+        if (!doc || doc.isDirty) continue
+        if (!open.has(doc)) open.set(doc, functionsIn(doc))
+      }
+      await Promise.all(
+        [...open].map(async ([doc, job]) => {
+          const ranges = await job
+          if (!ranges.length || doc.isDirty || r?.id !== task.reviewId) return
+          const contentHash = hash(doc.getText())
+          const p = relative(doc.uri)
+          for (const c of task.payload.comments) {
+            if (c.path !== p || (c.originalHash ?? c.contentHash) !== contentHash) continue
+            const end = Math.max(c.range.startLine, c.range.endLine - Number(!c.range.endColumn))
+            const match = ranges.find((x) => x.first <= c.range.startLine && x.last >= end)
+            if (match) symbols[c.id] = match
+          }
+        }),
+      )
+      if (r?.id !== task.reviewId) return {}
+      return rpc('task.context', { id, symbols })
+    },
+    source(taskId, commentId) {
+      const t = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
+      const item = t?.payload.comments.find((c) => c.id === commentId)
+      if (!t || !item) return
+      const c = r?.comments.find((c) => c.id === commentId)
+      if (
+        c &&
+        latest(c).contentHash === (item.originalHash ?? item.contentHash) &&
+        latest(c).path === item.path &&
+        JSON.stringify(latest(c).range) === JSON.stringify(item.range)
+      ) {
+        void command('comments', { id: c.id }).catch(fail)
+        return
+      }
+      void (async () => {
+        const text = await rpc('task.source', { id: taskId, commentId })
+        if (r?.id !== t.reviewId) return
+        const editor = await showCode(virtual(item.path, text))
+        editor.selection = new v.Selection(range(item.range).start, range(item.range).end)
+        editor.revealRange(range(item.range), v.TextEditorRevealType.InCenter)
+      })().catch(fail)
     },
     ai: () => projectAI.get(review()) ?? defaultAI,
     async adjust(request) {
@@ -193,24 +250,22 @@ export function activate(context: v.ExtensionContext) {
     log.appendLine(e.message)
     void win.showErrorMessage('ReviewHub · ' + zh(e.message))
   }
-  function rpc(
-    op: string,
-    data: any = {},
-    repo = root?.fsPath,
-    progress?: (message: string) => void,
-  ): Promise<any> {
+  function runtime() {
+    const config = ws.getConfiguration('reviewhub')
+    const env = { ...process.env, NODE_NO_WARNINGS: '1' } as NodeJS.ProcessEnv
+    if (config.get('dataDir')) env.REVIEWHUB_HOME = config.get('dataDir')
+    env.REVIEWHUB_CODEX = executableFor(defaultAI)
+    env.REVIEWHUB_CLAUDE = executableFor({ provider: 'claude', model: '' })
+    return { env, node: config.get<string>('node', 'node'), cli: context.asAbsolutePath('dist/cli.js') }
+  }
+  function rpc(op: string, data: any = {}, repo = root?.fsPath, progress?: Progress): Promise<any> {
     return new Promise((resolve, reject) => {
-      const config = ws.getConfiguration('reviewhub')
-      const env = { ...process.env, NODE_NO_WARNINGS: '1' } as NodeJS.ProcessEnv
-      if (config.get('dataDir')) env.REVIEWHUB_HOME = config.get('dataDir')
-      env.REVIEWHUB_CODEX = executableFor(defaultAI)
-      env.REVIEWHUB_CLAUDE = executableFor({ provider: 'claude', model: '' })
-
-      const child = spawn(
-        config.get<string>('node', 'node'),
-        [context.asAbsolutePath('dist/cli.js'), 'rpc', ...(repo ? ['--repo', repo] : [])],
-        { env, windowsHide: true, stdio: 'pipe' },
-      )
+      const { node, env, cli } = runtime()
+      const child = spawn(node, [cli, 'rpc', ...(repo ? ['--repo', repo] : [])], {
+        env,
+        windowsHide: true,
+        stdio: 'pipe',
+      })
       let out = '',
         error = ''
       child.stdout.setEncoding('utf8').on('data', (s) => (out += s))
@@ -221,7 +276,8 @@ export function activate(context: v.ExtensionContext) {
         error = lines.pop()!
         for (const line of lines) {
           try {
-            progress(JSON.parse(line).message)
+            const event = JSON.parse(line)
+            progress(event.message, event.activity)
           } catch {
             error = line + '\n' + error
           }
@@ -495,6 +551,15 @@ export function activate(context: v.ExtensionContext) {
         id: c.id,
         path: a.path,
         action: 'comments',
+        viewKind: c.ai?.pending
+          ? 'aiPending'
+          : r?.status === 'active' && !r.readOnly && dispatchable(c)
+            ? c.ai
+              ? 'aiDraft'
+              : 'draft'
+            : c.ai && c.status === 'draft'
+              ? 'aiReadOnly'
+              : 'comment',
         detail: c.ai
           ? [
               zh(c.severity),
@@ -612,6 +677,7 @@ export function activate(context: v.ExtensionContext) {
       'comment-discussion',
       r.comments.filter((c) => !c.ai?.pending).map(commentItem),
     )
+    if (r.status === 'active' && !r.readOnly) commentsGroup.viewKind = 'commentsGroup'
     const profile = projectAI.get(r)
     items = [
       item('ai', profile ? displayAI(profile) : '设置项目 AI 与模型', 'settings-gear', {
@@ -622,7 +688,13 @@ export function activate(context: v.ExtensionContext) {
         : []),
       item('chat', '修复对话', 'comment-discussion', {
         action: 'chat',
-        detail: tasks.some((t) => t.state === 'running') ? '执行中' : undefined,
+        detail: tasks.some((t) => t.state === 'running')
+          ? '执行中'
+          : tasks.some((t) => t.state === 'queued')
+            ? '排队中'
+            : tasks.length
+              ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
+              : undefined,
       }),
       item('standard', linked ? '审查规范 · ' + path.basename(linked.fsPath) : '关联审查规范', 'book', {
         action: 'standard',
@@ -721,6 +793,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function activateReview(next: Review, base: v.Uri, initial?: any) {
     if (next.id !== r?.id) {
+      worker.dispose()
       questions.dispose()
       chat.dispose()
       selectionMark = undefined
@@ -965,33 +1038,58 @@ export function activate(context: v.ExtensionContext) {
     ensure(current.id === r?.id && canComment(doc.uri), '审查已切换。')
     ensure(!doc.isDirty && doc.version === version, '源码已变化，请重新选择。')
     const end = selection.end.line + (selection.end.character === 0 && !selection.isEmpty ? 0 : 1)
+    const contents = doc.getText()
+    const display = functionsIn(doc).then((ranges) =>
+      preview(
+        contents.split(/\r?\n/),
+        selection.start.line,
+        end - 1,
+        ranges.find((x) => x.first <= selection.start.line && x.last >= end - 1),
+      ),
+    )
     questions.show(
       current.root,
       { path: p, line: selection.start.line + 1, end, text },
       projectAI.get(current) ?? defaultAI,
       editor.viewColumn,
       question,
+      display,
     )
     input?.thread.dispose()
   }
+  const streamingTasks = new Set<string>()
   async function launch(t: Task) {
     const target = review()
     ensure(
       t.reviewId === target.id && t.state === 'queued' && t.mode !== 'manual',
       '请选择当前审查中排队的 AI 任务。',
     )
+    if (streamingTasks.has(t.id)) return
     if (!tasks.some((x) => x.id === t.id)) tasks.push(t)
     chat.show(target, tasks)
+    streamingTasks.add(t.id)
     try {
-      const result = await rpc('task.run', { id: t.id }, target.root, (message) => {
+      const progress: Progress = (message, activity) => {
         if (r?.id !== t.reviewId) return
         const live = tasks.find((x) => x.id === t.id)
-        if (live) {
-          live.state = 'running'
-          live.events.push({ at: new Date().toISOString(), type: 'chat ' + message })
-          chat.update(r, tasks)
-        }
-      })
+        if (!live || !['queued', 'running'].includes(live.state)) return
+        if (activity?.session || message) live.state = 'running'
+        if (activity?.session)
+          live.events.push({ at: new Date().toISOString(), type: 'session ' + activity.session })
+        if (message) live.events.push({ at: new Date().toISOString(), type: 'chat ' + message })
+        chat.progress(live, message, activity)
+      }
+      const { node, cli, env } = runtime()
+      if (t.mode !== 'codex') worker.dispose()
+      const result: Task =
+        t.mode === 'codex'
+          ? await worker.run(node, cli, env, t, progress)
+          : await rpc('task.run', { id: t.id }, target.root, progress)
+      if (r?.id === t.reviewId) {
+        const index = tasks.findIndex((x) => x.id === t.id)
+        if (index >= 0) tasks[index] = result
+        chat.update(r, tasks)
+      }
       log.appendLine(zh(t.mode) + ' ' + t.id + ' · ' + result.state)
       if (result.state !== 'succeeded')
         void win.showWarningMessage(
@@ -999,6 +1097,7 @@ export function activate(context: v.ExtensionContext) {
         )
       else void win.showInformationMessage('ReviewHub · 修复完成，请验收。')
     } finally {
+      streamingTasks.delete(t.id)
       if (r?.id === t.reviewId) await reload()
     }
   }
@@ -1012,20 +1111,27 @@ export function activate(context: v.ExtensionContext) {
       return
     }
     ensure(target.id === r?.id, '审查已切换。')
-    const t: Task = await rpc('enqueue', {
-      id: target.id,
-      ids: comments.map((c) => c.id),
-      ...(followUp ? { human: true, followUp } : {}),
-      expected: comments.map((c) => ({
-        id: c.id,
-        revision: c.revision,
-        path: latest(c).path,
-        hash: latest(c).contentHash,
-      })),
-      mode: ai?.provider ?? 'manual',
-      ai,
-      key: randomUUID(),
-    })
+    const t: Task = await win.withProgress(
+      {
+        location: v.ProgressLocation.Window,
+        title: 'ReviewHub · 正在派发 ' + comments.length + ' 条评论…',
+      },
+      () =>
+        rpc('enqueue', {
+          id: target.id,
+          ids: comments.map((c) => c.id),
+          ...(followUp ? { human: true, followUp } : {}),
+          expected: comments.map((c) => ({
+            id: c.id,
+            revision: c.revision,
+            path: latest(c).path,
+            hash: latest(c).contentHash,
+          })),
+          mode: ai?.provider ?? 'manual',
+          ai,
+          key: randomUUID(),
+        }),
+    )
     ensure(target.id === r?.id, '审查已切换，任务仍在排队。')
     if (!manual) {
       if (t.state === 'queued') void launch(t).catch(fail)
@@ -1260,6 +1366,7 @@ export function activate(context: v.ExtensionContext) {
     for (const t of target) t.collapsibleState = expand ? state.Expanded : state.Collapsed
   }
   async function clearReview() {
+    worker.dispose()
     r = undefined
     root = undefined
     repository = undefined
@@ -1464,26 +1571,11 @@ export function activate(context: v.ExtensionContext) {
       }
       await rpc('comment.' + k, { id: c.id, human: true, revision: c.revision })
     }
-    if (k === 'all' || k === 'selected' || k === 'manual') {
-      let pending = current.comments.filter(
-        (c) => c.status === 'draft' && !c.ai?.pending && latest(c).status !== 'historical',
-      )
-      if (k === 'selected' || k === 'manual') {
-        const ids = (multi?.length ? multi : tree.selection.length ? tree.selection : [x])
-          .filter((i) => i?.kind === 'comment' || i?.kind === 'aiDraft')
-          .map((i) => i.id)
-        if (ids.length) pending = pending.filter((c) => ids.includes(c.id))
-        else
-          pending =
-            (
-              await win.showQuickPick(
-                pending.map((c) => ({ label: c.body, description: latest(c).path, c })),
-                { canPickMany: true },
-              )
-            )?.map((i) => i.c) || []
-      }
+    if (k === 'selected') return dispatch(singleDraft(current.comments, x?.id))
+    if (k === 'all' || k === 'manual') {
+      const pending = await pickRepairs(current.comments)
       ensure(current.id === r?.id, '审查已切换。')
-      if (pending.length || k === 'all') return dispatch(pending, k === 'manual')
+      if (pending.length) return dispatch(pending, k === 'manual')
       return
     }
     if (['fix', 'status', 'copy', 'export', 'cancel', 'run'].includes(k)) {
@@ -1640,7 +1732,11 @@ export function activate(context: v.ExtensionContext) {
     busy = true
     const pollId = r.id
     try {
-      const state = await rpc('poll', { updatedAt: r.updatedAt, states: tasks.map((t) => t.state) })
+      const state = await rpc('poll', {
+        updatedAt: r.updatedAt,
+        states: tasks.map((t) => t.state),
+        streaming: [...streamingTasks],
+      })
       if (!state || pollId !== r?.id) return
       if (
         state.review.updatedAt !== r.updatedAt ||

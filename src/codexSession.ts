@@ -1,0 +1,201 @@
+import { spawn, execFileSync } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { readFileSync } from 'node:fs'
+import type { Task } from './model'
+
+export type Activity = { phase?: string; preview?: string; session?: 'new' | 'continued' | 'cli' }
+export type Progress = (message: string, activity?: Activity) => void
+
+function start(executable: string, cwd: string) {
+  return spawn(executable, ['app-server'], {
+    cwd,
+    windowsHide: true,
+    detached: process.platform !== 'win32',
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+}
+
+// One ephemeral, serial writer per IDE review. Never recover a different CLI's "latest" thread.
+export class CodexSession {
+  private child?: ReturnType<typeof start>
+  private thread = ''
+  private key = ''
+  private serial = 0
+  private pending?: { id: number; resolve: (value: any) => void; reject: (err: Error) => void }
+  private events?: (method: string, params: any) => void
+  private failed?: (e: Error) => void
+  private send(value: object) {
+    if (!this.child) throw Error('Codex disconnected')
+    this.child.stdin.write(JSON.stringify(value) + '\n')
+  }
+  private async call(method: string, params: object) {
+    const id = ++this.serial
+    const timeout = setTimeout(() => this.dispose(), 15000)
+    try {
+      return await new Promise<any>((resolve, reject) => {
+        this.pending = { id, resolve, reject }
+        this.send({ id, method, params })
+      })
+    } finally {
+      clearTimeout(timeout)
+      this.pending = undefined
+    }
+  }
+  async prepare(executable: string, t: Task) {
+    const cwd = t.payload.repositoryRoot
+    const key = JSON.stringify([executable, cwd, t.payload.worktreeId, t.reviewId, t.model, t.effort])
+    if (this.child && key === this.key && this.thread) return 'continued'
+    this.dispose()
+    const child = (this.child = start(executable, cwd))
+    const disconnect = () => {
+      if (this.child === child) this.dispose()
+    }
+    child.once('error', disconnect)
+    child.once('close', disconnect)
+    child.stdin.on('error', disconnect)
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
+      if (this.child !== child) return
+      let e
+      try {
+        e = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (!e) return
+      if (e.method && e.id != null) {
+        // Never grant extra permissions or interactive tool requests on behalf of the user.
+        this.send({ id: e.id, error: { code: -32601, message: 'Interactive request unavailable' } })
+      } else if (e.method) this.events?.(e.method, e.params)
+      else if (this.pending && e.id === this.pending.id) {
+        if (e.error) this.pending.reject(Error('Codex request failed'))
+        else this.pending.resolve(e.result)
+      }
+    })
+    try {
+      await this.call('initialize', { clientInfo: { name: 'reviewhub', title: 'ReviewHub', version: '1' } })
+      this.send({ method: 'initialized' })
+      const result = await this.call('thread/start', {
+        cwd,
+        model: t.model || undefined,
+        approvalPolicy: 'never',
+        sandbox: 'workspace-write',
+        ephemeral: true,
+      })
+      if (typeof result?.thread?.id !== 'string' || !result.thread.id) throw Error('Thread unavailable')
+      this.thread = result.thread.id
+      this.key = key
+      return 'new'
+    } catch {
+      this.dispose()
+      return 'cli'
+    }
+  }
+  async turn(
+    t: Task,
+    prompt: string,
+    schema: string,
+    publish: (s: string) => void,
+    activity: (a: Activity) => void,
+  ) {
+    let turnId = '',
+      report = '',
+      preview = '',
+      itemId = '',
+      flush: NodeJS.Timeout | undefined
+    const threadId = this.thread
+    const clear = () => {
+      clearTimeout(flush)
+      flush = undefined
+      preview = ''
+    }
+    const done = new Promise<void>((resolve, reject) => {
+      this.failed = reject
+      this.events = (method, p) => {
+        if (!p || p.threadId !== threadId) return
+        const current = p.turnId ?? p.turn?.id
+        if (!current || (turnId && current !== turnId)) return
+        if (method === 'turn/started') turnId = current
+        const item = p.item
+        if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
+          if (p.itemId !== itemId) {
+            clear()
+            itemId = p.itemId
+          }
+          preview = (preview + p.delta).slice(0, 1800)
+          if (!flush && preview.trim() && !preview.trimStart().startsWith('{')) {
+            flush = setTimeout(() => {
+              flush = undefined
+              activity({ phase: 'AI 正在回复', preview })
+            }, 50)
+          }
+        }
+        if (method === 'item/started') {
+          if (item?.type === 'commandExecution') publish('正在执行本地命令…')
+          if (item?.type === 'fileChange') activity({ phase: '正在修改文件', preview: '' })
+          if (item?.type === 'mcpToolCall') publish('调用 ' + String(item.tool).slice(0, 80))
+        }
+        if (method === 'item/completed') {
+          if (item?.type === 'commandExecution') publish('命令结束 · 退出码 ' + (item.exitCode ?? '未知'))
+          if (item?.type === 'fileChange')
+            publish('修改文件 · ' + (item.changes ?? []).map((x: any) => x.path).join('、'))
+          if (item?.type === 'agentMessage' && typeof item.text === 'string') {
+            clear()
+            if (item.text.trimStart().startsWith('{')) report = item.text
+            else publish(item.text)
+            activity({ phase: report ? '正在整理报告' : '正在分析代码', preview: '' })
+          }
+        }
+        if (method === 'turn/completed') {
+          if (p.turn?.status === 'completed' && report) resolve()
+          else reject(Error('Codex turn incomplete'))
+        }
+      }
+    })
+    // A transport failure can precede the turn/start acknowledgement.
+    void done.catch(() => {})
+    try {
+      const response = await this.call('turn/start', {
+        threadId,
+        input: [{ type: 'text', text: prompt }],
+        cwd: t.payload.repositoryRoot,
+        approvalPolicy: 'never',
+        sandboxPolicy: {
+          type: 'workspaceWrite',
+          writableRoots: [t.payload.repositoryRoot],
+          networkAccess: false,
+        },
+        model: t.model || undefined,
+        effort: t.effort,
+        outputSchema: JSON.parse(readFileSync(schema, 'utf8')),
+      })
+      if (!response?.turn?.id || (turnId && response.turn.id !== turnId))
+        throw Error('Unexpected Codex turn')
+      turnId = response.turn.id
+      await done
+      return JSON.parse(report)
+    } finally {
+      clear()
+      this.failed = undefined
+      this.events = undefined
+    }
+  }
+  dispose() {
+    const child = this.child
+    this.child = undefined
+    this.thread = ''
+    this.failed?.(Error('Codex disconnected'))
+    this.pending?.reject(Error('Codex disconnected'))
+    if (!child?.pid || child.exitCode !== null || child.signalCode) return
+    child.stdin.end()
+    try {
+      if (process.platform === 'win32')
+        execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+      else process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      child.kill()
+    }
+  }
+}

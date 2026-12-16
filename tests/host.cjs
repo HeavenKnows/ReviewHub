@@ -149,6 +149,28 @@ exports.run = async () => {
     await pause(900)
   }
   await exec('reviewhub.source', { path: 'src/中文.ts' })
+  if (process.env.RH_MODEL_RESULT) {
+    const batch = exec('reviewhub.all', { kind: 'group' }, [
+      { kind: 'comment', id: process.env.RH_TEST_COMMENT },
+    ])
+    await pause(300)
+    await exec('workbench.action.closeQuickOpen')
+    await batch
+    fs.writeFileSync(process.env.RH_MODEL_RESULT, '')
+    const single = exec('reviewhub.selected', { kind: 'comment', id: process.env.RH_TEST_COMMENT }, [
+      { kind: 'file' },
+    ])
+    await pause(500)
+    await exec('workbench.action.acceptSelectedQuickOpenItem')
+    for (let i = 0; i < 25 && !fs.readFileSync(process.env.RH_MODEL_RESULT, 'utf8'); i++) await pause(150)
+    assert.equal(
+      fs.readFileSync(process.env.RH_MODEL_RESULT, 'utf8'),
+      'ok',
+      'Single row did not go straight to AI setup',
+    )
+    await exec('workbench.action.closeQuickOpen')
+    await single
+  }
   await exec('reviewhub.reviewed')
   await exec('reviewhub.unreviewed')
   await exec('reviewhub.reviewed')

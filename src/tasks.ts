@@ -1,6 +1,6 @@
 import { AI, validModel, validEffort } from './providers'
 import { Reviews } from './reviews'
-import { safePath } from './git'
+import { safePath, stillMatches } from './git'
 import { canContinue, followTargets } from './followUp'
 import {
   Task,
@@ -110,7 +110,17 @@ export class Tasks extends Reviews {
       const old = tasks.find((t) => t.key === key)
       if (old) return old
     }
-    const s = this.refresh(r)
+    // For managed IDE dispatch the claim always takes a fresh full snapshot.
+    // Validate the target files here without scanning the entire repository twice.
+    const cached = mode !== 'manual' && ids?.length && expected?.length ? this.snap(r.current) : undefined
+    if (cached) this.verify(r)
+    const s =
+      cached &&
+      [...new Set(expected!.map((e) => e.path))].every(
+        (p) => cached.files[p] && !cached.files[p].skip && stillMatches(r.root, p, cached.files[p]),
+      )
+        ? cached
+        : this.refresh(r)
     const selected = r.comments.filter(
       (c) =>
         (!ids || ids.includes(c.id)) &&

@@ -14,18 +14,20 @@
 
 需要远程部署时建议先用前两种远程方式。当前 VSIX 自带 CLI，走工作区宿主，不会直接连接任意 TCP 服务。独立服务端可以单独升级和运行，客户端与服务端需保持 v1 协议和数据库迁移兼容。不同机器不直接共享 SQLite 或假设路径互通。
 
+插件使用 Codex 自动修复时，工作区宿主通过标准输入输出复用临时 app-server 会话，空闲 15 分钟后退出。Remote SSH 在远端运行这些进程，无需额外开放端口。独立服务端及只读问答不共用此写入会话。
+
 ## 安装服务端
 
-将构建产物 `reviewhub-server-0.2.9.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
+将构建产物 `reviewhub-server-0.2.10.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
 
 ```sh
 mkdir -p "$HOME/apps/reviewhub"
-tar -xzf reviewhub-server-0.2.9.tgz -C "$HOME/apps/reviewhub" --strip-components=1
+tar -xzf reviewhub-server-0.2.10.tgz -C "$HOME/apps/reviewhub" --strip-components=1
 node "$HOME/apps/reviewhub/dist/cli.js" --help
 node "$HOME/apps/reviewhub/dist/cli.js" reviews list --repo /srv/project
 ```
 
-也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.9.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.9.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
+也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.10.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.10.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
 
 ### 从另一台机器访问
 

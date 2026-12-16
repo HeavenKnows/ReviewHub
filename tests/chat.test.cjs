@@ -49,6 +49,7 @@ test('Task selection focuses the requested turn and separates read-only discussi
   const chat = new FixChat(
     {},
     {
+      source: (...args) => opens.push(args),
       open: (...args) => opens.push(args),
       adjust: async (request) => requests.push(request),
       ai: () => ({ provider: 'codex', model: 'fixture' }),
@@ -86,5 +87,14 @@ test('Task selection focuses the requested turn and separates read-only discussi
   assert.equal(requests.length, 2)
   await probe.receive({ type: 'raw', id: task.id })
   assert.deepEqual(opens, [[task.id]])
+  await probe.receive({ type: 'source', id: task.id, commentId: 'other' })
+  await probe.receive({ type: 'source', id: task.id, commentId: c.id })
+  assert.deepEqual(opens, [[task.id], [task.id, c.id]])
+  task.warnings.push('No observed changes')
+  chat.update(review, [task])
+  const issue = probe.messages.at(-1).turns[0].issues[0]
+  assert.equal(issue.label, '未检测到改动')
+  assert.deepEqual(issue.code, ['😀中文'])
+  assert.equal(issue.line, 1)
   chat.dispose()
 })

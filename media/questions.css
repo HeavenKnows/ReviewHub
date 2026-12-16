@@ -159,3 +159,11 @@ textarea::placeholder {
 #send:hover {
   background: var(--vscode-button-hoverBackground);
 }
+#preview {
+  max-height: 32vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+#preview .snippet {
+  max-height: 26vh;
+}

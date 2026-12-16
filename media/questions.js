@@ -91,6 +91,9 @@ window.addEventListener('message', ({ data: m }) => {
         setBusy(true, '正在准备问题…')
       } else input.focus()
       break
+    case 'preview':
+      showPreview(el('#preview'), m.preview)
+      break
     case 'clear':
       turns.replaceChildren()
       el('#start').hidden = false

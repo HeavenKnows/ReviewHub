@@ -117,9 +117,10 @@ test('Gutter questions wait for the panel, respect consent and use the selected 
   assert.ok(probe.messages.at(-1).cancelled)
   assert.equal(probe.calls.length, 0)
   probe.allow = '发送'
-  panel.show(f.repo, initial, ai, 1, '为什么？')
+  panel.show(f.repo, initial, ai, 1, '为什么？', Promise.resolve({ rows: ['display only'] }))
   assert.throws(() => panel.show(f.repo, next, ai, 1, 'too soon'), /等待/)
   await new Promise((resolve) => setImmediate(resolve))
+  assert.ok(probe.messages.some((m) => m.type === 'preview' && m.preview.rows[0] === 'display only'))
   panel.show(f.repo, next, ai, 1, '下游呢？')
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(probe.calls, [

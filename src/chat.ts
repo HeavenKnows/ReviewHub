@@ -1,6 +1,7 @@
 import * as v from 'vscode'
 import { randomBytes } from 'node:crypto'
 import type { Task, Review, FollowUp } from './model'
+import type { Activity } from './codexSession'
 import { repairTurn, repairQuestion } from './chatView'
 import { canContinue } from './followUp'
 import { ask } from './ask'
@@ -10,6 +11,8 @@ import { zh } from './labels'
 
 type Actions = {
   open: (id: string, path?: string) => void
+  context: (id: string) => Promise<Record<string, import('./sourcePreview').Preview>>
+  source: (taskId: string, commentId: string) => void
   ai: () => AI
   adjust: (request: FollowUp) => Promise<void>
 }
@@ -18,6 +21,7 @@ export class FixChat implements v.Disposable {
   private id?: string
   private turns: ReturnType<typeof repairTurn>[] = []
   private writable = false
+  private live = new Map<string, Activity>()
   private ready = false
   private focus?: string
   private request?: AbortController
@@ -31,6 +35,7 @@ export class FixChat implements v.Disposable {
     this.panel = undefined
     this.id = undefined
     this.turns = []
+    this.live.clear()
     this.ready = false
     this.focus = undefined
   }
@@ -39,6 +44,7 @@ export class FixChat implements v.Disposable {
     void this.panel.webview.postMessage({
       type: 'turns',
       turns: this.turns,
+      live: Object.fromEntries(this.live),
       writable: this.writable,
       focus: this.focus,
     })
@@ -79,6 +85,16 @@ export class FixChat implements v.Disposable {
         }
         if (msg.type === 'diff' && typeof msg.id === 'string' && typeof msg.path === 'string') {
           this.actions.open(msg.id, msg.path)
+          return
+        }
+        if (msg.type === 'context' && this.turns.some((t) => t.id === msg.id)) {
+          const contexts = await this.actions.context(msg.id).catch(() => ({}))
+          send({ type: 'context', id: msg.id, contexts })
+          return
+        }
+        if (msg.type === 'source') {
+          if (this.turns.some((t) => t.id === msg.id && t.issues.some((c) => c.id === msg.commentId)))
+            this.actions.source(msg.id, msg.commentId)
           return
         }
         if (msg.type === 'raw' && typeof msg.id === 'string') {
@@ -168,22 +184,58 @@ export class FixChat implements v.Disposable {
       web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="${asset('fixes.css')}"></head>
-<body><main aria-label="修复记录"></main>
+<link rel="stylesheet" href="${asset('fixes.css')}"><link rel="stylesheet" href="${asset('preview.css')}"></head>
+<body><header id="activity" hidden><span id="indicator"></span><button id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button><span id="clock"></span></header><main aria-label="修复记录"></main>
 <section id="discussion" aria-live="polite"></section>
 <form hidden>
 <div class="scope"><select id="scope" aria-label="选择修复范围"></select><span id="count" class="meta"></span></div>
 <textarea rows="2" maxlength="4000" aria-label="讨论或调整修复" placeholder="询问修复思路，或说明还需要怎样调整…"></textarea>
 <div class="controls"><span role="status" id="hint" class="meta"></span><button type="submit" id="ask">只读提问</button><button type="button" id="adjust">继续修复</button></div>
 </form>
-<script nonce="${nonce}" src="${asset('fixes.js')}"></script></body></html>`
+<script nonce="${nonce}" src="${asset('preview.js')}"></script><script nonce="${nonce}" src="${asset('fixes.js')}"></script></body></html>`
     } else this.panel.reveal(this.panel.viewColumn, !taskId)
     this.update(r, tasks)
+  }
+  progress(task: Task, message: string, activity?: Activity) {
+    if (!this.panel || this.id !== task.reviewId) return
+    const id = task.id
+    const old = this.live.get(id)
+    const phase =
+      message === '正在执行本地命令…'
+        ? '正在运行命令'
+        : message.startsWith('修改文件')
+          ? '正在修改文件'
+          : '正在分析代码'
+    const state = { ...old, ...(activity ?? { phase, preview: '' }) }
+    this.live.set(id, state)
+    const index = this.turns.findIndex((t) => t.id === id)
+    if (index < 0) return
+    // Text deltas never serialize history, write SQLite, or rebuild the task cards.
+    const previous = this.turns[index]
+    let turn
+    if (message || previous.state !== task.state || activity?.session) {
+      turn = { ...repairTurn(task), issues: previous.issues }
+      this.turns[index] = turn
+    }
+    if (this.ready) {
+      const patch = turn && {
+        state: turn.state,
+        session: turn.session,
+        label: turn.label,
+        progress: turn.progress,
+        commands: turn.commands,
+        failed: turn.failed,
+        tools: turn.tools,
+      }
+      void this.panel.webview.postMessage({ type: 'activity', id, state, turn: patch })
+    }
   }
   update(r: Review, tasks: Task[]) {
     if (!this.panel || this.id !== r.id) return
     const available = new Map(r.comments.filter(canContinue).map((c) => [c.id, c.revision]))
-    const turns = tasks.map((t) => repairTurn(t, available))
+    const findings = new Set(r.comments.filter((c) => c.ai).map((c) => c.id))
+    const turns = tasks.map((t) => repairTurn(t, available, findings))
+    for (const t of turns) if (t.end) this.live.delete(t.id)
     const writable = r.status === 'active' && !r.readOnly
     if (!this.focus && writable === this.writable && JSON.stringify(turns) === JSON.stringify(this.turns))
       return

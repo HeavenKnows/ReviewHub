@@ -131,7 +131,7 @@ details:not(.turn) > summary .meta {
 .cancelled {
   color: var(--muted);
 }
-.running:before,
+.badge.running:before,
 .result:before {
   content: '';
   display: inline-block;
@@ -142,7 +142,6 @@ details:not(.turn) > summary .meta {
   vertical-align: 2px;
   margin-right: 6px;
 }
-.live,
 .alert {
   padding: 9px 12px;
   margin: 8px 0 14px;
@@ -150,45 +149,10 @@ details:not(.turn) > summary .meta {
   background: var(--vscode-textBlockQuote-background);
 }
 .alert {
-  border-color: var(--amber);
-}
-.issues {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  margin-bottom: 12px;
-}
-article {
-  padding: 13px 15px;
-}
-article + article,
-details:not(.turn) + details {
-  border-top: 1px solid var(--line);
-}
-.location {
-  font-size: 12px;
-  gap: 7px;
-}
-.filename {
-  font-family: var(--vscode-editor-font-family, monospace);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.number {
-  font-variant-numeric: tabular-nums;
-}
-.request {
-  margin-top: 5px;
-  font-weight: 550;
-}
-.reply {
+  padding: 6px 10px;
+  color: var(--amber);
   border-left: 2px solid var(--amber);
-  margin-top: 7px;
-  padding-left: 10px;
-  color: var(--vscode-foreground);
-}
-.reply.fixed {
-  border-color: var(--green);
+  margin-bottom: 10px;
 }
 code {
   font-family: var(--vscode-editor-font-family, monospace);
@@ -294,19 +258,6 @@ select {
 .raw:hover {
   color: var(--accent);
 }
-.adjustment {
-  padding: 10px 14px;
-  border-radius: 7px;
-  background: var(--vscode-textBlockQuote-background);
-  margin: 12px 0;
-}
-.adjustment strong {
-  font-size: 12px;
-  color: var(--accent);
-}
-.reply.answer {
-  border-color: var(--accent);
-}
 #discussion article {
   padding: 14px 2px;
 }
@@ -382,5 +333,229 @@ textarea {
   }
   .controls {
     justify-content: flex-end;
+  }
+}
+[hidden] {
+  display: none !important;
+}
+#activity {
+  width: 100%;
+  max-width: 830px;
+  margin: 0 auto;
+  background: var(--vscode-editor-background);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 3px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+#activity.running,
+#activity.queued {
+  color: var(--accent);
+}
+#indicator {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: grid;
+  place-content: center;
+}
+#activity.running #indicator {
+  border-radius: 100%;
+  border: 2px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  animation: rotating 0.9s linear infinite;
+}
+@keyframes rotating {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #activity.running #indicator {
+    animation: none;
+  }
+}
+#activity.queued #indicator:before {
+  content: '◷';
+}
+#activity.succeeded #indicator:before {
+  content: '✓';
+}
+#activity:is(.failed, .needs_attention, .interrupted) #indicator:before {
+  content: '⚠';
+}
+#activity.cancelled #indicator:before {
+  content: '■';
+}
+#state {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  gap: 10px;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  font-weight: 600;
+  cursor: pointer;
+}
+#stage {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+  max-width: 100%;
+}
+#ticker {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  color: var(--vscode-foreground);
+  font-weight: 400;
+  flex: 1;
+}
+#ticker span {
+  display: block;
+  width: max-content;
+}
+#state:hover #stage {
+  text-decoration: underline;
+}
+#clock {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.turn {
+  scroll-margin-top: 46px;
+}
+.info {
+  margin-bottom: 12px;
+}
+.session {
+  border: 1px solid var(--line);
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.issues {
+  margin-bottom: 2px;
+}
+.issues article {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin-bottom: 10px;
+  overflow: hidden;
+  padding: 0;
+}
+.location {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+  padding: 8px 12px;
+  border: 0;
+  font-size: 12px;
+}
+.location:hover .filename {
+  text-decoration: underline;
+}
+.lines {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.location .arrow {
+  margin-left: auto;
+}
+.glyph {
+  font-weight: 700;
+}
+.filename {
+  font-family: var(--vscode-editor-font-family, monospace);
+  overflow-wrap: anywhere;
+}
+.message {
+  padding: 10px 14px 14px;
+  line-height: 1.7;
+}
+.message.mine {
+  margin: 13px 14px 5px auto;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: 10px 10px 2px 10px;
+  max-width: 86%;
+  width: fit-content;
+  min-width: min(160px, 82%);
+  padding: 9px 13px 11px;
+}
+.caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.avatar {
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  line-height: 1;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.mine .caption,
+.follow {
+  color: var(--accent);
+}
+.ai .caption {
+  color: var(--vscode-charts-purple, #aa87ea);
+}
+.ai .avatar {
+  font-size: 14px;
+}
+.follow {
+  display: block;
+  font-size: 12px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.result {
+  font-weight: 500;
+}
+.log p + p {
+  border-top: 1px dashed var(--line);
+}
+footer {
+  font-size: 11px;
+}
+form {
+  z-index: 1;
+}
+@media (max-width: 420px) {
+  .location {
+    gap: 5px;
+    padding: 8px;
+  }
+  .message {
+    padding: 9px 10px;
+  }
+  .message.mine {
+    margin-right: 9px;
+  }
+  .glyph {
+    display: none;
   }
 }
