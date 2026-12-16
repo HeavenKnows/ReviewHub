@@ -6,6 +6,15 @@ const { spawn, execFileSync } = require('node:child_process')
 const assert = require('node:assert/strict')
 const f = require('../tests/fixture.cjs')()
 const isAsk = process.argv.includes('--ask')
+const isCheck = process.argv.includes('--precheck')
+const finding = {
+  startLine: 2,
+  endLine: 2,
+  path: 'src/中文.ts',
+  severity: 'warning',
+  rule: 'R1',
+  body: '用有意义的名称表示常量。',
+}
 const r = f.create(),
   comment = f.comment(r, 'Change the exported answer to 43 and keep the text constant intact.')
 const task = f.rpc('enqueue', r.id, { mode: 'codex' })
@@ -20,7 +29,12 @@ const server = http.createServer((req, res) => {
       return
     }
     const body = JSON.parse(data)
-    if (isAsk) {
+    if (isCheck) {
+      assert.ok(body.text?.format?.schema?.properties?.findings)
+      assert.ok(data.includes('不得使用神秘常量'))
+      assert.ok(data.includes('😀中文'))
+      assert.ok(!data.includes('import { answer }'))
+    } else if (isAsk) {
       assert.ok(data.includes('😀中文'))
       if (calls) assert.ok(data.includes('首轮解释'))
     } else {
@@ -39,7 +53,7 @@ const server = http.createServer((req, res) => {
           }),
         }
     const item =
-      !isAsk && calls === 1
+      !isCheck && !isAsk && calls === 1
         ? { id: 'fc_one', type: 'function_call', call_id: 'call_1', ...update, status: 'completed' }
         : {
             type: 'message',
@@ -49,7 +63,13 @@ const server = http.createServer((req, res) => {
             content: [
               {
                 type: 'output_text',
-                text: isAsk ? (calls === 1 ? '首轮解释' : '追问回答') : JSON.stringify(report),
+                text: isCheck
+                  ? JSON.stringify({ findings: [finding] })
+                  : isAsk
+                    ? calls === 1
+                      ? '首轮解释'
+                      : '追问回答'
+                    : JSON.stringify(report),
                 annotations: [],
               },
             ],
@@ -97,6 +117,30 @@ enabled = false
   }
   console.log(execFileSync(codex, ['--version'], { env, encoding: 'utf8' }).trim())
   const args = [f.cli, 'tasks', 'run', task.id]
+  if (isCheck) {
+    const outfile = path.join(f.dir, 'inspection.cjs')
+    require('esbuild').buildSync({
+      entryPoints: ['src/inspection.ts'],
+      platform: 'node',
+      bundle: true,
+      outfile,
+    })
+    const plan = f.rpc('ai.plan', r.id)
+    args.splice(
+      0,
+      args.length,
+      '-e',
+      `
+      const {inspect,batches}=require(process.argv[1])
+      inspect(process.env.REVIEWHUB_CODEX,process.argv[2],'R1 不得使用神秘常量',
+        batches(JSON.parse(process.argv[3])),AbortSignal.timeout(20000),()=>{})
+        .then(f=>console.log(JSON.stringify(f))).catch(e=>{console.error(e);process.exitCode=1})
+    `,
+      outfile,
+      path.resolve('schemas/precheck.v1.json'),
+      JSON.stringify(plan.files),
+    )
+  }
   if (isAsk) {
     const outfile = path.join(f.dir, 'ask.cjs')
     require('esbuild').buildSync({ entryPoints: ['src/ask.ts'], platform: 'node', bundle: true, outfile })
@@ -133,6 +177,17 @@ enabled = false
     try {
       assert.equal(code, 0)
       const result = JSON.parse(out)
+      if (isCheck) {
+        assert.deepEqual(result, [finding])
+        const { token } = f.rpc('ai.plan', r.id)
+        assert.equal(
+          f.rpc('ai.import', r.id, { report: { token, document: 'CR.md', findings: result } }).added,
+          1,
+        )
+        assert.equal(f.git('status', '--porcelain'), '')
+        console.log('Codex · scoped read-only inspection and structured annotation passed')
+        return
+      }
       if (isAsk) {
         assert.deepEqual(result, ['首轮解释', '追问回答'])
         assert.equal(f.git('status', '--porcelain'), '')

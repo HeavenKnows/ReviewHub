@@ -38,11 +38,18 @@ async function serve(core: Tasks, mcp: boolean) {
       if (!mcp) {
         check(msg.schemaVersion === 1, 'Unsupported version')
         check(
+          !['deleteReview', 'ai.plan', 'ai.import', 'comment.accept', 'comment.delete'].includes(msg.op),
+          'IDE only',
+        )
+        check(
           !msg.human && !['comment.resolve', 'comment.reopen', 'comment.edit', 'complete'].includes(msg.op),
           'Human actions require the IDE or interactive CLI',
         )
         check(
-          (msg.op !== 'task.run' && msg.mode !== 'codex') || argv.includes('--allow-codex'),
+          msg.mode !== 'claude' &&
+            ((msg.op !== 'task.run' && msg.mode !== 'codex') ||
+              (argv.includes('--allow-codex') &&
+                (msg.op !== 'task.run' || core.task(msg.id).mode === 'codex'))),
           'Codex disabled for this server',
         )
         send({ schemaVersion: 1, requestId: msg.requestId, result: await execute(core, msg, repo) })
@@ -54,7 +61,7 @@ async function serve(core: Tasks, mcp: boolean) {
         result = {
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'reviewhub', version: '0.2.3' },
+          serverInfo: { name: 'reviewhub', version: '0.2.4' },
         }
       else if (msg.method === 'ping') result = {}
       else if (msg.method === 'tools/list')
@@ -102,7 +109,10 @@ async function main() {
   const core = new Tasks()
   if (group === 'serve' || group === 'mcp') return serve(core, group === 'mcp')
   if (group === 'rpc') {
-    send(await execute(core, JSON.parse(readFileSync(0, 'utf8')), repo))
+    const request = JSON.parse(readFileSync(0, 'utf8'))
+    if (request.op === 'task.run')
+      request.progress = (message: string) => process.stderr.write(JSON.stringify({ message }) + '\n')
+    send(await execute(core, request, repo))
     return
   }
   let q: Request = { op: '', id, body, format }
@@ -154,6 +164,7 @@ async function main() {
         ids: flag('comments')?.split(','),
         allow: flag('allow')?.split(','),
         mode: flag('mode'),
+        ai: flag('model') ? { provider: flag('mode'), model: flag('model') } : undefined,
         key: flag('key'),
       }
     if (action === 'report') q.result = JSON.parse(readFileSync(flag('input')!, 'utf8'))
@@ -161,7 +172,7 @@ async function main() {
     if (action === 'diff') q = { op: 'compare', id: core.task(id).reviewId, taskId: id, path: flag('path') }
   }
   const result: any = await execute(core, q)
-  if (q.op === 'enqueue' && q.mode === 'codex' && result.state === 'queued') {
+  if (q.op === 'enqueue' && (q.mode === 'codex' || q.mode === 'claude') && result.state === 'queued') {
     send({ taskId: result.id, state: 'queued' })
     send(await execute(core, { op: 'task.run', id: result.id }))
     return

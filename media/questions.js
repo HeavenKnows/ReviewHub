@@ -32,7 +32,7 @@ function addTurn(who, text) {
   return box.lastElementChild
 }
 function renderAnswer(answer) {
-  const out = addTurn('Codex', '')
+  const out = addTurn('AI', '')
   // No HTML or arbitrary URLs from model output. Only the host can resolve a source path.
   for (const [i, part] of answer.split('```').entries()) {
     if (i % 2) {

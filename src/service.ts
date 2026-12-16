@@ -2,6 +2,7 @@ import { Tasks, markdown } from './tasks'
 import { run } from './runner'
 import { check } from './model'
 import { identify, safePath, scopePaths } from './git'
+import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
 export function execute(core: Tasks, q: Request, root?: string) {
@@ -18,7 +19,7 @@ export function execute(core: Tasks, q: Request, root?: string) {
       check(core.review(review).worktreeId === wt, 'Request outside server worktree')
     }
   }
-  if (q.op === 'task.run') return run(core, id)
+  if (q.op === 'task.run') return run(core, id, typeof q.progress === 'function' ? q.progress : undefined)
   core.tx(() => core.recover())
   return core.tx(() => {
     switch (q.op) {
@@ -36,13 +37,44 @@ export function execute(core: Tasks, q: Request, root?: string) {
       case 'validate':
         safePath(core.review(id).root, q.path)
         return true
-      case 'create':
-        return core.create(q.repo!, q.title, q.scopes)
+      case 'create': {
+        const review = core.create(q.repo!, q.title, q.scopes)
+        return q.includeSources === true ? core.state(review.id, true) : review
+      }
+      case 'deleteReview':
+        check(q.human === true, 'Requires human review')
+        return core.deleteReview(id)
       case 'list':
         return core.list(q.repo)
+      case 'poll': {
+        const review = core.review(id)
+        const states = core.db
+          .prepare('SELECT state FROM tasks WHERE review=? ORDER BY rowid')
+          .all(id)
+          .map((row) => row.state)
+        return review.updatedAt === q.updatedAt &&
+          !states.includes('running') &&
+          JSON.stringify(states) === JSON.stringify(q.states)
+          ? null
+          : core.state(id, true)
+      }
       case 'state':
         return core.state(id, q.includeSources === true)
+      case 'ai.plan':
+        return reviewPlan(core, id)
+      case 'ai.import':
+        return importFindings(core, id, q.report)
+      case 'comment.accept':
+      case 'comment.delete':
+        check(q.human === true, 'Requires human review')
+        moderateFinding(core, id, q.op.slice(8), q.revision)
+        return true
       case 'refresh':
+        if (q.includeSources === true) {
+          core.change(id, q.op, q)
+          return core.state(id, true)
+        }
+        return core.change(id, q.op, q)
       case 'reviewed':
       case 'complete':
       case 'addScope':
@@ -61,7 +93,7 @@ export function execute(core: Tasks, q: Request, root?: string) {
       case 'comment.reply':
         return core.comment(id, q.op.slice(8), q.body, q.human === true)
       case 'enqueue':
-        return core.enqueue(id, q.ids, q.mode, q.key, q.allow, q.expected)
+        return core.enqueue(id, q.ids, q.mode, q.key, q.allow, q.expected, q.ai)
       case 'tasks':
         return core.tasks(id)
       case 'task.get':

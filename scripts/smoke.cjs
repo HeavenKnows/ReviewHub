@@ -87,6 +87,8 @@ console.log('Repository view, quick open and explicit scope addition passed')
 const jump = state.review.comments.find((c) => c.body === '跳转评论')
 if (!jump || jump.anchors[0].path !== 'main.ts' || !state.review.files.some((x) => x.path === 'main.ts'))
   throw Error('Jump comment or scope expansion missing')
+if (jump.anchors[0].range.startLine !== 0 || jump.anchors[0].range.endLine !== 1)
+  throw Error('Shortcut selection did not persist both lines')
 console.log('Native comment on jump target and scope expansion passed')
 const latest = f.rpc('list', null, { repo })[0]
 const moduleReview = f.rpc('state', latest.id).review

@@ -131,6 +131,7 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
       sizes.set(id, Number(size))
     }
   }
+  let queuedBytes = 0
   let queue: { p: string; mode: string; oid: string }[] = []
   function flush() {
     if (!queue.length) return
@@ -146,6 +147,7 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
           : entry(data.subarray(end + 1, end + 1 + size), mode, put)
       i = end + size + 2
     }
+    queuedBytes = 0
     queue = []
   }
   for (const row of rows) {
@@ -165,13 +167,28 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
       continue
     }
     queue.push({ p, mode, oid })
-    if (queue.length === 32) flush()
+    queuedBytes += sizes.get(oid) ?? Number(parts[3])
+    if (queue.length >= 512 || queuedBytes >= 12 * 1024 * 1024) flush()
   }
   flush()
   return snap
 }
 export function committed(root: string, put: Put) {
   return tree(root, currentHead(root), put)
+}
+export function stillMatches(root: string, p: string, expected?: Entry) {
+  const file = safePath(root, p)
+  const st = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!expected) return !st
+  if (!st?.isFile() || st.size > maxSize) return false
+  if (process.platform !== 'win32' && expected.mode !== (st.mode & 0o111 ? '100755' : '100644'))
+    return false
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+  try {
+    return hash(fs.readFileSync(fd)) === expected.hash
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 export function disk(root: string, reason: string, put: Put, explicit: string[] = []) {
   function capture() {

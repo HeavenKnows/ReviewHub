@@ -1,3 +1,5 @@
+import path from 'node:path'
+import fs from 'node:fs'
 import { Store } from './store'
 import * as git from './git'
 import {
@@ -38,6 +40,42 @@ export class Reviews extends Store {
         const { id, title, status, root, worktreeId, updatedAt } = JSON.parse(String(row.data))
         return { id, title, status, root, worktreeId, updatedAt }
       })
+  }
+  deleteReview(id: string) {
+    const r = this.review(id)
+    this.verify(r)
+    const tasks = this.tasks(id)
+    check(!tasks.some(active), '请先完成或取消该审查的进行中、已中断和排队任务。')
+    this.db.prepare('DELETE FROM reviews WHERE id=?').run(id)
+    const keep = new Set<string>()
+    for (const { data } of this.db.prepare('SELECT data FROM reviews').iterate()) {
+      const other: Review = JSON.parse(String(data))
+      for (const key of [other.base, other.initial, other.current]) keep.add(key)
+      for (const comment of other.comments) for (const a of comment.anchors) keep.add(a.snapshot)
+      for (const mark of Object.values(other.reviewed)) keep.add(mark.snapshot)
+    }
+    for (const task of this.tasks()) {
+      keep.add(task.payload.beforeSnapshotId)
+      if (task.after) keep.add(task.after)
+    }
+    const remove = this.db.prepare('DELETE FROM snapshots WHERE id=?')
+    for (const row of this.db.prepare('SELECT id FROM snapshots').all()) {
+      if (!keep.has(String(row.id))) remove.run(row.id)
+    }
+    this.db.exec(`DELETE FROM blobs WHERE hash NOT IN (
+      SELECT json_extract(f.value,'$.hash') FROM snapshots s,json_each(s.data,'$.files') f
+    )`)
+    const leftovers: string[] = []
+    for (const task of tasks) {
+      if (!/^[a-f0-9-]{36}$/.test(task.id)) continue
+      const dir = path.join(this.home, 'tasks', task.id)
+      try {
+        fs.rmSync(dir, { force: true, recursive: true })
+      } catch {
+        leftovers.push(dir)
+      }
+    }
+    return { leftovers }
   }
   verify(r: Review) {
     check(git.identify(r.root, this.host).worktreeId === r.worktreeId, 'Wrong host or worktree')
@@ -183,15 +221,20 @@ export class Reviews extends Store {
       check(Number.isInteger(args.index) && r.scopes[args.index], 'Unknown scope')
       r.scopes.splice(args.index, 1)
     }
-    const s = this.refresh(r)
-    if (operation === 'reviewed') {
+    if (operation !== 'reviewed') this.refresh(r)
+    else {
+      const s = this.snap(r.current)
       check(
         r.files.some((f) => f.path === args.path && !f.skip),
         'Unknown or skipped file',
       )
       check(args.snapshot === s.id, 'File list changed. Refresh first.')
+      check(
+        r.readOnly || git.stillMatches(r.root, args.path, s.files[args.path]),
+        'File list changed. Refresh first.',
+      )
       r.reviewed[args.path] = { snapshot: s.id, hash: fingerprint(s.files[args.path]), at: now() }
-      this.update(r, s)
+      r.files.find((f) => f.path === args.path)!.progress = 'reviewed'
     }
     if (operation === 'complete') {
       check(!this.tasks(r.id).some(active), 'Finish or cancel active tasks first')
@@ -203,7 +246,7 @@ export class Reviews extends Store {
       )
       r.status = 'complete'
     }
-    this.save(r)
+    if (operation === 'reviewed' || operation === 'complete') this.save(r)
     return r
   }
   add(

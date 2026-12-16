@@ -1,3 +1,4 @@
+import { AI, validModel } from './providers'
 import { Reviews } from './reviews'
 import { safePath } from './git'
 import { Task, active, taskSchema, reportSchema, now, last, check, uid, differences } from './model'
@@ -69,17 +70,25 @@ export class Tasks extends Reviews {
     key?: string,
     extra: string[] = [],
     expected?: { id: string; revision: number; path: string; hash: string }[],
+    ai?: AI,
   ) {
     const r = this.review(id)
     check(r.status === 'active' && !r.readOnly, 'Only active live reviews can dispatch')
-    check(mode === 'manual' || mode === 'codex', 'Unknown mode')
+    check(mode === 'manual' || mode === 'codex' || mode === 'claude', 'Unknown mode')
+    check(ai === undefined || (ai && ai.provider === mode && validModel(ai.model)), '模型或 AI 配置无效。')
     const tasks = this.tasks(id)
     if (key) {
       const old = tasks.find((t) => t.key === key)
       if (old) return old
     }
     const s = this.refresh(r)
-    const selected = r.comments.filter((c) => (!ids || ids.includes(c.id)) && c.status === 'draft')
+    const selected = r.comments.filter(
+      (c) => (!ids || ids.includes(c.id)) && c.status === 'draft' && !c.ai?.pending,
+    )
+    check(
+      !ids || !r.comments.some((c) => ids.includes(c.id) && c.ai?.pending),
+      '请先人工采纳 AI 初审问题。',
+    )
     if (ids)
       check(
         ids.every((id) => r.comments.some((c) => c.id === id)),
@@ -158,6 +167,7 @@ export class Tasks extends Reviews {
       reviewId: id,
       payload,
       mode,
+      model: ai?.model,
       state: 'queued',
       warnings: [],
       events: [],
@@ -170,7 +180,7 @@ export class Tasks extends Reviews {
   claim(id: string, agent: string, automatic = false) {
     const t = this.task(id),
       r = this.review(t.reviewId)
-    check(t.state === 'queued' && (t.mode === 'codex') === automatic, 'Task not available for this runner')
+    check(t.state === 'queued' && (t.mode !== 'manual') === automatic, 'Task not available for this runner')
     check(agent && agent.length <= 128, 'Agent name required')
     check(
       !this.writers().some(
@@ -228,7 +238,7 @@ export class Tasks extends Reviews {
   cancel(id: string, confirmed = false) {
     const t = this.task(id)
     check(active(t), 'Task already finished')
-    if (t.state === 'running' && t.mode === 'codex') {
+    if (t.state === 'running' && t.mode !== 'manual') {
       t.cancelRequested = true
       this.event(t, 'cancel requested')
       return t
@@ -239,7 +249,12 @@ export class Tasks extends Reviews {
   finish(id: string, status: 'failed' | 'cancelled' | 'succeeded', data?: unknown, warning?: string) {
     const t = this.task(id),
       r = this.review(t.reviewId)
-    check(t.state === 'running' || (status === 'cancelled' && active(t)), 'Task is not running')
+    check(
+      t.state === 'running' ||
+        (status === 'failed' && t.state === 'queued') ||
+        (status === 'cancelled' && active(t)),
+      'Task is not running',
+    )
     if (warning) t.warnings.push(warning)
     const report = status === 'succeeded' ? reportSchema.parse(data) : undefined
     if (report) {

@@ -48,6 +48,10 @@ exports.run = async () => {
   await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
   const ed = v.window.activeTextEditor
   assert.equal(ed.document.getText(ed.selection), '😀中文')
+  await exec('reviewhub.collapseThreads')
+  await exec('reviewhub.toggleThread')
+  await exec('reviewhub.expandThreads')
+  await exec('reviewhub.collapseThreads')
   // Navigate back via a language-service reference to an already-open, unchanged file outside src.
   const outside = refs.find(
     (ref) => ref.uri.toString() === doc.uri.toString() && ref.range.start.line === 1,
@@ -55,7 +59,14 @@ exports.run = async () => {
   assert.ok(outside, 'No external reference')
   const dest = await v.window.showTextDocument(outside.uri, { selection: outside.range })
   await pause(600)
-  await exec('workbench.action.addComment')
+  dest.selection = new v.Selection(0, 0, 0, 0)
+  await exec('reviewhub.markRange')
+  dest.selection = new v.Selection(1, 0, 1, 0)
+  await exec('reviewhub.markRange')
+  assert.equal(dest.selection.start.line, 0)
+  assert.equal(dest.selection.end.line, 1)
+  assert.equal(dest.selection.end.character, doc.lineAt(1).text.length)
+  await exec('reviewhub.compose')
   await pause(500)
   const docs = () =>
     v.workspace.textDocuments.filter((d) => d.uri.scheme === 'comment' && d.uri.authority === 'reviewhub')
@@ -72,11 +83,18 @@ exports.run = async () => {
     }),
   )
   await exec('editor.action.submitComment')
-  await pause(500)
-  await exec('workbench.action.acceptSelectedQuickOpenItem')
   await pause(900)
   await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
   await exec('reviewhub.reviewed')
+  await exec('reviewhub.chat')
+  await exec('reviewhub.chat')
+  await pause(350)
+  const panels = v.window.tabGroups.all
+    .flatMap((g) => g.tabs)
+    .filter((tab) => tab.label.startsWith('修复对话 · '))
+  assert.equal(panels.length, 1)
+  await v.window.tabGroups.close(panels[0])
+  await v.window.showTextDocument(ed.document)
   await exec('reviewhub.ask', ed.document.uri)
   const ready = () => v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问 AI · 中文.ts'))
   for (let i = 0; i < 40 && !ready(); i++) await pause(150)

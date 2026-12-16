@@ -46,6 +46,7 @@ export class Store {
     })
   }
   tx<T>(fn: () => T): T {
+    this.written.clear()
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const result = fn()
@@ -56,8 +57,13 @@ export class Store {
       throw e
     }
   }
+  private insertBlob?: ReturnType<DatabaseSync['prepare']>
+  private written = new Set<string>()
   put = (h: string, text: string) => {
-    this.db.prepare('INSERT OR IGNORE INTO blobs VALUES(?,?)').run(h, text)
+    if (this.written.has(h)) return
+    this.insertBlob ??= this.db.prepare('INSERT OR IGNORE INTO blobs VALUES(?,?)')
+    this.insertBlob.run(h, text)
+    this.written.add(h)
   }
   blob = (h: string) => {
     const row = this.db.prepare('SELECT content FROM blobs WHERE hash=?').get(h)

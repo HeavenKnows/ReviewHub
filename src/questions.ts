@@ -1,7 +1,9 @@
 import * as v from 'vscode'
 import { basename } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { ask, codexExecutable, prompt, Source, Turn } from './ask'
+import { AI, displayAI } from './providers'
+import { executableFor } from './projectAI'
+import { ask, prompt, Source, Turn } from './ask'
 type Jump = (path: string, line: number, column?: v.ViewColumn) => Promise<void>
 export class QuestionPanel implements v.Disposable {
   private panel?: v.WebviewPanel
@@ -20,7 +22,7 @@ export class QuestionPanel implements v.Disposable {
   dispose() {
     this.panel?.dispose()
   }
-  show(root: string, source: Source, column?: v.ViewColumn) {
+  show(root: string, source: Source, ai: AI, column?: v.ViewColumn) {
     if (this.state?.root !== root) this.dispose()
     if (this.panel && this.state) {
       if (this.state.running) {
@@ -89,20 +91,20 @@ export class QuestionPanel implements v.Disposable {
         return
       }
       const selection = state.source
-      const executable = codexExecutable(v.workspace.getConfiguration('reviewhub').get('codex', 'codex'))
+      const executable = executableFor(ai)
       const request = new AbortController()
       state.running = request
       let timer: NodeJS.Timeout | undefined
       try {
         if (state.consent !== executable) {
           const accepted = await v.window.showInformationMessage(
-            '允许本次对话使用 Codex CLI？',
+            '允许本次对话使用 ' + displayAI(ai) + '？',
             {
               modal: true,
               detail: [
                 root,
                 selection.path + ' · L' + selection.line + '–' + selection.end,
-                '将向配置的模型发送问题、当前选区及最近 6 轮问答。Codex 可只读检索仓库中的其他文件，可能产生费用。',
+                '将向配置的模型发送问题、当前选区及最近 6 轮问答。AI 可只读检索仓库中的其他文件，可能产生费用。',
                 executable,
               ].join('\n'),
             },
@@ -122,6 +124,8 @@ export class QuestionPanel implements v.Disposable {
           prompt(selection, question, state.turns),
           request.signal,
           (message) => send('progress', { message }),
+          undefined,
+          ai,
         )
         state.turns.push({ source: selection, question, answer })
         state.turns = state.turns.slice(-6)

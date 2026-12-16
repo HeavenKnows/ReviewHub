@@ -15,8 +15,8 @@ for (const name of ['cli', 'extension', 'model']) {
 }
 fs.chmodSync('dist/cli.js', 0o755)
 const model = require('../dist/model.js')
-for (const name of ['task', 'report']) {
-  const schema = require('zod').toJSONSchema(model[name + 'Schema'])
+for (const name of ['task', 'report', 'precheck']) {
+  const schema = require('zod').toJSONSchema(name === 'precheck' ? model.aiReport : model[name + 'Schema'])
   fs.writeFileSync('schemas/' + name + '.v1.json', JSON.stringify(schema, null, 2) + '\n')
 }
 fs.unlinkSync('dist/model.js')

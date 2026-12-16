@@ -41,6 +41,18 @@ export const frozen = z.strictObject({
   body: z.string().trim().min(1).max(32768),
   severity: z.enum(['note', 'warning', 'blocking']),
 })
+export const aiReport = z.strictObject({
+  findings: z.array(
+    z.strictObject({
+      path: z.string(),
+      startLine: z.number().int(),
+      endLine: z.number().int(),
+      rule: z.string(),
+      severity: frozen.shape.severity,
+      body: z.string(),
+    }),
+  ),
+})
 export const taskSchema = z.strictObject({
   schemaVersion: z.literal(1),
   taskId: z.string(),
@@ -100,6 +112,7 @@ export type Anchor = {
   candidates?: Range[]
 }
 export type Comment = {
+  ai?: { key: string; document: string; rule: string; pending: boolean }
   id: string
   body: string
   severity: z.infer<typeof frozen>['severity']
@@ -134,7 +147,8 @@ export type Task = {
   id: string
   reviewId: string
   key: string
-  mode: 'manual' | 'codex'
+  mode: 'manual' | 'codex' | 'claude'
+  model?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'needs_attention'
   payload: Payload
   after?: string

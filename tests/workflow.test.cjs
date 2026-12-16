@@ -1,0 +1,134 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const fixture = require('./fixture.cjs')
+const file = 'src/中文.ts'
+function sample(t) {
+  const f = fixture()
+  t.after(f.cleanup)
+  return f
+}
+test('Delete one review and its task package without touching shared snapshots, other reviews or sources', (t) => {
+  const f = sample(t)
+  const a = f.create()
+  const b = f.create()
+  const surviving = f.comment(b)
+  f.comment(a)
+  const task = f.rpc('enqueue', a.id)
+  const pack = f.rpc('task.pack', task.id)
+  assert.throws(() => f.rpc('deleteReview', a.id, { human: true }))
+  f.rpc('task.cancel', task.id)
+  assert.throws(() => f.rpc('deleteReview', a.id))
+  assert.deepEqual(f.rpc('deleteReview', a.id, { human: true }).leftovers, [])
+  assert.ok(!fs.existsSync(pack))
+  assert.throws(() => f.rpc('state', a.id))
+  assert.throws(() => f.rpc('task.get', task.id))
+  assert.equal(f.rpc('comment.get', surviving.id).body, surviving.body)
+  assert.match(f.rpc('compare', b.id, { path: file }).after, /😀中文/)
+  assert.equal(f.git('status', '--porcelain'), '')
+})
+test('Create returns navigation state and marking only validates the chosen file', (t) => {
+  const f = sample(t)
+  const data = f.rpc('create', null, {
+    repo: f.repo,
+    scopes: [{ kind: 'directory', path: 'src' }],
+    includeSources: true,
+  })
+  const r = data.review
+  assert.ok(data.sources.includes('main.ts'))
+  f.write('main.ts', 'changed outside')
+  const mark = f.rpc('reviewed', r.id, { snapshot: r.current, path: file })
+  assert.equal(mark.current, r.current)
+  assert.equal(mark.files[0].progress, 'reviewed')
+  f.write(file, 'changed inside')
+  assert.throws(() => f.rpc('reviewed', r.id, { snapshot: r.current, path: file }))
+  assert.equal(f.rpc('refresh', r.id).files[0].progress, 'needs_rereview')
+})
+test('Managed models validate before enqueue, and invalid executables release drafts', (t) => {
+  const f = sample(t)
+  f.env.REVIEWHUB_CLAUDE = path.join(f.dir, 'missing')
+  const r = f.create()
+  const c = f.comment(r)
+  for (const ai of [
+    { provider: 'claude', model: '--tools' },
+    { provider: 'codex', model: 'alias' },
+  ])
+    assert.throws(() => f.rpc('enqueue', r.id, { mode: 'claude', ai }))
+  const task = f.rpc('enqueue', r.id, { mode: 'claude', ai: { provider: 'claude', model: 'sonnet' } })
+  assert.equal(task.model, 'sonnet')
+  assert.throws(() => f.rpc('task.claim', task.id, { agent: 'manual' }))
+  const result = f.rpc('task.run', task.id)
+  assert.equal(result.state, 'failed')
+  assert.match(result.warnings[0], /reviewhub.claude/)
+  assert.equal(f.rpc('comment.get', c.id).status, 'draft')
+})
+for (const provider of ['codex', 'claude'])
+  test(
+    provider + ' keeps the selected model and context from immediate to batch fixes',
+    { skip: process.platform === 'win32' },
+    (t) => {
+      const f = sample(t),
+        r = f.create()
+      const bin = path.join(f.dir, 'cli')
+      const ai = { provider, model: 'sample-model-1' }
+      f.env['REVIEWHUB_' + provider.toUpperCase()] = bin
+      fs.writeFileSync(
+        bin,
+        `#!/usr/bin/env node
+const fs=require('node:fs'),args=process.argv,assert=require('node:assert/strict')
+const claude=${provider === 'claude'}
+if(args.includes('--version'))console.log('codex-cli fixture')
+else if(args.includes('--help'))console.log('--output-schema --json-schema')
+else{
+ const input=fs.readFileSync(0,'utf8')
+ assert.equal(args[args.indexOf('--model')+1],'sample-model-1')
+ assert.ok(args.includes(claude?'acceptEdits':'workspace-write'))
+ const p=JSON.parse(input.split('## Task JSON')[1].split('\\nThis is an automated run')[0])
+ if(p.comments.length>1)assert.ok(input.includes('上次修复'))
+ fs.appendFileSync(p.comments[0].path,'// test\\n')
+ const report={schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths:[p.comments[0].path],comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'上次修复'})),tests:[]}
+ const send=e=>console.log(JSON.stringify(e))
+ if(claude){
+ send({type:'assistant',message:{content:[{type:'thinking',text:'secret'},{type:'text',text:'公开进展'}]}})
+ send({type:'result',structured_output:report})
+ }else{
+ send({type:'item.completed',item:{type:'reasoning',text:'secret'}})
+ send({type:'item.completed',item:{type:'agent_message',text:'公开进展'}})
+ fs.writeFileSync(args[args.indexOf('--output-last-message')+1],JSON.stringify(report))
+ }
+}`,
+        { mode: 0o700 },
+      )
+      const first = f.comment(r, 'first')
+      const one = f.rpc('enqueue', r.id, { ids: [first.id], mode: provider, ai })
+      for (let i = 0; i < 2; i++) {
+        if (i) {
+          f.comment(r, 'second')
+          f.comment(r, 'third')
+        }
+        const task = i ? f.rpc('enqueue', r.id, { mode: provider, ai }) : one
+        assert.equal(task.payload.comments.length, i + 1)
+        const done = f.rpc('task.run', task.id)
+        assert.equal(done.state, 'succeeded')
+        assert.match(JSON.stringify(done.events), /公开进展/)
+        assert.doesNotMatch(JSON.stringify(done.events), /secret/)
+      }
+      assert.ok(f.rpc('state', r.id).review.comments.every((c) => c.status === 'ready_for_review'))
+    },
+  )
+test('Report prompt uses status and replies without attaching source text or workspace location', (t) => {
+  const f = sample(t),
+    r = f.create()
+  const outfile = path.join(f.dir, 'report.cjs')
+  require('esbuild').buildSync({ entryPoints: ['src/report.ts'], platform: 'node', bundle: true, outfile })
+  const { reportPrompt } = require(outfile)
+  assert.throws(() => reportPrompt(r))
+  const c = f.comment(r)
+  f.rpc('comment.reply', c.id, { body: '答复', human: true })
+  const input = reportPrompt(f.rpc('state', r.id).review)
+  assert.ok(!input.includes(f.repo) && !input.includes('😀中文'))
+  assert.match(input, /答复/)
+  assert.match(input, /草稿/)
+  assert.ok(input.includes(c.body))
+})
