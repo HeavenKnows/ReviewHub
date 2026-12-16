@@ -1,0 +1,91 @@
+const fs = require('node:fs'),
+  path = require('node:path'),
+  { execFileSync } = require('node:child_process')
+const fixture = require('../tests/fixture.cjs')
+const f = fixture()
+const { env, repo, dir } = f
+const binary = process.argv[2] || 'code'
+const extension = path.join(dir, 'probe')
+fs.mkdirSync(extension)
+fs.writeFileSync(
+  path.join(extension, 'package.json'),
+  JSON.stringify({
+    publisher: 'local',
+    name: 'reviewhub-probe',
+    version: '1.0.0',
+    engines: { vscode: '^1.96.0' },
+    main: './index.js',
+  }),
+)
+fs.writeFileSync(path.join(extension, 'index.js'), 'exports.activate=()=>{}')
+const data = path.join(dir, 'profile')
+fs.mkdirSync(path.join(data, 'User'), { recursive: true })
+fs.writeFileSync(
+  path.join(data, 'User/settings.json'),
+  JSON.stringify({
+    'reviewhub.node': process.execPath,
+    'reviewhub.dataDir': f.home,
+    'telemetry.telemetryLevel': 'off',
+    'extensions.autoUpdate': false,
+    'update.mode': 'none',
+    'git.autoRepositoryDetection': false,
+    'workbench.startupEditor': 'none',
+  }),
+)
+const base = ['--user-data-dir', data, '--extensions-dir', path.join(dir, 'extensions')]
+fs.appendFileSync(path.join(repo, 'src/中文.ts'), '// pending change\r\n')
+const r = f.create([{ kind: 'directory', path: 'src' }]),
+  c = f.comment(r)
+f.rpc('comment.reply', c.id, { body: '回复', human: true })
+env.RH_TEST_RESULT = path.join(dir, 'result.json')
+env.RH_TEST_COMMENT = c.id
+env.RH_TEST_REVIEW = r.id
+console.log('Isolated fixture', dir)
+const options = { env, stdio: 'inherit', timeout: 90000 }
+execFileSync(binary, [...base, '--install-extension', path.resolve('reviewhub.vsix')], options)
+execFileSync(
+  binary,
+  [
+    ...base,
+    '--new-window',
+    '--skip-welcome',
+    '--skip-release-notes',
+    '--disable-workspace-trust',
+    '--extensionDevelopmentPath=' + extension,
+    '--extensionTestsPath=' + path.resolve('tests/host.cjs'),
+    repo,
+  ],
+  options,
+)
+for (let n = 0; n < 75 && !fs.existsSync(env.RH_TEST_RESULT); n++)
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400)
+if (!fs.existsSync(env.RH_TEST_RESULT)) {
+  for (const name of fs.readdirSync(path.join(data, 'logs'))) {
+    const log = path.join(data, 'logs', name, 'window1', 'renderer.log')
+    if (fs.existsSync(log))
+      console.log(
+        fs
+          .readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((line) => line.includes('[error]'))
+          .slice(-5),
+      )
+  }
+  throw Error('No smoke test result')
+}
+console.log(fs.readFileSync(env.RH_TEST_RESULT, 'utf8'))
+const state = f.rpc('state', r.id)
+if (!state.review.files.find((f) => f.path === 'src/中文.ts' && f.progress === 'reviewed'))
+  throw Error('Mark reviewed failed')
+console.log('Reviewed state persisted')
+if (
+  state.review.files.some((f) => f.path === '.gitignore') ||
+  !state.review.files.some((f) => f.path === 'tsconfig.json')
+)
+  throw Error('Browsing and explicit add were not independent')
+console.log('Repository view, quick open and explicit scope addition passed')
+const jump = state.review.comments.find((c) => c.body === '跳转评论')
+if (!jump || jump.anchors[0].path !== 'main.ts' || !state.review.files.some((x) => x.path === 'main.ts'))
+  throw Error('Jump comment or scope expansion missing')
+console.log('Native comment on jump target and scope expansion passed')
+f.cleanup()

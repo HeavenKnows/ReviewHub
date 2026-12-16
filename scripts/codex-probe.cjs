@@ -1,0 +1,150 @@
+// Opt-in integration test. The provider is a local scripted Responses endpoint.
+const http = require('node:http'),
+  fs = require('node:fs'),
+  path = require('node:path')
+const { spawn, execFileSync } = require('node:child_process')
+const assert = require('node:assert/strict')
+const f = require('../tests/fixture.cjs')()
+const isAsk = process.argv.includes('--ask')
+const r = f.create(),
+  comment = f.comment(r, 'Change the exported answer to 43 and keep the text constant intact.')
+const task = f.rpc('enqueue', r.id, { mode: 'codex' })
+const report = f.report(task)
+let calls = 0
+const server = http.createServer((req, res) => {
+  let data = ''
+  req.on('data', (d) => (data += d))
+  req.on('end', () => {
+    if (!req.url.endsWith('/responses')) {
+      res.writeHead(404).end()
+      return
+    }
+    const body = JSON.parse(data)
+    if (isAsk) {
+      assert.ok(data.includes('😀中文'))
+      if (calls) assert.ok(data.includes('首轮解释'))
+    } else {
+      assert.ok(body.text?.format?.schema?.properties?.taskId)
+      assert.ok(data.includes(task.id))
+    }
+    const id = 'resp_' + ++calls
+    const patch =
+      '*** Begin Patch\n*** Update File: src/中文.ts\n@@\n-export const answer = 42\n+export const answer = 43\n*** End Patch'
+    const update = body.tools.some((t) => t.name === 'apply_patch' && t.type === 'function')
+      ? { name: 'apply_patch', arguments: JSON.stringify({ input: patch }) }
+      : {
+          name: 'exec_command',
+          arguments: JSON.stringify({
+            cmd: "printf 'export const text = \"😀中文\"\\r\\nexport const answer = 43\\r\\n' > 'src/中文.ts'",
+          }),
+        }
+    const item =
+      !isAsk && calls === 1
+        ? { id: 'fc_one', type: 'function_call', call_id: 'call_1', ...update, status: 'completed' }
+        : {
+            type: 'message',
+            role: 'assistant',
+            id: 'msg_1',
+            status: 'completed',
+            content: [
+              {
+                type: 'output_text',
+                text: isAsk ? (calls === 1 ? '首轮解释' : '追问回答') : JSON.stringify(report),
+                annotations: [],
+              },
+            ],
+          }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
+    let sequence_number = 0
+    const send = (type, payload) =>
+      res.write(
+        'event: ' +
+          type +
+          '\ndata: ' +
+          JSON.stringify({ type, sequence_number: sequence_number++, ...payload }) +
+          '\n\n',
+      )
+    send('response.created', { response: { id, status: 'in_progress', output: [] } })
+    send('response.output_item.done', { output_index: 0, item })
+    send('response.completed', { response: { id, status: 'completed', output: [item] } })
+    res.end()
+  })
+})
+server.listen(0, '127.0.0.1', () => {
+  const home = path.join(f.dir, 'codex-home')
+  fs.mkdirSync(home, { mode: 0o700 })
+  fs.writeFileSync(
+    path.join(home, 'config.toml'),
+    `model = "gpt-5.4"
+model_provider = "reviewhub_fixture"
+[model_providers.reviewhub_fixture]
+name = "Offline fixture"
+base_url = "http://127.0.0.1:${server.address().port}/v1"
+wire_api = "responses"
+[analytics]
+enabled = false
+`,
+  )
+  const codex = process.env.REVIEWHUB_CODEX || 'codex'
+  const env = {
+    HOME: f.dir,
+    PATH: process.env.PATH,
+    TMPDIR: process.env.TMPDIR,
+    REVIEWHUB_HOME: f.home,
+    REVIEWHUB_CODEX: codex,
+    CODEX_HOME: home,
+    NODE_NO_WARNINGS: '1',
+  }
+  console.log(execFileSync(codex, ['--version'], { env, encoding: 'utf8' }).trim())
+  const args = [f.cli, 'tasks', 'run', task.id]
+  if (isAsk) {
+    const outfile = path.join(f.dir, 'ask.cjs')
+    require('esbuild').buildSync({ entryPoints: ['src/ask.ts'], platform: 'node', bundle: true, outfile })
+    args.splice(
+      0,
+      args.length,
+      '-e',
+      `
+      const {ask,prompt}=require(process.argv[1])
+      const source={path:'src/中文.ts',line:1,end:1,text:'😀中文'}
+      const turns=[]
+      async function probe(){
+        for(const question of ['解释一下','还有呢？']){
+          const answer=await ask(process.env.REVIEWHUB_CODEX,process.cwd(),prompt(source,question,turns),AbortSignal.timeout(15000),()=>{})
+          turns.push({source,question,answer})
+        }
+        console.log(JSON.stringify(turns.map(t=>t.answer)))
+      }
+      probe().catch(e=>{console.error(e);process.exitCode=1})
+    `,
+      outfile,
+    )
+  }
+  const runner = spawn(process.execPath, args, {
+    cwd: f.repo,
+    env,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    timeout: 45000,
+  })
+  let out = ''
+  runner.stdout.on('data', (d) => (out += d))
+  runner.on('close', (code) => {
+    server.close()
+    try {
+      assert.equal(code, 0)
+      const result = JSON.parse(out)
+      if (isAsk) {
+        assert.deepEqual(result, ['首轮解释', '追问回答'])
+        assert.equal(f.git('status', '--porcelain'), '')
+        console.log('Ask AI · 2 turns, contextual follow-up, worktree unchanged')
+        return
+      }
+      console.log({ calls, state: result.state, warnings: result.warnings, events: result.events })
+      assert.equal(result.state, 'succeeded')
+      assert.equal(f.rpc('comment.get', comment.id).status, 'ready_for_review')
+      assert.match(fs.readFileSync(path.join(f.repo, 'src/中文.ts'), 'utf8'), /😀中文[^]*answer = 43/)
+    } finally {
+      f.cleanup()
+    }
+  })
+})
