@@ -1,0 +1,319 @@
+import { Store } from './store'
+import * as git from './git'
+import {
+  Review,
+  Scope,
+  Snapshot,
+  Comment,
+  Range,
+  check,
+  scope,
+  now,
+  uid,
+  differences,
+  fingerprint,
+  last,
+  relativePath,
+  frozen,
+  active,
+} from './model'
+import { anchor, relocate } from './anchors'
+
+function explicit(r: Review) {
+  return r.scopes.filter((s) => s.kind === 'file').map((s) => s.path!)
+}
+function validate(root: string, scopes: Scope[]) {
+  for (const s of scopes) {
+    scope.parse(s)
+    if (['file', 'directory'].includes(s.kind)) git.safePath(root, relativePath.parse(s.path))
+  }
+}
+export class Reviews extends Store {
+  list(repo?: string) {
+    const id = repo ? git.identify(repo, this.host).worktreeId : undefined
+    return this.db
+      .prepare('SELECT data FROM reviews ' + (id ? 'WHERE worktree=? ' : '') + 'ORDER BY rowid DESC')
+      .all(...(id ? [id] : []))
+      .map((row) => {
+        const { id, title, status, root, worktreeId, updatedAt } = JSON.parse(String(row.data))
+        return { id, title, status, root, worktreeId, updatedAt }
+      })
+  }
+  verify(r: Review) {
+    check(git.identify(r.root, this.host).worktreeId === r.worktreeId, 'Wrong host or worktree')
+  }
+  live(r: Review, reason: string) {
+    this.verify(r)
+    const s = git.disk(r.root, reason, this.put, explicit(r))
+    check(s.complete, 'Incomplete snapshot. Files changed during capture. Retry.')
+    return s
+  }
+  create(repo: string, title: string, scopes: Scope[]) {
+    const identity = git.identify(repo, this.host),
+      root = identity.root
+    check(scopes.length, 'Choose a scope')
+    validate(root, scopes)
+    const special = scopes.find((s) => ['staged', 'commit', 'branch'].includes(s.kind))
+    let base: Snapshot, target: Snapshot
+    if (special && special.kind !== 'staged') {
+      check(scopes.length === 1, 'Historical diff requires a separate review')
+      let a = git.resolveOid(root, special.base!),
+        b = git.resolveOid(root, special.target!)
+      if (special.mergeBase) a = git.mergeBase(root, a, b)
+      special.base = a
+      special.target = b
+      base = git.tree(root, a, this.put)
+      target = git.tree(root, b, this.put)
+    } else {
+      base = git.committed(root, this.put)
+      target = special
+        ? git.tree(root, base.head, this.put, true)
+        : git.disk(
+            root,
+            'initial',
+            this.put,
+            scopes.filter((s) => s.kind === 'file').map((s) => s.path!),
+          )
+    }
+    check(target.complete, 'Incomplete snapshot. Retry.')
+    const r: Review = {
+      ...identity,
+      id: uid(),
+      createdAt: now(),
+      updatedAt: now(),
+      status: 'active',
+      title: title || 'Code review',
+      scopes,
+      initialScopes: structuredClone(scopes),
+      base: this.saveSnapshot(base),
+      initial: this.saveSnapshot(target),
+      current: target.id,
+      readOnly: !!special,
+      files: [],
+      comments: [],
+      reviewed: Object.create(null),
+    }
+    this.update(r, target)
+    return r
+  }
+  update(r: Review, s: Snapshot) {
+    const base = this.snap(r.base)
+    const changed = differences(base, s)
+    const changes = new Map(changed.map((c) => [c.path, c]))
+    const includeDiff = r.scopes.some((o) => !['directory', 'file', 'repository'].includes(o.kind))
+    const paths = new Set([...Object.keys(s.files), ...changes.keys()])
+    r.files = []
+    for (const path of paths) {
+      const f = s.files[path] || base.files[path],
+        change = changes.get(path)
+      const requested = r.scopes.some(
+        (o) => o.kind === 'file' && (o.path === path || o.path === change?.from),
+      )
+      if (
+        !requested &&
+        !(includeDiff && change) &&
+        !r.scopes.some(
+          (o) => o.kind === 'repository' || (o.kind === 'directory' && path.startsWith(o.path + '/')),
+        )
+      )
+        continue
+      if (!requested && f?.skip === 'dependency/generated') continue
+      const prev = r.reviewed[path]
+      r.files.push({
+        ...(change || { path, status: 'unchanged' }),
+        progress: !prev
+          ? 'unreviewed'
+          : prev.hash === fingerprint(s.files[path])
+            ? 'reviewed'
+            : 'needs_rereview',
+        skip: f?.skip,
+      })
+    }
+    r.files.sort((a, b) => a.path.localeCompare(b.path))
+    if (s.id !== r.current) {
+      const previous = this.snap(r.current)
+      for (const c of r.comments) {
+        const a = last(c)
+        if (a.status === 'historical') continue
+        if (s.files[a.path]?.hash === a.contentHash && !['ambiguous', 'outdated'].includes(a.status))
+          continue
+        const next = relocate(a, s, this.blob, previous)
+        if (
+          next.status !== a.status ||
+          next.path !== a.path ||
+          next.contentHash !== a.contentHash ||
+          JSON.stringify(next.candidates) !== JSON.stringify(a.candidates)
+        )
+          c.anchors.push(next)
+      }
+      r.current = this.saveSnapshot(s)
+    }
+    this.save(r)
+  }
+  refresh(r: Review) {
+    const s = r.readOnly ? this.snap(r.current) : this.live(r, 'refresh')
+    const current = this.snap(r.current)
+    if (current.head === s.head && JSON.stringify(current.files) === JSON.stringify(s.files))
+      s.id = current.id
+    this.update(r, s)
+    return s
+  }
+  state(id: string, includeSources = false) {
+    const r = this.review(id)
+    const { head, files } = this.snap(r.current)
+    // Navigation can reach any supported repository source, even outside the review.
+    const sources = includeSources ? Object.keys(files).filter((p) => !files[p].skip) : undefined
+    return { review: r, tasks: this.tasks(id), head, sources }
+  }
+  change(id: string, operation: string, args: any) {
+    const r = this.review(id)
+    this.verify(r)
+    check(r.status === 'active', 'Review complete')
+    if (operation === 'addScope') {
+      validate(r.root, args.scopes)
+      for (const s of args.scopes as Scope[]) {
+        check(
+          ['directory', 'file', 'working', 'repository'].includes(s.kind),
+          'Unsupported additional scope',
+        )
+        if (!r.scopes.some((o) => o.kind === s.kind && o.path === s.path)) r.scopes.push(s)
+      }
+    }
+    if (operation === 'removeScope') {
+      check(Number.isInteger(args.index) && r.scopes[args.index], 'Unknown scope')
+      r.scopes.splice(args.index, 1)
+    }
+    const s = this.refresh(r)
+    if (operation === 'reviewed') {
+      check(
+        r.files.some((f) => f.path === args.path && !f.skip),
+        'Unknown or skipped file',
+      )
+      check(args.snapshot === s.id, 'File list changed. Refresh first.')
+      r.reviewed[args.path] = { snapshot: s.id, hash: fingerprint(s.files[args.path]), at: now() }
+      this.update(r, s)
+    }
+    if (operation === 'complete') {
+      check(!this.tasks(r.id).some(active), 'Finish or cancel active tasks first')
+      check(
+        args.confirm === true ||
+          (r.comments.every((c) => c.status === 'resolved') &&
+            r.files.every((f) => f.progress === 'reviewed')),
+        'Unresolved comments or incomplete review. Confirm explicitly.',
+      )
+      r.status = 'complete'
+    }
+    this.save(r)
+    return r
+  }
+  add(
+    id: string,
+    args: {
+      path: string
+      body: string
+      range: Range
+      hash: string
+      severity?: Comment['severity']
+      version?: number
+      commentId?: string
+      historical?: boolean
+    },
+  ) {
+    const r = this.review(id),
+      p = relativePath.parse(args.path)
+    this.verify(r)
+    check(r.status === 'active', 'Review complete')
+    if (!r.readOnly && !args.historical) git.safePath(r.root, p)
+    const s = args.historical ? this.snap(r.base) : this.refresh(r)
+    if (args.historical)
+      check(
+        r.files.some((f) => f.path === p || f.from === p),
+        'Outside historical review',
+      )
+    check(
+      s.files[p]?.hash === args.hash && !s.files[p].skip,
+      'Changed, excluded or unavailable file. Refresh and retry.',
+    )
+    const a = anchor(s, p, this.blob(args.hash), args.range, args.version)
+    if (args.historical) a.status = 'historical'
+    if (!args.historical && !r.files.some((f) => f.path === p)) {
+      r.scopes.push({ kind: 'file', path: p })
+      this.update(r, s)
+    }
+    if (args.commentId) {
+      check(!args.historical, 'Re-anchor on live source')
+      const c = r.comments.find((c) => c.id === args.commentId)
+      check(c, 'Unknown comment')
+      c.anchors.push({ ...a, status: 'manual' })
+      c.revision++
+      c.status = 'draft'
+      c.updatedAt = now()
+      this.save(r)
+      return c
+    }
+    const c: Comment = {
+      id: uid(),
+      createdAt: now(),
+      updatedAt: now(),
+      anchors: [a],
+      body: frozen.shape.body.parse(args.body),
+      severity: frozen.shape.severity.parse(args.severity || 'note'),
+      revision: 1,
+      status: 'draft',
+      replies: [],
+    }
+    r.comments.push(c)
+    this.save(r)
+    return c
+  }
+  owner(id: string) {
+    const row = this.db
+      .prepare(
+        "SELECT reviews.id FROM reviews,json_each(reviews.data,'$.comments') c WHERE json_extract(c.value,'$.id')=?",
+      )
+      .get(id)
+    check(row, 'Unknown comment')
+    const r = this.review(String(row.id))
+    return { r, c: r.comments.find((c) => c.id === id)! }
+  }
+  comment(id: string, action: string, body?: string, human = false) {
+    const { r, c } = this.owner(id)
+    if (action === 'get') return c
+    check(r.status === 'active', 'Review complete')
+    if (action === 'reply')
+      c.replies.push({ at: now(), author: human ? 'human' : 'agent', body: frozen.shape.body.parse(body) })
+    else {
+      check(human, 'Requires human review')
+      check(['edit', 'resolve', 'reopen'].includes(action), 'Unknown action')
+      if (action === 'edit') c.body = frozen.shape.body.parse(body)
+      c.revision++
+      c.status = action === 'resolve' ? 'resolved' : 'draft'
+    }
+    c.updatedAt = now()
+    this.save(r)
+    return c
+  }
+  compare(id: string, p: string, taskId?: string) {
+    const r = this.review(id),
+      t = taskId ? this.task(taskId) : undefined
+    check(!t || (t.reviewId === id && t.after), 'No result snapshot')
+    const a = this.snap(t ? t.payload.beforeSnapshotId : r.base),
+      b = this.snap(t ? t.after! : r.current)
+    const change = (t ? t.changes : r.files)?.find((f) => f.path === p)
+    check(change, 'Outside review')
+    const read = (s: Snapshot, p: string) => {
+      const e = s.files[p]
+      check(!e?.skip, 'Unsupported content')
+      return e ? this.blob(e.hash) : ''
+    }
+    const before = read(a, change.from || p),
+      after = read(b, p)
+    return {
+      before,
+      after,
+      originalPath: change.from || p,
+      hunks: git.hunks(before, after),
+      hash: b.files[p]?.hash,
+    }
+  }
+}

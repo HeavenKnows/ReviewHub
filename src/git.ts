@@ -1,0 +1,256 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { check, hash, uid, now, relativePath, Snapshot, Entry } from './model'
+
+const maxSize = 2 * 1024 * 1024
+const excluded = /(^|\/)(node_modules|vendor|dist|build|coverage|\.venv|\.next)(\/|$)/
+function gitEnv() {
+  const env = {
+    ...process.env,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_LAZY_FETCH: '1',
+  } as NodeJS.ProcessEnv
+  for (const key of Object.keys(env))
+    if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(key)) delete env[key]
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_COMMON_DIR',
+    'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY',
+  ])
+    delete env[key]
+  return env
+}
+function git(root: string, args: string[], input?: string) {
+  const env = gitEnv()
+  try {
+    return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
+      cwd: root,
+      env,
+      input,
+      stdio: 'pipe',
+      timeout: 30000,
+      maxBuffer: 128 * 1024 * 1024,
+      windowsHide: true,
+    })
+  } catch (e: any) {
+    throw Error(
+      'Git ' +
+        args[0] +
+        ' failed (' +
+        (e.code || e.status) +
+        '). ' +
+        String(e.stderr || '')
+          .split('\n')[0]
+          .slice(0, 180),
+    )
+  }
+}
+function line(root: string, ...args: string[]) {
+  return git(root, args)
+    .toString()
+    .replace(/\r?\n$/, '')
+}
+export function identify(dir: string, host: string) {
+  const root = fs.realpathSync(line(dir, 'rev-parse', '--show-toplevel'))
+  const commonDir = fs.realpathSync(path.resolve(root, line(root, 'rev-parse', '--git-common-dir')))
+  const repositoryId = hash(JSON.stringify([host, commonDir]))
+  return { root, commonDir, repositoryId, worktreeId: hash(JSON.stringify([repositoryId, root])) }
+}
+export function resolveOid(root: string, ref: string) {
+  check(ref, 'Missing ref')
+  return line(root, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
+}
+export function mergeBase(root: string, a: string, b: string) {
+  return line(root, 'merge-base', a, b)
+}
+function currentHead(root: string) {
+  try {
+    return resolveOid(root, 'HEAD')
+  } catch {
+    line(root, 'symbolic-ref', 'HEAD')
+    return null
+  }
+}
+export function safePath(root: string, p: string) {
+  relativePath.parse(p)
+  let file = root
+  for (const part of p.split('/')) {
+    file = path.join(file, part)
+    const st = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!st) break
+    check(!st.isSymbolicLink() && fs.realpathSync(file) === file, 'Symlink or non-canonical path: ' + p)
+  }
+  return file
+}
+function list(root: string, args: string[]) {
+  const bytes = git(root, args),
+    s = bytes.toString()
+  check(Buffer.from(s).equals(bytes), 'Non UTF-8 Git path')
+  return s.split('\0').filter(Boolean)
+}
+type Put = (h: string, text: string) => void
+function entry(buf: Buffer, mode: string, put: Put): Entry {
+  const h = hash(buf),
+    text = buf.toString()
+  const skip = buf.includes(0)
+    ? 'binary'
+    : !Buffer.from(text).equals(buf)
+      ? 'encoding'
+      : text.startsWith('version https://git-lfs.github.com/spec/')
+        ? 'LFS'
+        : undefined
+  if (!skip) put(h, text)
+  return { hash: h, mode, skip }
+}
+function blank(reason: string, head: string | null): Snapshot {
+  return { id: uid(), at: now(), reason, head, files: Object.create(null), complete: true }
+}
+export function tree(root: string, ref: string | null, put: Put, index = false) {
+  const snap = blank(index ? 'index' : 'base', ref)
+  if (!ref && !index) return snap
+  const rows = list(root, index ? ['ls-files', '--stage', '-z'] : ['ls-tree', '-r', '-l', '-z', ref!])
+  // Index entries omit sizes. Query metadata before requesting any blob contents.
+  const sizes = new Map<string, number>()
+  if (index && rows.length) {
+    const ids = rows.map((row) => row.split(' ', 2)[1])
+    const info = git(root, ['cat-file', '--batch-check'], ids.join('\n') + '\n')
+      .toString()
+      .trim()
+      .split('\n')
+    for (const row of info) {
+      const [id, , size] = row.split(' ')
+      sizes.set(id, Number(size))
+    }
+  }
+  let queue: { p: string; mode: string; oid: string }[] = []
+  function flush() {
+    if (!queue.length) return
+    const data = git(root, ['cat-file', '--batch'], queue.map((q) => q.oid + '\n').join(''))
+    let i = 0
+    for (const { p, mode } of queue) {
+      const end = data.indexOf(10, i),
+        size = Number(data.toString('ascii', i, end).split(' ')[2])
+      check(Number.isInteger(size) && size >= 0 && end + size < data.length, 'Invalid blob')
+      snap.files[p] =
+        size > maxSize
+          ? { mode, hash: 'large', skip: 'large' }
+          : entry(data.subarray(end + 1, end + 1 + size), mode, put)
+      i = end + size + 2
+    }
+    queue = []
+  }
+  for (const row of rows) {
+    const pos = row.indexOf('\t'),
+      p = relativePath.parse(row.slice(pos + 1)),
+      parts = row.slice(0, pos).split(/ +/)
+    const mode = parts[0],
+      oid = parts[index ? 1 : 2]
+    if (index) check(parts[2] === '0', 'Resolve index conflicts first')
+    const skip = !mode.startsWith('100')
+      ? 'link/submodule'
+      : (sizes.get(oid) ?? Number(parts[3])) > maxSize
+        ? 'large'
+        : undefined
+    if (skip) {
+      snap.files[p] = { mode, hash: oid, skip }
+      continue
+    }
+    queue.push({ p, mode, oid })
+    if (queue.length === 32) flush()
+  }
+  flush()
+  return snap
+}
+export function committed(root: string, put: Put) {
+  return tree(root, currentHead(root), put)
+}
+export function disk(root: string, reason: string, put: Put, explicit: string[] = []) {
+  function capture() {
+    const snap = blank(reason, currentHead(root))
+    const tracked = list(root, ['ls-files', '--cached', '--stage', '-z'])
+    const paths = new Map<string, string>()
+    for (const row of tracked) paths.set(row.slice(row.indexOf('\t') + 1), row.slice(0, 6))
+    for (const p of list(root, ['ls-files', '--others', '--exclude-standard', '-z']))
+      if (!paths.has(p)) paths.set(p, '')
+    for (const [p, mode] of paths) {
+      relativePath.parse(p)
+      const file = path.join(root, ...p.split('/'))
+      if (p.includes('/')) {
+        try {
+          safePath(root, p.slice(0, p.lastIndexOf('/')))
+        } catch {
+          snap.files[p] = { hash: 'unsafe', mode, skip: 'unsafe parent' }
+          continue
+        }
+      }
+      const st = fs.lstatSync(file, { throwIfNoEntry: false })
+      if (!st) continue
+      const m = st.isSymbolicLink()
+        ? '120000'
+        : !st.isFile()
+          ? '160000'
+          : process.platform === 'win32'
+            ? mode || '100644'
+            : st.mode & 0o111
+              ? '100755'
+              : '100644'
+      const skip = !st.isFile()
+        ? 'link/submodule'
+        : st.size > maxSize
+          ? 'large'
+          : excluded.test(p) && !explicit.includes(p)
+            ? 'dependency/generated'
+            : undefined
+      if (skip) {
+        snap.files[p] = { hash: hash([st.size, st.mtimeMs, m].join('/')), mode: m, skip }
+        continue
+      }
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+      try {
+        snap.files[p] = entry(fs.readFileSync(fd), m, put)
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+    return snap
+  }
+  let a = capture()
+  for (let i = 0; i < 2; i++) {
+    const b = capture()
+    if (a.head === b.head && JSON.stringify(a.files) === JSON.stringify(b.files)) return b
+    a = b
+  }
+  a.complete = false
+  return a
+}
+export function hunks(oldText: string, newText: string) {
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rh-'))
+  try {
+    for (const [key, text] of [
+      ['a', oldText],
+      ['b', newText],
+    ])
+      fs.writeFileSync(path.join(tmp, key), text, { mode: 0o600 })
+    try {
+      execFileSync(
+        'git',
+        ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'a', 'b'],
+        { cwd: tmp, env: gitEnv(), timeout: 10000, maxBuffer: 12 * 1024 * 1024, stdio: 'pipe' },
+      )
+      return []
+    } catch (e: any) {
+      if (e.status !== 1) throw Error('Cannot calculate hunks')
+      return [...String(e.stdout).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => ({
+        start: Math.max(0, +m[3] - 1),
+        count: Number(m[4] ?? 1),
+        oldCount: Number(m[2] ?? 1),
+      }))
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
