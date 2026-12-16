@@ -7,16 +7,20 @@ import { reviewPlan, importFindings, moderateFinding } from './precheck'
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
 export function execute(core: Tasks, q: Request, root?: string) {
   const id = q.id!
-  if (root) {
-    const wt = identify(root, core.host).worktreeId
+  const worktree = root ? identify(root, core.host) : undefined
+  // add validates the same identity inside its write transaction.
+  if (root && worktree && q.op !== 'add') {
+    const wt = worktree.worktreeId
     if (['list', 'create', 'identity', 'scopePaths'].includes(q.op)) q.repo = root
     else {
       const review = q.op.startsWith('task.')
         ? core.task(id).reviewId
         : q.op.startsWith('comment.')
-          ? core.owner(id).r.id
+          ? core.owner(id, q.reviewId).r.id
           : id
-      check(core.review(review).worktreeId === wt, 'Request outside server worktree')
+      const row = core.db.prepare('SELECT worktree FROM reviews WHERE id=?').get(review)
+      check(row, 'Unknown reviews ID')
+      check(row.worktree === wt, 'Request outside server worktree')
     }
   }
   if (q.op === 'task.run') return run(core, id, typeof q.progress === 'function' ? q.progress : undefined)
@@ -64,6 +68,10 @@ export function execute(core: Tasks, q: Request, root?: string) {
         return reviewPlan(core, id)
       case 'ai.import':
         return importFindings(core, id, q.report)
+      case 'comment.source': {
+        const { c } = core.owner(id)
+        return core.blob(c.anchors.at(-1)!.contentHash)
+      }
       case 'comment.accept':
       case 'comment.delete':
         check(q.human === true, 'Requires human review')
@@ -75,6 +83,7 @@ export function execute(core: Tasks, q: Request, root?: string) {
           return core.state(id, true)
         }
         return core.change(id, q.op, q)
+      case 'unreviewed':
       case 'reviewed':
       case 'complete':
       case 'addScope':
@@ -82,16 +91,38 @@ export function execute(core: Tasks, q: Request, root?: string) {
         return core.change(id, q.op, q)
       case 'compare':
         return core.compare(id, q.path, q.taskId)
-      case 'add':
-        return core.add(id, q as any)
+      case 'add': {
+        const { comment, review, previousUpdatedAt, incremental } = core.add(id, q as any, worktree)
+        if (q.includeSources === true && incremental && q.since === previousUpdatedAt)
+          return { comment, reviewId: review.id, previousUpdatedAt, updatedAt: review.updatedAt }
+        return q.includeSources === true ? { ...core.state(id, true), commentId: comment.id } : comment
+      }
       case 'comments':
         return core.review(id).comments.filter((c) => !q.status || c.status === q.status)
       case 'comment.resolve':
       case 'comment.reopen':
       case 'comment.edit':
       case 'comment.get':
-      case 'comment.reply':
-        return core.comment(id, q.op.slice(8), q.body, q.human === true)
+      case 'comment.reply': {
+        const { comment, review, previousUpdatedAt } = core.comment(
+          id,
+          q.op.slice(8),
+          q.body,
+          q.human === true,
+          q.revision,
+          q.reviewId,
+        )
+        if (q.includeSources === true && q.human === true && q.reviewId) {
+          if (
+            q.since === previousUpdatedAt &&
+            !comment.ai?.pending &&
+            ['comment.reply', 'comment.edit'].includes(q.op)
+          )
+            return { comment, reviewId: review.id, previousUpdatedAt, updatedAt: review.updatedAt }
+          return core.state(q.reviewId, true)
+        }
+        return comment
+      }
       case 'enqueue':
         return core.enqueue(id, q.ids, q.mode, q.key, q.allow, q.expected, q.ai)
       case 'tasks':

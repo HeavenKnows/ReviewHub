@@ -118,9 +118,13 @@ test('Review file descriptions put thread count after progress', (t) => {
     ['unreviewed', '待审'],
     ['needs_rereview', '需复审'],
   ]) {
-    const f = { status: 'modified', progress }
-    assert.equal(fileDescription(f, 3), '已修改 · ' + label + ' · 3 条评论')
-    assert.equal(fileDescription(f, 0), '已修改 · ' + label)
+    const f = { status: 'modified', progress, size: { lines: 42 } }
+    assert.equal(fileDescription(f, 3), '42 行 · ' + label + ' · 3 条评论')
+    assert.equal(
+      fileDescription({ ...f, size: { added: 5, removed: 2 } }, 3),
+      '+5 −2 行 · ' + label + ' · 3 条评论',
+    )
+    assert.equal(fileDescription(f, 0), '42 行 · ' + label)
   }
 })
 

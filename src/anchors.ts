@@ -84,7 +84,13 @@ export function relocate(
   const good = matches.filter((m) => m.context)
   if (matches.length > 20 || (matches.length > 1 && good.length !== 1))
     return { ...stale, status: 'ambiguous', candidates }
-  if (!good.length && needle.trim().length < 4) return { ...stale, candidates }
+  if (!good.length) {
+    if (needle.trim().length < 4) return { ...stale, candidates }
+    // Deleting one of two identical selections must not move a thread to the survivor.
+    const old = normalize(get(a.contentHash))
+    if (old.indexOf(needle) !== old.lastIndexOf(needle))
+      return { ...stale, status: 'ambiguous', candidates }
+  }
   const r = candidates[good.length ? matches.indexOf(good[0]) : 0]
   return { ...anchor(snap, p, get(file.hash), r), status: 'mapped' }
 }

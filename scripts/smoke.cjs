@@ -98,6 +98,10 @@ const state = f.rpc('state', r.id)
 if (!state.review.files.find((f) => f.path === 'src/中文.ts' && f.progress === 'reviewed'))
   throw Error('Mark reviewed failed')
 console.log('Reviewed state persisted')
+const edited = state.review.comments.find((x) => x.id === c.id)
+if (!edited.body.includes('补充') || !edited.replies.some((x) => x.body === '行内回复'))
+  throw Error('Inline edit or reply failed ' + JSON.stringify(edited))
+console.log('Reopened inline reply and edit persisted')
 if (
   state.review.files.some((f) => f.path === '.gitignore') ||
   !state.review.files.some((f) => f.path === 'tsconfig.json')

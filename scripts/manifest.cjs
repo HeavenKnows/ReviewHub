@@ -18,6 +18,12 @@ const titles = {
   includeFile: '加入审查范围',
   diff: '查看差异',
   reviewed: '标记为已审',
+  unreviewed: '改回未审',
+  submitFix: '提交评论并立即修复',
+  applyEdit: '保存修改',
+  fixEdit: '保存修改并立即修复',
+  cancelEdit: '取消',
+  commitReply: '回复',
   comments: '查看评论',
   comment: '添加评论',
   markRange: '选取评论范围（起点或终点）',
@@ -67,6 +73,7 @@ const icons = {
   refresh: 'refresh',
   all: 'send',
   reviewed: 'check',
+  unreviewed: 'discard',
   diff: 'diff',
   resolve: 'check',
   reopen: 'discard',
@@ -88,18 +95,42 @@ p.contributes = {
     category: 'ReviewHub',
     icon: icons[k] ? '$(' + icons[k] + ')' : undefined,
   })),
-  keybindings: Object.entries({
-    markRange: 'r',
-    compose: 'c',
-    toggleThread: 'm',
-    expandThreads: ']',
-    collapseThreads: '[',
-  }).map(([name, key]) => ({
-    command: command(name),
-    key: 'ctrl+alt+' + key,
-    mac: 'cmd+alt+' + key,
-    when: 'editorTextFocus && reviewhub.canComment && !inCommentEditor',
-  })),
+  keybindings: [
+    ...Object.entries({
+      markRange: 'r',
+      compose: 'c',
+      toggleThread: 'm',
+      expandThreads: ']',
+      collapseThreads: '[',
+    }).map(([name, key]) => ({
+      command: command(name),
+      key: 'ctrl+alt+' + key,
+      mac: 'cmd+alt+' + key,
+      when: 'editorTextFocus && reviewhub.canComment && !commentEditorFocused',
+    })),
+    ...[
+      { key: 'enter', command: 'editor.action.submitComment' },
+      { key: 'shift+enter', command: 'type', args: { text: '\n' } },
+      {
+        key: 'ctrl+enter',
+        mac: 'cmd+enter',
+        command: command('submitFix'),
+        when: 'reviewhub.canAdd && !commentIsEmpty && commentThreadIsEmpty',
+      },
+      {
+        key: 'ctrl+enter',
+        mac: 'cmd+enter',
+        command: command('submitFix'),
+        args: 'edit',
+        when: 'reviewhub.canAdd && !commentIsEmpty && comment == reviewhubEditing',
+      },
+    ].map((binding) => ({
+      ...binding,
+      when:
+        'commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible' +
+        (binding.when ? ' && ' + binding.when : ''),
+    })),
+  ],
   configuration: {
     title: 'ReviewHub',
     properties: Object.fromEntries(
@@ -154,7 +185,10 @@ p.contributes = {
     ],
     'view/item/context': [
       'file:diff reviewed',
-      'comment:resolve reopen selected',
+      'reviewedFile:diff unreviewed',
+      'rereviewFile:diff reviewed unreviewed',
+      'frozenFile:diff',
+      'comment:edit resolve reopen selected',
       'aiPending:accept edit delete',
       'aiDraft:edit delete selected resolve',
       'task:fix copy cancel',
@@ -169,7 +203,7 @@ p.contributes = {
     'editor/context': [
       ...menu('ask', 'reviewhub.canComment && resourceScheme != reviewhub', 'reviewhub'),
       ...menu('comment', 'reviewhub.canComment', 'reviewhub'),
-      ...menu('add diff reviewed', 'editorTextFocus', 'reviewhubMore'),
+      ...menu('add diff reviewed unreviewed', 'editorTextFocus', 'reviewhubMore'),
     ],
     'editor/title': menu('ask', 'reviewhub.canComment && resourceScheme != reviewhub', 'navigation'),
     'explorer/context': menu(
@@ -186,15 +220,40 @@ p.contributes = {
         'inline',
       ),
     ],
+    'comments/comment/context': [
+      ...menu(
+        'applyEdit fixEdit cancelEdit',
+        'commentController == reviewhub && comment == reviewhubEditing',
+        'inline',
+      ),
+      ...menu(
+        'applyEdit cancelEdit',
+        'commentController == reviewhub && comment == reviewhubEditOnly',
+        'inline',
+      ),
+      ...menu(
+        'commitReply cancelEdit',
+        'commentController == reviewhub && comment == reviewhubReply',
+        'inline',
+      ),
+    ],
     'comments/commentThread/title': [
-      ...menu('resolve reopen', 'commentController == reviewhub && commentThread == saved', 'navigation'),
+      ...menu(
+        'edit resolve reopen',
+        'commentController == reviewhub && commentThread == saved',
+        'navigation',
+      ),
       ...menu(
         'accept edit delete',
         'commentController == reviewhub && commentThread == aiPending',
         'navigation',
       ),
     ],
-    commandPalette: menu('save send reply browse includeFile accept delete', 'false', 'reviewhub'),
+    commandPalette: menu(
+      'save send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply',
+      'false',
+      'reviewhub',
+    ),
   },
 }
 require('fs').writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n')

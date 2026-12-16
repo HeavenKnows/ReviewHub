@@ -75,3 +75,15 @@ export function showWorkingChanges(scopes: Scope[], file: string) {
     )
   )
 }
+
+// Inclusive, disjoint line spans. A selection ending at column zero does not mark the following line.
+export function commentSpans(anchors: { startLine: number; endLine: number; endColumn: number }[]) {
+  const spans: { start: number; end: number }[] = []
+  for (const a of [...anchors].sort((a, b) => a.startLine - b.startLine)) {
+    const end = Math.max(a.startLine, a.endLine - (a.endColumn === 0 ? 1 : 0))
+    const last = spans.at(-1)
+    if (last && a.startLine <= last.end + 1) last.end = Math.max(last.end, end)
+    else spans.push({ start: a.startLine, end })
+  }
+  return spans
+}

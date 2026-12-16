@@ -113,3 +113,28 @@ test('Chinese command labels preserve existing IDs and the scope add action', ()
     ),
   )
 })
+
+test('Comment highlighting merges overlaps and excludes an unselected trailing line', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const outfile = path.join(f.dir, 'highlights.cjs')
+  require('esbuild').buildSync({
+    entryPoints: ['src/repository.ts'],
+    platform: 'node',
+    bundle: true,
+    outfile,
+  })
+  const { commentSpans } = require(outfile)
+  assert.deepEqual(
+    commentSpans([
+      { startLine: 6, endLine: 6, endColumn: 3 },
+      { startLine: 2, endLine: 5, endColumn: 0 },
+      { startLine: 1, endLine: 3, endColumn: 8 },
+    ]),
+    [
+      { start: 1, end: 4 },
+      { start: 6, end: 6 },
+    ],
+  )
+  assert.deepEqual(commentSpans([]), [])
+})

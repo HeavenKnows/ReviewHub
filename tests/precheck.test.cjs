@@ -119,7 +119,19 @@ test('Scoped batches preserve line positions and reject cross-batch annotations'
 })
 test('Keyboard commands stay scoped to ReviewHub and immediate fix is separate from saving', () => {
   const { contributes } = require('../package.json')
-  const bindings = contributes.keybindings
+  const bindings = contributes.keybindings.filter((k) => k.key.startsWith('ctrl+alt+'))
+  const editor = contributes.keybindings.filter((k) => k.key.endsWith('enter'))
+  assert.ok(
+    editor.every(
+      (k) =>
+        k.when.includes('commentEditorFocused') &&
+        k.when.includes('commentController == reviewhub') &&
+        k.when.includes('!isComposing'),
+    ),
+  )
+  assert.equal(editor.find((k) => k.key === 'enter').command, 'editor.action.submitComment')
+  assert.equal(editor.find((k) => k.key === 'shift+enter').args.text, '\n')
+  assert.equal(editor.find((k) => k.key === 'ctrl+enter').command, 'reviewhub.submitFix')
   assert.equal(new Set(bindings.map((k) => k.key)).size, 5)
   assert.ok(bindings.every((k) => k.when.includes('reviewhub.canComment')))
   const actions = contributes.menus['comments/commentThread/context'].map((x) => x.command)

@@ -3,7 +3,13 @@ import { zh, fileDescription } from './labels'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { RepositoryIndex, RepositoryEntry, moduleChoices, showWorkingChanges } from './repository'
+import {
+  RepositoryIndex,
+  RepositoryEntry,
+  moduleChoices,
+  showWorkingChanges,
+  commentSpans,
+} from './repository'
 import { ProjectAI, generateReport, executableFor } from './projectAI'
 import { defaultAI, displayAI, displayModel } from './providers'
 import { FixChat } from './chat'
@@ -15,7 +21,7 @@ type Item = {
   kind: string
   label: string
   detail?: string
-  hint?: string
+  viewKind?: string
   icon: string
   id?: string
   path?: string
@@ -48,8 +54,14 @@ export function activate(context: v.ExtensionContext) {
   const projectAI = new ProjectAI(context)
   const chat = new FixChat()
   context.subscriptions.push(standards, chat)
-  controller.options = { prompt: '保存评论或交给 AI 修复', placeHolder: '输入审查意见…' }
-  const change = new v.EventEmitter<void>()
+  controller.options = {
+    prompt: '保存评论或交给 AI 修复',
+    placeHolder:
+      process.platform === 'darwin'
+        ? 'Enter 保存 · Shift+Enter 换行 · Cmd+Enter 立即修复'
+        : 'Enter 保存 · Shift+Enter 换行 · Ctrl+Enter 立即修复',
+  }
+  const change = new v.EventEmitter<Item | void>()
   const content = new Map<string, string>(),
     threads = new Map<v.CommentThread, string>()
   const highlights = win.createTextEditorDecorationType({
@@ -58,7 +70,24 @@ export function activate(context: v.ExtensionContext) {
     overviewRulerColor: new v.ThemeColor('editorOverviewRuler.modifiedForeground'),
     overviewRulerLane: v.OverviewRulerLane.Left,
   })
-  const virtualSources = new Map<string, { path: string; historical: boolean; id: string }>()
+  const commentEdge: v.DecorationRenderOptions = {
+    isWholeLine: true,
+    borderWidth: '0 0 0 2px',
+    borderStyle: 'solid',
+    light: { borderColor: 'rgba(45, 103, 178, 0.35)' },
+    dark: { borderColor: 'rgba(135, 185, 245, 0.38)' },
+  }
+  const diffComments = win.createTextEditorDecorationType(commentEdge)
+  const sourceComments = win.createTextEditorDecorationType({
+    ...commentEdge,
+    light: { ...commentEdge.light, backgroundColor: 'rgba(45, 103, 178, 0.05)' },
+    dark: { ...commentEdge.dark, backgroundColor: 'rgba(135, 185, 245, 0.06)' },
+  })
+  context.subscriptions.push(diffComments, sourceComments)
+  const virtualSources = new Map<
+    string,
+    { path: string; historical: boolean; id: string; originalComment?: string }
+  >()
   const history = ws.registerTextDocumentContentProvider('reviewhub', {
     provideTextDocumentContent: (u) => content.get(u.toString()) || '',
   })
@@ -83,11 +112,12 @@ export function activate(context: v.ExtensionContext) {
           x.label,
           x.children ? v.TreeItemCollapsibleState.Expanded : v.TreeItemCollapsibleState.None,
         )
+        if (x === commentsGroup) i.id = 'comments/' + r?.id
         if (x.kind === 'file') i.id = 'source/' + r?.id + '/' + x.path
-        i.contextValue = x.kind
+        i.contextValue = x.viewKind ?? x.kind
         i.description = x.detail
         i.iconPath = new v.ThemeIcon(x.icon)
-        i.tooltip = [x.label, x.detail, x.hint].filter(Boolean).join('\n')
+        i.tooltip = [x.label, x.detail].filter(Boolean).join('\n')
         if (x.action) i.command = { command: 'reviewhub.' + x.action, title: x.label, arguments: [x] }
         return i
       },
@@ -222,39 +252,129 @@ export function activate(context: v.ExtensionContext) {
   function editorContext(editor?: v.TextEditor) {
     const u = editor?.document.uri
     const snapshot = u && virtualSources.get(u.toString())
-    const available = !!(snapshot && snapshot.id === r?.id && r?.status === 'active') || canComment(u)
+    const available =
+      !!(snapshot && !snapshot.originalComment && snapshot.id === r?.id && r?.status === 'active') ||
+      canComment(u)
     void cmd.executeCommand('setContext', 'reviewhub.canComment', available)
+  }
+  const rendered = new WeakMap<v.CommentThread, string>()
+  type InlineComment = v.Comment & { id: string; revision: number }
+  function renderThread(thread: v.CommentThread, c: Comment, mode?: 'edit' | 'reply') {
+    const a = latest(c)
+    const key = [c.updatedAt, c.revision, c.status, c.replies.length, a.status, r?.status].join('/')
+    if (!mode && rendered.get(thread) === key) return
+    const editable = r?.status === 'active'
+    const fixable =
+      editable &&
+      !r?.readOnly &&
+      !c.ai?.pending &&
+      !['historical', 'outdated', 'ambiguous'].includes(a.status)
+    thread.contextValue = c.ai?.pending ? 'aiPending' : 'saved'
+    thread.label = [
+      zh(c.severity),
+      c.ai?.pending ? 'AI 待确认' : zh(c.status),
+      ...(['ambiguous', 'outdated'].includes(a.status) ? ['原始代码 · ' + zh(a.status)] : []),
+    ].join(' · ')
+    thread.state = c.status === 'resolved' ? v.CommentThreadState.Resolved : v.CommentThreadState.Unresolved
+    thread.canReply = editable && !mode
+    const first: InlineComment = {
+      id: c.id,
+      revision: c.revision,
+      author: { name: c.ai ? 'AI 初审' : '审查人' },
+      body: c.ai && mode !== 'edit' ? c.body + '\n\n依据 · ' + c.ai.document + ' · ' + c.ai.rule : c.body,
+      mode: mode === 'edit' ? v.CommentMode.Editing : v.CommentMode.Preview,
+      contextValue: mode === 'edit' ? (fixable ? 'reviewhubEditing' : 'reviewhubEditOnly') : undefined,
+    }
+    const comments: v.Comment[] = [
+      first,
+      ...c.replies.map((x) => ({
+        author: { name: zh(x.author) },
+        body: x.body,
+        mode: v.CommentMode.Preview,
+      })),
+    ]
+    if (mode === 'reply') {
+      const reply: InlineComment = {
+        id: c.id,
+        revision: c.revision,
+        author: { name: '回复' },
+        body: '',
+        mode: v.CommentMode.Editing,
+        contextValue: 'reviewhubReply',
+      }
+      comments.push(reply)
+    }
+    thread.comments = comments
+    rendered.set(thread, key)
+  }
+  function paintComments(editor: v.TextEditor, hashes = new Map<string, string>()) {
+    const doc = editor.document,
+      key = doc.uri.toString()
+    const meta = virtualSources.get(key)
+    const p = meta?.path ?? relative(doc.uri)
+    const ranges: Range[] = []
+    const diff = (!!meta && !meta.originalComment) || !!(p && r && showWorkingChanges(r.scopes, p))
+    if (p && r && !doc.isDirty && (!meta || meta.id === r.id)) {
+      for (const c of r.comments) {
+        const a = latest(c)
+        if (a.path !== p) continue
+        if (
+          meta?.originalComment
+            ? c.id !== meta.originalComment
+            : ['ambiguous', 'outdated'].includes(a.status) ||
+              !!meta?.historical !== (a.status === 'historical')
+        )
+          continue
+        if (!hashes.has(key)) hashes.set(key, hash(doc.getText()))
+        if (hashes.get(key) === a.contentHash) ranges.push(a.range)
+      }
+    }
+    const lines = commentSpans(ranges).map(
+      (s) => new v.Range(s.start, 0, s.end, doc.lineAt(s.end).text.length),
+    )
+    editor.setDecorations(sourceComments, diff ? [] : lines)
+    editor.setDecorations(diffComments, diff ? lines : [])
   }
   const syncThreads = () => {
     if (!r) {
       for (const thread of threads.keys()) thread.dispose()
       threads.clear()
+      for (const e of win.visibleTextEditors) paintComments(e)
       return
     }
     const keep = new Set<string>()
+    const byId = new Map([...threads].map(([thread, id]) => [id, thread]))
+    const openDocs = new Map(ws.textDocuments.map((d) => [d.uri.toString(), d]))
+    const hashes = new Map<string, string>()
+    for (const e of win.visibleTextEditors) paintComments(e, hashes)
     for (const c of r.comments) {
       const a = latest(c)
-      const frozen = r.readOnly || a.status === 'historical'
+      const stale = ['outdated', 'ambiguous'].includes(a.status)
+      const frozen = stale || r.readOnly || a.status === 'historical'
       const u = frozen
         ? ws.textDocuments.find((d) => {
             const meta = virtualSources.get(d.uri.toString())
             return (
               meta &&
               meta.id === r?.id &&
-              meta.path === a.path &&
-              meta.historical === (a.status === 'historical')
+              (stale
+                ? meta.originalComment === c.id
+                : !meta.originalComment &&
+                  meta.path === a.path &&
+                  meta.historical === (a.status === 'historical'))
             )
           })?.uri
         : uri(a.path)
       if (!u) continue
-      const doc = ws.textDocuments.find((d) => d.uri.toString() === u.toString())
-      if (
-        ['outdated', 'ambiguous'].includes(a.status) ||
-        (doc && (doc.isDirty || hash(doc.getText()) !== a.contentHash))
-      )
-        continue
+      const key = u.toString()
+      const doc = openDocs.get(key)
+      if (doc) {
+        if (doc.isDirty) continue
+        if (!hashes.has(key)) hashes.set(key, hash(doc.getText()))
+        if (hashes.get(key) !== a.contentHash) continue
+      }
       keep.add(c.id)
-      let thread = [...threads].find(([_, id]) => id === c.id)?.[0]
+      let thread = byId.get(c.id)
       if (thread && (thread.uri.toString() !== u.toString() || !thread.range?.isEqual(range(a.range)))) {
         threads.delete(thread)
         thread.dispose()
@@ -264,21 +384,7 @@ export function activate(context: v.ExtensionContext) {
         thread = controller.createCommentThread(u, range(a.range), [])
         threads.set(thread, c.id)
       }
-      thread.contextValue = c.ai?.pending ? 'aiPending' : 'saved'
-      thread.label = zh(c.severity) + ' · ' + (c.ai?.pending ? 'AI 待确认' : zh(c.status))
-      thread.state =
-        c.status === 'resolved' ? v.CommentThreadState.Resolved : v.CommentThreadState.Unresolved
-      thread.comments = [
-        {
-          author: c.ai ? 'AI 初审' : '审查人',
-          body: c.ai ? c.body + '\n\n依据 · ' + c.ai.document + ' · ' + c.ai.rule : c.body,
-        },
-        ...c.replies,
-      ].map((x) => ({
-        body: x.body,
-        mode: v.CommentMode.Preview,
-        author: { name: zh(x.author) },
-      }))
+      renderThread(thread, c)
     }
     for (const [thread, id] of threads)
       if (!keep.has(id)) {
@@ -322,6 +428,71 @@ export function activate(context: v.ExtensionContext) {
       if (e.visible) revealActive()
     }),
   )
+  const commentItem = (c: Comment) => {
+    const a = latest(c)
+    return item(
+      c.ai?.pending ? 'aiPending' : c.ai && c.status === 'draft' ? 'aiDraft' : 'comment',
+      c.body,
+      c.status === 'resolved' ? 'check' : c.ai ? 'sparkle' : 'comment',
+      {
+        id: c.id,
+        path: a.path,
+        action: 'comments',
+        detail: c.ai
+          ? [
+              zh(c.severity),
+              c.ai.pending ? '待确认' : zh(c.status),
+              a.path + ' · L' + (a.range.startLine + 1),
+              c.ai.rule,
+            ].join(' · ')
+          : [zh(c.status), zh(a.status)].join(' · '),
+      },
+    )
+  }
+
+  function updateStatus(review: Review) {
+    const pending = review.comments.filter((c) => c.status !== 'resolved').length
+    status.text = '$(comment-discussion) ' + review.title + ' · ' + pending + ' 条未解决'
+  }
+  let commentsGroup: Item | undefined
+  async function applyComment(
+    data:
+      | { review: Review; sources: string[]; tasks: Task[] }
+      | { reviewId: string; comment: Comment; updatedAt: string; previousUpdatedAt: string },
+  ) {
+    if ('review' in data) {
+      if (data.review.id === r?.id) await reload(false, data)
+      return
+    }
+    if (data.reviewId !== r?.id) return
+    // A poll or concurrent save may have advanced our copy while the request was running.
+    if (r.updatedAt !== data.previousUpdatedAt || !commentsGroup?.children) return reload()
+    const c = data.comment
+    const index = r.comments.findIndex((x) => x.id === c.id)
+    r.updatedAt = data.updatedAt
+    if (index < 0) {
+      r.comments.push(c)
+      commentsGroup.children.push(commentItem(c))
+      commentsGroup.label = '评论 · ' + commentsGroup.children.length
+      change.fire(commentsGroup)
+      const p = latest(c).path,
+        row = byPath.get(p)
+      if (row) {
+        const f = r.files.find((x) => x.path === p)!
+        row.detail = fileDescription(f, r.comments.filter((x) => latest(x).path === p).length)
+        change.fire(row)
+      }
+    } else {
+      r.comments[index] = c
+      const child = commentsGroup.children.find((x) => x.id === c.id)
+      if (child) {
+        Object.assign(child, commentItem(c))
+        change.fire(child)
+      }
+    }
+    updateStatus(r)
+    syncThreads()
+  }
   async function reload(
     refresh = false,
     supplied?: { review: Review; sources: Iterable<string>; tasks: Task[] },
@@ -358,52 +529,39 @@ export function activate(context: v.ExtensionContext) {
     sources = new Set(data.sources)
     if (refreshRanges) controller.commentingRangeProvider = ranges
     if (refreshRanges || repository?.reviewId !== r.id) repository = new RepositoryIndex(r.id, sources)
+    const scopeChanged = included.size !== r.files.length || r.files.some((f) => !included.has(f.path))
     included = new Set(r.files.map((f) => f.path))
     browser.description = (r.readOnly ? '快照 · ' : '') + sources.size + ' 个文件'
     void cmd.executeCommand('setContext', 'reviewhub.hasReview', true)
-    repositoryChange.fire()
+    if (scopeChanged || refreshRanges || refresh || !supplied) repositoryChange.fire()
     editorContext(active())
     tasks = data.tasks
     chat.update(r, tasks)
     void cmd.executeCommand('setContext', 'reviewhub.canAdd', !r.readOnly && r.status === 'active')
-    const pending = r.comments.filter((c) => c.status !== 'resolved').length
-    status.text = '$(comment-discussion) ' + r.title + ' · ' + pending + ' 条未解决'
+    updateStatus(r)
     status.command = 'reviewhub.session.focus'
     status.show()
     tree.title = r.title + ' · ' + zh(r.status)
     const pendingAI = r.comments.filter((c) => c.ai?.pending)
-    const commentItem = (c: Comment) => {
-      const a = latest(c)
-      return item(
-        c.ai?.pending ? 'aiPending' : c.ai && c.status === 'draft' ? 'aiDraft' : 'comment',
-        c.body,
-        c.status === 'resolved' ? 'check' : c.ai ? 'sparkle' : 'comment',
-        {
-          id: c.id,
-          path: a.path,
-          action: 'comments',
-          detail: c.ai
-            ? [
-                zh(c.severity),
-                c.ai.pending ? '待确认' : zh(c.status),
-                a.path + ' · L' + (a.range.startLine + 1),
-                c.ai.rule,
-              ].join(' · ')
-            : [zh(c.status), zh(a.status)].join(' · '),
-        },
-      )
-    }
     const linked = standards.linked(r)
     const counts = new Map<string, number>()
     for (const c of r.comments) {
       const p = latest(c).path
       counts.set(p, (counts.get(p) || 0) + 1)
     }
+    commentsGroup = group(
+      '评论',
+      'comment-discussion',
+      r.comments.filter((c) => !c.ai?.pending).map(commentItem),
+    )
     const profile = projectAI.get(r)
     items = [
       item('ai', profile ? displayAI(profile) : '设置项目 AI 与模型', 'settings-gear', {
         action: 'configureAI',
       }),
+      ...(!r.readOnly && r.status === 'active'
+        ? [item('ask', '问 AI · 代码上下文', 'sparkle', { action: 'ask' })]
+        : []),
       item('chat', '修复对话', 'comment-discussion', {
         action: 'chat',
         detail: tasks.some((t) => t.state === 'running') ? '执行中' : undefined,
@@ -443,16 +601,20 @@ export function activate(context: v.ExtensionContext) {
             {
               path: f.path,
               detail: fileDescription(f, counts.get(f.path)),
-              hint:
-                f.status === 'modified'
-                  ? '已修改 · 相对基准有改动（内容或可执行权限），与是否已审无关。'
-                  : undefined,
+              viewKind:
+                r?.status !== 'active' || f.skip
+                  ? 'frozenFile'
+                  : f.progress === 'reviewed'
+                    ? 'reviewedFile'
+                    : f.progress === 'needs_rereview'
+                      ? 'rereviewFile'
+                      : 'file',
               action: 'source',
             },
           ),
         ),
       ),
-      group('评论', 'comment-discussion', r.comments.filter((c) => !c.ai?.pending).map(commentItem)),
+      commentsGroup,
       group(
         '任务',
         'tasklist',
@@ -762,11 +924,60 @@ export function activate(context: v.ExtensionContext) {
       await v.env.clipboard.writeText(await rpc('task.export', { id: t.id, format: 'markdown' }))
     await reload()
   }
+  // Only the native submit action can supply the focused thread and its current input.
+  // Match the one-shot shortcut to the active review and already open draft text.
+  let pendingFix: { editing: boolean; reviewId: string; drafts: Set<string>; expires: number } | undefined
+  async function submitFix(editing: boolean) {
+    const current = review()
+    ensure(!current.readOnly && current.status === 'active', '当前审查无法派发修复。')
+    const drafts = new Set(
+      ws.textDocuments
+        .filter(
+          (d) =>
+            d.uri.scheme === 'comment' &&
+            (d.uri.authority === 'reviewhub' || (editing && !d.uri.authority)),
+        )
+        .map((d) => d.getText())
+        .filter((x) => x.trim()),
+    )
+    if (!drafts.size || pendingFix) return
+    const intent = (pendingFix = { editing, reviewId: current.id, drafts, expires: Date.now() + 1800 })
+    const reset = () => {
+      if (pendingFix === intent) pendingFix = undefined
+    }
+    try {
+      await cmd.executeCommand('editor.action.submitComment')
+    } catch (e) {
+      reset()
+      throw e
+    }
+    setTimeout(reset, 1800)
+  }
+  function consumeFix(body: string, editing = false) {
+    const intent = pendingFix
+    pendingFix = undefined
+    return (
+      !!intent &&
+      intent.editing === editing &&
+      intent.reviewId === r?.id &&
+      Date.now() <= intent.expires &&
+      intent.drafts.has(body)
+    )
+  }
   async function save(kind: string, input?: v.CommentReply) {
+    if (input && kind === 'save' && consumeFix(input.text)) kind = 'send'
+
     if (kind === 'reply') ensure(input && threads.has(input.thread), '评论已变化，请重新打开讨论。')
     if (input?.thread && threads.has(input.thread)) {
-      await rpc('comment.reply', { id: threads.get(input.thread), body: input.text, human: true })
-      await reload()
+      const data = await rpc('comment.reply', {
+        id: threads.get(input.thread),
+        body: input.text,
+        human: true,
+        reviewId: review().id,
+        since: review().updatedAt,
+        includeSources: true,
+      })
+      await applyComment(data)
       return
     }
     const editor = active(),
@@ -800,7 +1011,9 @@ export function activate(context: v.ExtensionContext) {
     if (!action) return
     ensure(reviewId === r?.id, '审查已切换，请重新选择。')
     ensure(version === doc.version && !doc.isDirty, '源码已变化，请重新选择。')
-    const c = await rpc('add', {
+    const data = await rpc('add', {
+      since: r.updatedAt,
+      includeSources: true,
       path: p,
       body,
       version,
@@ -817,13 +1030,47 @@ export function activate(context: v.ExtensionContext) {
     })
     input?.thread.dispose()
     if (reviewId !== r?.id) return
-    if ((action === 'send' || action === '立即解决 · AI 修复') && !r.readOnly && !snapshot?.historical) {
-      try {
-        await dispatch([c])
-      } finally {
-        if (!r?.comments.some((x) => x.id === c.id)) await reload()
-      }
-    } else await reload()
+    await applyComment(data)
+    if (
+      (action === 'send' || action === '立即解决 · AI 修复') &&
+      r?.id === reviewId &&
+      !r.readOnly &&
+      !snapshot?.historical
+    ) {
+      const c = data.comment ?? data.review.comments.find((x: Comment) => x.id === data.commentId)
+      await dispatch([c])
+    }
+  }
+  async function finishEdit(k: string, input: InlineComment) {
+    const current = review()
+    const c = current.comments.find((x) => x.id === input?.id)
+    const thread = [...threads.keys()].find((t) => t.comments.includes(input))
+    ensure(thread && c && input.mode === v.CommentMode.Editing, '评论已变化，请重新打开。')
+    const body = String(input.body)
+    const immediate = k === 'fixEdit' || (k === 'applyEdit' && consumeFix(body, true))
+    rendered.delete(thread)
+    if (k === 'cancelEdit' || (k === 'commitReply' && !body.trim())) {
+      renderThread(thread, c)
+      return
+    }
+    try {
+      const data = await rpc(k === 'commitReply' ? 'comment.reply' : 'comment.edit', {
+        id: c.id,
+        human: true,
+        revision: input.revision,
+        body,
+        includeSources: true,
+        reviewId: current.id,
+        since: current.updatedAt,
+      })
+      if (current.id !== r?.id) return
+      await applyComment(data)
+      if (immediate && current.id === r?.id && input.contextValue === 'reviewhubEditing')
+        await dispatch([data.comment ?? data.review.comments.find((x: Comment) => x.id === c.id)])
+    } catch (error) {
+      if (r?.id === current.id) syncThreads()
+      throw error
+    }
   }
   async function runInspection() {
     try {
@@ -833,7 +1080,7 @@ export function activate(context: v.ExtensionContext) {
     }
   }
   let selectionMark: { doc: v.TextDocument; line: number; version: number; id: string } | undefined
-  function commentShortcut(k: string) {
+  function commentShortcut(k: string): Thenable<unknown> | void {
     const editor = active()
     ensure(editor, '请打开源码文件。')
     const doc = editor.document
@@ -863,6 +1110,10 @@ export function activate(context: v.ExtensionContext) {
         const line = doc.lineAt(editor.selection.active.line).range
         editor.selection = new v.Selection(line.start, line.end)
       }
+      const existing = [...threads].find(
+        ([t]) => t.uri.toString() === doc.uri.toString() && t.range.contains(editor.selection.active),
+      )
+      if (existing) return command('comments', { id: existing[1] })
       if (canComment(doc.uri)) return cmd.executeCommand('workbench.action.addComment')
       return save('comment')
     }
@@ -890,6 +1141,7 @@ export function activate(context: v.ExtensionContext) {
     items = []
     selectionMark = undefined
     byPath.clear()
+    commentsGroup = undefined
     sources.clear()
     included.clear()
     questions.dispose()
@@ -994,7 +1246,10 @@ export function activate(context: v.ExtensionContext) {
       await rpc('removeScope', { index })
     }
     // Editor menus may supply a URI. Only thread actions supply a CommentReply.
-    if (k === 'comment' || k === 'reanchor') return save(k)
+    if (k === 'submitFix') return submitFix(x === 'edit')
+    if (['applyEdit', 'fixEdit', 'cancelEdit', 'commitReply'].includes(k)) return finishEdit(k, x)
+    if (k === 'comment') return commentShortcut('compose')
+    if (k === 'reanchor') return save(k)
     if (['save', 'send', 'reply'].includes(k)) return save(k, x)
     if (k === 'ask') {
       const editor = active()
@@ -1017,20 +1272,21 @@ export function activate(context: v.ExtensionContext) {
       )
       return
     }
-    if (['source', 'diff', 'reviewed'].includes(k)) {
+    if (['source', 'diff', 'reviewed', 'unreviewed'].includes(k)) {
       const p =
         (x instanceof v.Uri ? relative(x) : x?.path) ||
+        virtualSources.get(active()?.document.uri.toString() ?? '')?.path ||
         relative(active()?.document.uri) ||
         (await win.showQuickPick(current.files.map((f) => f.path)))
       if (!p) return
       if (k === 'source') return open(p)
       if (k === 'diff') return diff(p)
       ensure(
-        !ws.textDocuments.some((d) => relative(d.uri) === p && d.isDirty),
+        k === 'unreviewed' || !ws.textDocuments.some((d) => relative(d.uri) === p && d.isDirty),
         '标记为已审前请先保存文件。',
       )
       ensure(r?.id === current.id, '审查已切换。')
-      const updated = await rpc('reviewed', { path: p, snapshot: current.current })
+      const updated = await rpc(k, { path: p, snapshot: current.current })
       if (r?.id === current.id) await reload(false, { review: updated, sources, tasks })
       return
     }
@@ -1049,14 +1305,27 @@ export function activate(context: v.ExtensionContext) {
     if (['comments', 'resolve', 'reopen', 'edit'].includes(k)) {
       const c = await selectComment(x)
       if (!c) return
-      if (k === 'comments') {
+      if (k === 'comments' || k === 'edit') {
+        if (k === 'edit') ensure(current.status === 'active', '审查已完成。')
         const a = latest(c)
-        if (['ambiguous', 'outdated'].includes(a.status))
-          return win.showTextDocument(virtual('anchor.json', JSON.stringify(c, null, 2)))
         let editor
-        if (current.readOnly || a.status === 'historical') {
+        if (['ambiguous', 'outdated'].includes(a.status)) {
+          const previous = ws.textDocuments.find(
+            (d) => virtualSources.get(d.uri.toString())?.originalComment === c.id,
+          )
+          const u = previous?.uri ?? virtual(a.path, await rpc('comment.source', { id: c.id }))
+          ensure(r?.id === current.id, '审查已切换。')
+          virtualSources.set(u.toString(), {
+            id: current.id,
+            path: a.path,
+            historical: true,
+            originalComment: c.id,
+          })
+          editor = await win.showTextDocument(u)
+          syncThreads()
+        } else if (current.readOnly || a.status === 'historical') {
           const f = current.files.find((f) => f.path === a.path || f.from === a.path)
-          if (!f) return win.showTextDocument(virtual('anchor.json', JSON.stringify(c, null, 2)))
+          ensure(f, '请先把原文件加入审查范围。')
           const compare = await rpc('compare', { path: f.path })
           const historical = a.status === 'historical'
           const u = virtual(a.path, historical ? compare.before : compare.after)
@@ -1064,23 +1333,25 @@ export function activate(context: v.ExtensionContext) {
           editor = await win.showTextDocument(u)
           syncThreads()
         } else editor = await open(a.path)
-        if (editor && hash(editor.document.getText()) === a.contentHash) {
-          editor.selection = new v.Selection(range(a.range).start, range(a.range).end)
-          editor.revealRange(range(a.range))
-          const thread = [...threads].find(([, id]) => id === c.id)?.[0]
-          if (thread) thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded
+        ensure(
+          editor && !editor.document.isDirty && hash(editor.document.getText()) === a.contentHash,
+          '文件已变化，请先保存并刷新快照。',
+        )
+        ensure(r?.id === current.id, '审查已切换。')
+        editor.selection = new v.Selection(range(a.range).start, range(a.range).end)
+        editor.revealRange(range(a.range))
+        const thread = [...threads].find(([, id]) => id === c.id)?.[0]
+        if (thread) {
+          thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded
+          if (
+            current.status === 'active' &&
+            (k === 'edit' || !thread.comments.some((comment) => comment.mode === v.CommentMode.Editing))
+          )
+            renderThread(thread, c, k === 'edit' ? 'edit' : 'reply')
         }
         return
       }
-      const body =
-        k === 'edit'
-          ? await win.showInputBox({
-              value: c.body,
-              prompt: c.ai?.pending ? '修改问题描述，保存后仍需采纳' : '编辑评论',
-            })
-          : undefined
-      if (k === 'edit' && !body) return
-      await rpc('comment.' + k, { id: c.id, human: true, body })
+      await rpc('comment.' + k, { id: c.id, human: true, revision: c.revision })
     }
     if (k === 'all' || k === 'selected' || k === 'manual') {
       let pending = current.comments.filter(
@@ -1180,16 +1451,37 @@ export function activate(context: v.ExtensionContext) {
   let timer: NodeJS.Timeout
   function schedule(u: v.Uri) {
     const p = relative(u)
-    if (!p || /(^|\/)(\.git|node_modules|dist|build)\//.test(p)) return
+    if (!r || r.readOnly || r.status !== 'active' || !p) return
+    if (
+      !included.has(p) &&
+      /(^|\/)(\.git|node_modules|vendor|dist|build|coverage|\.venv|\.next)(\/|$)/.test(p)
+    )
+      return
     clearTimeout(timer)
     timer = setTimeout(() => reload(true).catch(fail), 800)
   }
   const watcher = ws.createFileSystemWatcher('**/*')
   context.subscriptions.push(
     watcher,
-    watcher.onDidChange(schedule),
+    watcher.onDidChange((u) => {
+      // Changes to ignored logs and build outputs must not queue full repository scans.
+      const file = relative(u)
+      if (file && (sources.has(file) || included.has(file) || path.posix.basename(file) === '.gitignore'))
+        schedule(u)
+    }),
     watcher.onDidCreate(schedule),
     watcher.onDidDelete(schedule),
+    win.onDidChangeVisibleTextEditors((editors) => {
+      for (const editor of editors) paintComments(editor)
+    }),
+    win.onDidChangeTextEditorSelection((e) => {
+      if (e.kind !== v.TextEditorSelectionChangeKind.Mouse || !e.selections.length) return
+      const u = e.textEditor.document.uri.toString()
+      for (const thread of threads.keys()) {
+        if (thread.uri.toString() === u && !e.selections.some((s) => thread.range.contains(s.active)))
+          thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed
+      }
+    }),
     win.onDidChangeActiveTextEditor((e) => {
       editorContext(e)
       revealActive(e)

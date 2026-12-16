@@ -55,8 +55,11 @@ function line(root: string, ...args: string[]) {
     .replace(/\r?\n$/, '')
 }
 export function identify(dir: string, host: string) {
-  const root = fs.realpathSync(line(dir, 'rev-parse', '--show-toplevel'))
-  const commonDir = fs.realpathSync(path.resolve(root, line(root, 'rev-parse', '--git-common-dir')))
+  const paths = line(dir, 'rev-parse', '--show-toplevel', '--git-common-dir').split(/\r?\n/)
+  // A directory name may itself contain a newline.
+  const root = fs.realpathSync(paths.length === 2 ? paths[0] : line(dir, 'rev-parse', '--show-toplevel'))
+  const common = paths.length === 2 ? paths[1] : line(dir, 'rev-parse', '--git-common-dir')
+  const commonDir = fs.realpathSync(path.resolve(fs.realpathSync(dir), common))
   const repositoryId = hash(JSON.stringify([host, commonDir]))
   return { root, commonDir, repositoryId, worktreeId: hash(JSON.stringify([repositoryId, root])) }
 }
@@ -109,7 +112,7 @@ function entry(buf: Buffer, mode: string, put: Put): Entry {
         ? 'LFS'
         : undefined
   if (!skip) put(h, text)
-  return { hash: h, mode, skip }
+  return { hash: h, mode, skip, lines: skip ? undefined : lineCount(text) }
 }
 function blank(reason: string, head: string | null): Snapshot {
   return { id: uid(), at: now(), reason, head, files: Object.create(null), complete: true }
@@ -175,6 +178,17 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
 }
 export function committed(root: string, put: Put) {
   return tree(root, currentHead(root), put)
+}
+export function isSource(root: string, p: string) {
+  return list(root, [
+    'ls-files',
+    '--cached',
+    '--others',
+    '--exclude-standard',
+    '-z',
+    '--',
+    ':(literal)' + p,
+  ]).includes(p)
 }
 export function stillMatches(root: string, p: string, expected?: Entry) {
   const file = safePath(root, p)
@@ -275,4 +289,78 @@ export function hunks(oldText: string, newText: string) {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+}
+
+export function lineCount(text: string) {
+  if (!text) return 0
+  let lines = 0
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++
+  return lines + (text.endsWith('\n') ? 0 : 1)
+}
+
+// Compare immutable snapshot texts in batches. Numeric names keep arbitrary Git paths
+// out of the numstat protocol and avoid one Git process per modified file.
+export function diffStats(pairs: { before: string; after: string }[], blob: (hash: string) => string) {
+  const result = pairs.map(() => ({ added: 0, removed: 0 }))
+  for (let start = 0; start < pairs.length; ) {
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rh-size-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'a'))
+      fs.mkdirSync(path.join(dir, 'b'))
+      let bytes = 0,
+        end = start
+      while (end < pairs.length && end - start < 256 && bytes < 16 * 1024 * 1024) {
+        const pair = pairs[end]
+        for (const [side, h] of [
+          ['a', pair.before],
+          ['b', pair.after],
+        ]) {
+          const value = blob(h)
+          bytes += Buffer.byteLength(value)
+          fs.writeFileSync(path.join(dir, side, String(end)), value, { mode: 0o600 })
+        }
+        end++
+      }
+      try {
+        execFileSync(
+          'git',
+          [
+            'diff',
+            '--no-index',
+            '--text',
+            '--no-renames',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--numstat',
+            '-z',
+            'a',
+            'b',
+          ],
+          { cwd: dir, env: gitEnv(), encoding: 'utf8', timeout: 15000, stdio: 'pipe' },
+        )
+      } catch (e: any) {
+        if (e.status !== 1) throw Error('无法统计差异行数。')
+        // --no-index -z uses the two-path form: added TAB removed TAB NUL a/i NUL b/i NUL.
+        const rows = String(e.stdout).split('\0')
+        for (let i = 0; i < rows.length - 1; i++) {
+          const [add, del, name] = rows[i].split('\t')
+          const file = name || rows[(i += 2)]
+          const index = Number(file?.split('/').at(-1))
+          check(
+            Number.isInteger(index) &&
+              index >= start &&
+              index < end &&
+              /^\d+$/.test(add) &&
+              /^\d+$/.test(del),
+            '无法解析差异行数。',
+          )
+          result[index] = { added: Number(add), removed: Number(del) }
+        }
+      }
+      start = end
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  return result
 }

@@ -85,7 +85,7 @@ export const reportSchema = z.strictObject({
 })
 export type Payload = z.infer<typeof taskSchema>
 export type Report = z.infer<typeof reportSchema>
-export type Entry = { hash: string; mode: string; skip?: string }
+export type Entry = { hash: string; mode: string; skip?: string; lines?: number }
 export type Snapshot = {
   id: string
   at: string
@@ -139,7 +139,11 @@ export type Review = {
   initial: string
   current: string
   readOnly: boolean
-  files: (Change & { progress: string; skip?: string })[]
+  files: (Change & {
+    progress: string
+    skip?: string
+    size?: { lines: number } | { added: number; removed: number }
+  })[]
   reviewed: Record<string, { hash: string; snapshot: string; at: string }>
   comments: Comment[]
 }

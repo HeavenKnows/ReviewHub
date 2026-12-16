@@ -159,7 +159,7 @@ export class QuestionPanel implements v.Disposable {
  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
  <meta name="viewport" content="width=device-width, initial-scale=1">
  <link rel="stylesheet" href="${asset('questions.css')}"></head><body>
- <header><strong>代码问答</strong><span>Codex · 只读</span><button id="clear">清空对话</button></header>
+ <header><strong>代码问答</strong><span>${ai.provider === 'codex' ? 'Codex' : 'Claude Code'} · 只读</span><button id="clear">清空对话</button></header>
  <main><section id="start"><h2>想了解这段代码的哪一部分？</h2>
  <p>在编辑器中选中其他代码，再点「问 AI」 就能切换上下文。</p>
  <div id="suggestions"><button>这段代码负责什么？</button><button>哪些地方会调用它？</button><button>这里有哪些边界情况？</button></div></section>

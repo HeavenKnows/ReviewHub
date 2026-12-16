@@ -1,5 +1,6 @@
 import path from 'node:path'
 import fs from 'node:fs'
+import { fillSizes } from './size'
 import { Store } from './store'
 import * as git from './git'
 import {
@@ -140,6 +141,7 @@ export class Reviews extends Store {
     const changes = new Map(changed.map((c) => [c.path, c]))
     const includeDiff = r.scopes.some((o) => !['directory', 'file', 'repository'].includes(o.kind))
     const paths = new Set([...Object.keys(s.files), ...changes.keys()])
+    const sizes = new Map(r.files.map((f) => [f.path, f.size]))
     r.files = []
     for (const path of paths) {
       const f = s.files[path] || base.files[path],
@@ -165,11 +167,13 @@ export class Reviews extends Store {
             ? 'reviewed'
             : 'needs_rereview',
         skip: f?.skip,
+        size: sizes.get(path),
       })
     }
     r.files.sort((a, b) => a.path.localeCompare(b.path))
+    const previous = s.id === r.current ? s : this.snap(r.current)
+    fillSizes(r, base, s, this.blob, previous)
     if (s.id !== r.current) {
-      const previous = this.snap(r.current)
       for (const c of r.comments) {
         const a = last(c)
         if (a.status === 'historical') continue
@@ -198,7 +202,10 @@ export class Reviews extends Store {
   }
   state(id: string, includeSources = false) {
     const r = this.review(id)
-    const { head, files } = this.snap(r.current)
+    const snapshot = this.snap(r.current)
+    const { head, files } = snapshot
+    if (r.files.some((f) => !f.skip && !f.size))
+      fillSizes(r, this.snap(r.base), snapshot, this.blob, snapshot)
     // Navigation can reach any supported repository source, even outside the review.
     const sources = includeSources ? Object.keys(files).filter((p) => !files[p].skip) : undefined
     return { review: r, tasks: this.tasks(id), head, sources }
@@ -220,6 +227,15 @@ export class Reviews extends Store {
     if (operation === 'removeScope') {
       check(Number.isInteger(args.index) && r.scopes[args.index], 'Unknown scope')
       r.scopes.splice(args.index, 1)
+    }
+    if (operation === 'unreviewed') {
+      const file = r.files.find((f) => f.path === args.path && !f.skip)
+      check(file, 'Unknown or skipped file')
+      check(args.snapshot === r.current, 'File list changed. Refresh first.')
+      delete r.reviewed[file.path]
+      file.progress = 'unreviewed'
+      this.save(r)
+      return r
     }
     if (operation !== 'reviewed') this.refresh(r)
     else {
@@ -261,13 +277,34 @@ export class Reviews extends Store {
       commentId?: string
       historical?: boolean
     },
+    worktree?: ReturnType<typeof git.identify>,
   ) {
     const r = this.review(id),
       p = relativePath.parse(args.path)
-    this.verify(r)
+    if (worktree)
+      check(
+        worktree.worktreeId === r.worktreeId && worktree.root === r.root,
+        'Request outside server worktree',
+      )
+    else this.verify(r)
+    const previousUpdatedAt = r.updatedAt,
+      snapshot = r.current
     check(r.status === 'active', 'Review complete')
-    if (!r.readOnly && !args.historical) git.safePath(r.root, p)
-    const s = args.historical ? this.snap(r.base) : this.refresh(r)
+    let s = this.snap(args.historical ? r.base : r.current)
+    if (!r.readOnly && !args.historical) {
+      const entry = s.files[p]
+      // Reuse a verified snapshot for an unchanged target. Other paths are refreshed
+      // independently by the file watcher, or before a managed write.
+      if (
+        !entry ||
+        entry.hash !== args.hash ||
+        entry.skip ||
+        !git.isSource(r.root, p) ||
+        !git.stillMatches(r.root, p, entry)
+      ) {
+        s = this.refresh(r)
+      }
+    }
     if (args.historical)
       check(
         r.files.some((f) => f.path === p || f.from === p),
@@ -279,7 +316,8 @@ export class Reviews extends Store {
     )
     const a = anchor(s, p, this.blob(args.hash), args.range, args.version)
     if (args.historical) a.status = 'historical'
-    if (!args.historical && !r.files.some((f) => f.path === p)) {
+    const inside = r.files.some((f) => f.path === p)
+    if (!args.historical && !inside) {
       r.scopes.push({ kind: 'file', path: p })
       this.update(r, s)
     }
@@ -292,7 +330,7 @@ export class Reviews extends Store {
       c.status = 'draft'
       c.updatedAt = now()
       this.save(r)
-      return c
+      return { comment: c, review: r, previousUpdatedAt, incremental: false }
     }
     const c: Comment = {
       id: uid(),
@@ -307,9 +345,15 @@ export class Reviews extends Store {
     }
     r.comments.push(c)
     this.save(r)
-    return c
+    return { comment: c, review: r, previousUpdatedAt, incremental: inside && snapshot === r.current }
   }
-  owner(id: string) {
+  owner(id: string, reviewId?: string) {
+    if (reviewId) {
+      const r = this.review(reviewId)
+      const c = r.comments.find((c) => c.id === id)
+      check(c, 'Unknown comment')
+      return { r, c }
+    }
     const row = this.db
       .prepare(
         "SELECT reviews.id FROM reviews,json_each(reviews.data,'$.comments') c WHERE json_extract(c.value,'$.id')=?",
@@ -319,10 +363,12 @@ export class Reviews extends Store {
     const r = this.review(String(row.id))
     return { r, c: r.comments.find((c) => c.id === id)! }
   }
-  comment(id: string, action: string, body?: string, human = false) {
-    const { r, c } = this.owner(id)
-    if (action === 'get') return c
+  comment(id: string, action: string, body?: string, human = false, revision?: number, reviewId?: string) {
+    const { r, c } = this.owner(id, reviewId)
+    const previousUpdatedAt = r.updatedAt
+    if (action === 'get') return { comment: c, review: r, previousUpdatedAt }
     check(r.status === 'active', 'Review complete')
+    check(revision === undefined || revision === c.revision, '评论已变化，请重新打开后编辑。')
     if (action === 'reply')
       c.replies.push({ at: now(), author: human ? 'human' : 'agent', body: frozen.shape.body.parse(body) })
     else {
@@ -334,7 +380,7 @@ export class Reviews extends Store {
     }
     c.updatedAt = now()
     this.save(r)
-    return c
+    return { comment: c, review: r, previousUpdatedAt }
   }
   compare(id: string, p: string, taskId?: string) {
     const r = this.review(id),

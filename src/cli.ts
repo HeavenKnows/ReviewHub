@@ -38,7 +38,15 @@ async function serve(core: Tasks, mcp: boolean) {
       if (!mcp) {
         check(msg.schemaVersion === 1, 'Unsupported version')
         check(
-          !['deleteReview', 'ai.plan', 'ai.import', 'comment.accept', 'comment.delete'].includes(msg.op),
+          ![
+            'deleteReview',
+            'comment.source',
+            'unreviewed',
+            'ai.plan',
+            'ai.import',
+            'comment.accept',
+            'comment.delete',
+          ].includes(msg.op),
           'IDE only',
         )
         check(
@@ -61,7 +69,7 @@ async function serve(core: Tasks, mcp: boolean) {
         result = {
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'reviewhub', version: '0.2.6' },
+          serverInfo: { name: 'reviewhub', version: '0.2.7' },
         }
       else if (msg.method === 'ping') result = {}
       else if (msg.method === 'tools/list')

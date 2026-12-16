@@ -101,7 +101,23 @@ export function zh(value: string) {
   )
 }
 
-export function fileDescription(file: { status: string; progress: string; skip?: string }, count = 0) {
-  const state = file.skip ? zh(file.skip) : [zh(file.status), zh(file.progress)].join(' · ')
-  return count ? state + ' · ' + count + ' 条评论' : state
+export function fileDescription(
+  file: {
+    status: string
+    progress: string
+    skip?: string
+    size?: { lines: number } | { added: number; removed: number }
+  },
+  count = 0,
+) {
+  const { size } = file
+  const scale = !size
+    ? ''
+    : 'lines' in size
+      ? size.lines + ' 行'
+      : '+' + size.added + ' −' + size.removed + ' 行'
+  const kind = ['modified', 'unchanged'].includes(file.status) ? '' : zh(file.status)
+  return [scale, kind, file.skip ? zh(file.skip) : zh(file.progress), count ? count + ' 条评论' : '']
+    .filter(Boolean)
+    .join(' · ')
 }

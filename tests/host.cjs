@@ -62,6 +62,29 @@ exports.run = async () => {
   await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
   const ed = v.window.activeTextEditor
   assert.equal(ed.document.getText(ed.selection), '😀中文')
+  const inline = () => v.workspace.textDocuments.filter((d) => d.uri.scheme === 'comment')
+  for (let i = 0; i < 30 && !inline().some((d) => !d.uri.authority); i++) await pause(100)
+  await pause(350)
+  const beforeReply = inline().map((d) => [d.uri.toString(), d.getText()])
+  await exec('type', { text: '行内回复' })
+  await pause(200)
+  assert.ok(
+    inline().some((d) => d.getText() === '行内回复'),
+    'Reopening must focus the inline reply editor ' +
+      JSON.stringify({ beforeReply, docs: inline().map((d) => d.getText()), dirty: ed.document.isDirty }),
+  )
+  await exec('editor.action.submitComment')
+  await pause(700)
+  await exec('reviewhub.edit', { id: process.env.RH_TEST_COMMENT })
+  await pause(600)
+  assert.ok(
+    inline().some((d) => d.getText() === '中文评论'),
+    'Inline edit did not load the existing body',
+  )
+  await exec('type', { text: '补充' })
+  await pause(200)
+  await exec('editor.action.submitComment')
+  await pause(700)
   await exec('reviewhub.collapseThreads')
   await exec('reviewhub.toggleThread')
   await exec('reviewhub.expandThreads')
@@ -96,9 +119,27 @@ exports.run = async () => {
       sourceDirty: dest.document.isDirty,
     }),
   )
-  await exec('editor.action.submitComment')
-  await pause(900)
-  await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
+  if (process.env.RH_MODEL_RESULT) {
+    // The shortcut saves the draft and starts dispatch. Stop at the fixture's model picker.
+    fs.writeFileSync(process.env.RH_MODEL_RESULT, '')
+    await exec('reviewhub.submitFix')
+    await pause(900)
+    await exec('workbench.action.acceptSelectedQuickOpenItem')
+    for (let i = 0; i < 25 && !fs.readFileSync(process.env.RH_MODEL_RESULT, 'utf8'); i++) await pause(150)
+    assert.equal(
+      fs.readFileSync(process.env.RH_MODEL_RESULT, 'utf8'),
+      'ok',
+      'Immediate fix did not start AI selection',
+    )
+    await exec('workbench.action.closeQuickOpen')
+    await pause(300)
+  } else {
+    await exec('editor.action.submitComment')
+    await pause(900)
+  }
+  await exec('reviewhub.source', { path: 'src/中文.ts' })
+  await exec('reviewhub.reviewed')
+  await exec('reviewhub.unreviewed')
   await exec('reviewhub.reviewed')
   await exec('reviewhub.chat')
   await exec('reviewhub.chat')
@@ -114,7 +155,7 @@ exports.run = async () => {
   for (let i = 0; i < 40 && !ready(); i++) await pause(150)
   assert.ok(ready(), 'Ask AI webview failed to load')
   await exec('workbench.action.closeActiveEditor')
-  await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
+  await exec('reviewhub.source', { path: 'src/中文.ts' })
   await exec('reviewhub.diff')
   assert.ok(
     v.window.visibleTextEditors.some((e) => e.document.uri.scheme === 'reviewhub'),
