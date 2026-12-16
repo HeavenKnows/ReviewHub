@@ -1,5 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { basename } from 'node:path'
 import { readFileSync } from 'node:fs'
 import type { Task } from './model'
 
@@ -13,6 +14,15 @@ function start(executable: string, cwd: string) {
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'ignore'],
   })
+}
+
+// Keep command arguments, environment variables and output out of the transcript.
+function describeCommand(item: any) {
+  const a = item.commandActions?.[0]
+  if (a?.type === 'read' && typeof a.path === 'string') return '读取 ' + basename(a.path)
+  if (a?.type === 'search') return '搜索代码'
+  if (a?.type === 'listFiles') return '查看目录'
+  return '执行本地命令'
 }
 
 // One ephemeral, serial writer per IDE review. Never recover a different CLI's "latest" thread.
@@ -130,7 +140,7 @@ export class CodexSession {
           }
         }
         if (method === 'item/started') {
-          if (item?.type === 'commandExecution') publish('正在执行本地命令…')
+          if (item?.type === 'commandExecution') publish('执行命令 · ' + describeCommand(item))
           if (item?.type === 'fileChange') activity({ phase: '正在修改文件', preview: '' })
           if (item?.type === 'mcpToolCall') publish('调用 ' + String(item.tool).slice(0, 80))
         }

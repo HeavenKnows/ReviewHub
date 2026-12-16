@@ -18,7 +18,7 @@ test('Task selection focuses the requested turn and separates read-only discussi
  exports.ViewColumn={Beside:2}
  exports.window={
   createWebviewPanel:()=>({
-    webview:{asWebviewUri:()=>'',postMessage:m=>messages.push(m),onDidReceiveMessage(fn){exports.receive=fn;return {dispose(){}}}},
+    webview:{set html(value){exports.html=value},asWebviewUri:()=>'',postMessage:m=>messages.push(m),onDidReceiveMessage(fn){exports.receive=fn;return {dispose(){}}}},
     onDidDispose(fn){this.dispose=fn},reveal(){}
   }),
   showInformationMessage:async()=>exports.allow
@@ -63,6 +63,10 @@ test('Task selection focuses the requested turn and separates read-only discussi
   const review = { ...r, comments: [{ ...c, status: 'ready_for_review' }] }
   chat.show(review, [task], task.id)
   await probe.receive({ type: 'ready' })
+  assert.match(
+    probe.html,
+    /<form hidden>\s*<header id="activity"[^]*?<button type="button" id="state"[^]*?<textarea/,
+  )
   assert.equal(probe.messages[0].focus, task.id)
   assert.deepEqual(probe.messages[0].turns[0].eligible, [c.id])
   assert.equal(opens.length, 0)

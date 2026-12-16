@@ -185,9 +185,10 @@ export class FixChat implements v.Disposable {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${asset('fixes.css')}"><link rel="stylesheet" href="${asset('preview.css')}"></head>
-<body><header id="activity" hidden><span id="indicator"></span><button id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button><span id="clock"></span></header><main aria-label="修复记录"></main>
+<body><main aria-label="修复记录"></main>
 <section id="discussion" aria-live="polite"></section>
 <form hidden>
+<header id="activity" hidden><span id="indicator"></span><button type="button" id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button><span id="clock"></span></header>
 <div class="scope"><select id="scope" aria-label="选择修复范围"></select><span id="count" class="meta"></span></div>
 <textarea rows="2" maxlength="4000" aria-label="讨论或调整修复" placeholder="询问修复思路，或说明还需要怎样调整…"></textarea>
 <div class="controls"><span role="status" id="hint" class="meta"></span><button type="submit" id="ask">只读提问</button><button type="button" id="adjust">继续修复</button></div>
@@ -200,8 +201,9 @@ export class FixChat implements v.Disposable {
     if (!this.panel || this.id !== task.reviewId) return
     const id = task.id
     const old = this.live.get(id)
-    const phase =
-      message === '正在执行本地命令…'
+    const phase = message.startsWith('执行命令 · ')
+      ? message.slice(7)
+      : message === '正在执行本地命令…'
         ? '正在运行命令'
         : message.startsWith('修改文件')
           ? '正在修改文件'
@@ -223,6 +225,7 @@ export class FixChat implements v.Disposable {
         session: turn.session,
         label: turn.label,
         progress: turn.progress,
+        steps: turn.steps,
         commands: turn.commands,
         failed: turn.failed,
         tools: turn.tools,

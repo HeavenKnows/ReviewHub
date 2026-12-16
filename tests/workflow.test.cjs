@@ -192,5 +192,19 @@ test('Repair scope is explicit and the chat pairs results by ID and collapses co
   )
   assert.equal(view.files[1].extra, '联动')
   assert.deepEqual(view.progress, ['检查调用方'])
+  assert.deepEqual(view.steps, [
+    { type: 'actions', items: ['执行本地命令', '执行本地命令', '命令结束 · 退出码 1'] },
+    { type: 'note', items: ['检查调用方'] },
+    { type: 'actions', items: ['调用 Read'] },
+  ])
+  task.events.push(
+    { type: 'chat 检查调用方' },
+    { type: 'chat 执行命令 · 读取 mode.hpp' },
+    { type: 'chat 修改文件 · mode.hpp' },
+  )
+  assert.deepEqual(repairTurn(task).steps.slice(-2), [
+    { type: 'note', items: ['检查调用方'] },
+    { type: 'actions', items: ['读取 mode.hpp', '修改文件 · mode.hpp'] },
+  ])
   assert.deepEqual([view.commands, view.failed, view.tools], [2, 1, 1])
 })

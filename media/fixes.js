@@ -130,6 +130,47 @@ function updateStatus() {
 setInterval(() => {
   if (!document.hidden && (bar.className === 'running' || bar.className === 'queued')) updateStatus()
 }, 1000)
+function renderSteps(box, steps) {
+  const children = Array.from(box.children)
+  for (const [i, step] of steps.entries()) {
+    const previous = children[i]
+    const label = step.items.at(-1)
+    if (previous?.dataset.count === String(step.items.length) && previous.dataset.last === label) continue
+    let row
+    if (step.type === 'note') {
+      row = node('div', 'commentary')
+      row.append(node('span', 'avatar', '✦'), prose(label))
+      row.setAttribute('aria-label', 'AI 进展')
+    } else {
+      const actions = step.items.filter((x) => !x.startsWith('命令结束 · '))
+      const failures = step.items.length - actions.length
+      const counts = new Map()
+      for (const action of actions) {
+        const kind = action.startsWith('读取 ')
+          ? '读取文件'
+          : action.startsWith('修改文件')
+            ? '修改文件'
+            : action.startsWith('调用 ')
+              ? '调用工具'
+              : action
+        counts.set(kind, (counts.get(kind) || 0) + 1)
+      }
+      const title =
+        actions.length > 1
+          ? Array.from(counts, ([name, n]) => name + (n > 1 ? ' × ' + n : '')).join(' · ')
+          : actions[0] || '命令结果'
+      row = fold(title, failures ? '非零退出 ' + failures : '', 'operations')
+      row.open = previous?.open ?? false
+      for (const action of step.items)
+        row.append(prose(action, action.startsWith('命令结束 · ') ? 'blocked' : ''))
+    }
+    row.dataset.count = step.items.length
+    row.dataset.last = label
+    if (previous) previous.replaceWith(row)
+    else box.append(row)
+  }
+  while (box.children.length > steps.length) box.lastElementChild.remove()
+}
 function turn(t, index, last) {
   const live = ['running', 'queued'].includes(t.state)
   const total = t.issues.length
@@ -156,14 +197,8 @@ function turn(t, index, last) {
   raw.onclick = () => api.postMessage({ type: 'raw', id: t.id })
   info.append(raw)
   section.append(info)
-  if (t.adjustment && total > 1) section.append(message('mine', '我的批量要求', t.adjustment))
-  for (const warning of t.warnings)
-    if (warning !== '未检测到改动' || !t.issues.some((c) => c.label === '未检测到改动'))
-      section.append(prose(warning, 'alert'))
   const issues = node('div', 'issues')
-  for (const c of [...t.issues].sort(
-    (a, b) => Number(a.outcome === 'fixed') - Number(b.outcome === 'fixed'),
-  )) {
+  for (const c of t.issues) {
     const item = node('article')
     const loc = node('button', 'location')
     loc.title = '在代码编辑器中定位 · ' + c.path + ' ' + c.location
@@ -175,6 +210,7 @@ function turn(t, index, last) {
       node('span', 'lines', (c.historical ? '原位置 · ' : '') + c.location),
       node('span', 'arrow', '↗'),
     )
+    if (total > 1) loc.prepend(node('span', 'number', '#' + c.number))
     item.append(loc)
     const display = node('div')
     display.dataset.comment = c.id
@@ -197,13 +233,32 @@ function turn(t, index, last) {
       if (!c.finding) original.append(node('strong', 'follow', '我的补充'), prose(t.adjustment))
       else item.append(message('mine', '我的补充', t.adjustment))
     }
-    if (c.report) {
-      const result = node('span', 'result ' + (c.label === '未检测到改动' ? 'blocked' : c.outcome), c.label)
-      item.append(message('ai', t.provider === '手动' ? '处理结果' : 'AI 回复', c.report, result))
-    }
     issues.append(item)
   }
   section.append(issues)
+  if (t.adjustment && total > 1) section.append(message('mine', '我的批量要求', t.adjustment))
+  const timeline = node('div', 'timeline')
+  renderSteps(timeline, t.steps ?? [])
+  section.append(timeline)
+  for (const c of t.issues) {
+    if (!c.report) continue
+    const result = node('span', 'result ' + (c.label === '未检测到改动' ? 'blocked' : c.outcome), c.label)
+    const reply = message('ai final', t.provider === '手动' ? '处理结果' : 'AI 回复', c.report, result)
+    if (total > 1) {
+      const source = node(
+        'button',
+        'raw reference',
+        '#' + c.number + ' · ' + c.path.split('/').at(-1) + ' ' + c.location,
+      )
+      source.title = c.path
+      source.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
+      reply.querySelector('.caption').insertBefore(source, result)
+    }
+    section.append(reply)
+  }
+  for (const warning of t.warnings)
+    if (warning !== '未检测到改动' || !t.issues.some((c) => c.label === '未检测到改动'))
+      section.append(prose(warning, 'alert'))
   if (t.files.length) {
     const extra = t.files.filter((f) => f.extra).length
     const files = fold(
@@ -251,22 +306,6 @@ function turn(t, index, last) {
     }
     section.append(tests)
   }
-  if (live || t.progress.length || t.commands || t.tools) {
-    const log = fold(
-      '执行过程',
-      [
-        t.commands ? '命令 ' + t.commands : '',
-        t.failed ? '非零退出 ' + t.failed : '',
-        t.tools ? '工具 ' + t.tools : '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
-      'log',
-    )
-    for (const message of t.progress) log.append(prose(message))
-    if (!t.progress.length) log.append(prose('本轮暂无其他进展说明。'))
-    section.append(log)
-  }
   if (t.files.length || t.tests.length)
     section.append(node('footer', 'meta', '改动可能包含同时进行的编辑，测试结果由 AI 提供。'))
   section.ontoggle = () => contextFor(section)
@@ -287,19 +326,20 @@ function renderTurns(turns) {
   }
   if (!previous.length) main.replaceChildren()
   const appended = turns.length > previous.length
+  const existing = main.querySelectorAll(':scope > .turn')
+  if (appended && discussion.childElementCount) main.append(...discussion.children)
   turns.forEach((t, i) => {
-    const old = main.children[i]
+    const old = existing[i]
     if (old && JSON.stringify(previous[i]) === JSON.stringify(t)) {
-      if (appended && i === previous.length - 1 && !['running', 'queued'].includes(t.state))
-        old.open = false
       return
     }
     const current = turn(t, i, i === turns.length - 1)
     if (old) {
       if (old.dataset.id === t.id) {
         current.open = old.open
-        for (const d of current.querySelectorAll('details')) {
-          const before = old.querySelector('details.' + d.classList[0])
+        const previousDetails = old.querySelectorAll('details')
+        for (const [j, d] of current.querySelectorAll('details').entries()) {
+          const before = previousDetails[j]?.classList.contains(d.classList[0]) && previousDetails[j]
           if (before) d.open = before.open
         }
       }
@@ -307,11 +347,11 @@ function renderTurns(turns) {
     } else main.append(current)
     contextFor(current)
   })
-  while (main.children.length > turns.length) main.lastElementChild.remove()
+  for (const extra of Array.from(existing).slice(turns.length)) extra.remove()
   previous = turns
   updateStatus()
   if (appended) main.lastElementChild.scrollIntoView({ block: 'start' })
-  else if (bottom && turns.at(-1).state === 'running' && main.lastElementChild.querySelector('.log[open]'))
+  else if (bottom && !discussion.childElementCount)
     window.scrollTo(0, document.documentElement.scrollHeight)
 }
 
@@ -399,19 +439,12 @@ window.addEventListener('message', ({ data: m }) => {
         renderTurns(next)
       } else {
         previous[index] = t
-        const log = main.children[index].querySelector('.log')
-        if (log) {
-          log.querySelector('summary .meta').textContent = [
-            t.commands ? '命令 ' + t.commands : '',
-            t.failed ? '非零退出 ' + t.failed : '',
-            t.tools ? '工具 ' + t.tools : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-          if (t.progress.length > old.progress.length) {
-            if (!old.progress.length) log.querySelector('p')?.remove()
-            log.append(prose(t.progress.at(-1)))
-          }
+        const timeline = main.querySelectorAll(':scope > .turn')[index]?.querySelector('.timeline')
+        if (timeline) {
+          const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 48
+          renderSteps(timeline, t.steps ?? [])
+          if (pinned && !discussion.childElementCount)
+            window.scrollTo(0, document.documentElement.scrollHeight)
         }
       }
     }
@@ -444,7 +477,7 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (!['error', 'submitted', 'answer'].includes(m.type)) return
   if (m.type === 'answer') {
-    const box = node('article')
+    const box = node('article', 'exchange')
     const n = previous.findIndex((t) => t.id === m.scope)
     box.append(
       node('strong', 'meta', '只读问答 · ' + (n < 0 ? '全部修复' : '第 ' + (n + 1) + ' 轮')),

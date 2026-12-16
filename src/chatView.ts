@@ -5,6 +5,13 @@ import { zh } from './labels'
 // Old tasks only persist progress as text. Collapse command chatter for them too.
 export function repairTurn(t: Task, available?: Map<string, number>, findings?: Set<string>) {
   const progress: string[] = []
+  const steps: { type: 'note' | 'actions'; items: string[] }[] = []
+  // Combine adjacent tool activity only. Public commentary always keeps its place.
+  function action(text: string) {
+    const last = steps.at(-1)
+    if (last?.type === 'actions') last.items.push(text)
+    else steps.push({ type: 'actions', items: [text] })
+  }
   let starts = 0,
     exits = 0,
     failed = 0,
@@ -12,13 +19,28 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
   for (const e of t.events) {
     if (!e.type.startsWith('chat ')) continue
     const msg = e.type.slice(5).trim()
-    if (msg === '正在执行本地命令…') starts++
-    else if (msg.startsWith('命令结束 · 退出码 ')) {
+    if (!msg || /^(Codex CLI|Claude Code) 已启动，正在处理/.test(msg)) continue
+    if (msg === '正在执行本地命令…' || msg.startsWith('执行命令 · ')) {
+      starts++
+      action(msg === '正在执行本地命令…' ? '执行本地命令' : msg.slice(7))
+    } else if (msg.startsWith('命令结束 · 退出码 ')) {
       exits++
-      if (!msg.endsWith(' 0')) failed++
-    } else if (/^调用 [\w.-]+$/.test(msg)) tools++
-    else if (msg && !/^(Codex CLI|Claude Code) 已启动，正在处理/.test(msg) && msg !== progress.at(-1))
+      if (!msg.endsWith(' 0')) {
+        failed++
+        action(msg)
+      }
+    } else if (/^调用 [\w.-]+$/.test(msg)) {
+      tools++
+      action(msg)
+    } else if (msg.startsWith('修改文件 · ')) {
+      action(msg)
       progress.push(msg)
+    } else {
+      const last = steps.at(-1)
+      if (last?.type === 'note' && last.items[0] === msg) continue
+      progress.push(msg)
+      steps.push({ type: 'note', items: [msg] })
+    }
   }
   const reports = new Map(t.report?.comments.map((c) => [c.commentId, c]))
   const unchanged = t.warnings.includes('No observed changes')
@@ -76,6 +98,7 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     files,
     warnings,
     tests: t.report?.tests ?? [],
+    steps,
     progress,
     commands: Math.max(starts, exits),
     failed,

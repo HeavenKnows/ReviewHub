@@ -187,8 +187,7 @@ details[open]:not(.turn) {
 .arrow {
   opacity: 0.75;
 }
-.test,
-.log p {
+.test {
   padding: 8px 10px;
 }
 .test b {
@@ -258,13 +257,13 @@ select {
 .raw:hover {
   color: var(--accent);
 }
-#discussion article {
+.exchange {
   padding: 14px 2px;
 }
 form {
   position: sticky;
   bottom: 0;
-  padding: 10px 0 14px;
+  padding: 0 0 14px;
   background: var(--vscode-editor-background);
   border-top: 1px solid var(--line);
 }
@@ -343,13 +342,11 @@ textarea {
   max-width: 830px;
   margin: 0 auto;
   background: var(--vscode-editor-background);
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  margin-bottom: 9px;
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 11px 3px;
+  padding: 8px 3px;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
 }
@@ -435,7 +432,7 @@ textarea {
   color: var(--muted);
 }
 .turn {
-  scroll-margin-top: 46px;
+  scroll-margin-top: 6px;
 }
 .info {
   margin-bottom: 12px;
@@ -535,9 +532,7 @@ textarea {
 .result {
   font-weight: 500;
 }
-.log p + p {
-  border-top: 1px dashed var(--line);
-}
+
 footer {
   font-size: 11px;
 }
@@ -558,4 +553,52 @@ form {
   .glyph {
     display: none;
   }
+}
+.timeline {
+  padding: 4px 0;
+}
+.timeline:empty {
+  display: none;
+}
+.commentary {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 7px 2px;
+}
+.commentary .avatar {
+  color: var(--vscode-charts-purple, #aa87ea);
+  flex: none;
+}
+.operations {
+  padding-left: 24px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.operations summary {
+  padding: 4px 0;
+}
+.operations summary strong {
+  font-weight: 400;
+}
+.operations p {
+  border-left: 1px solid var(--line);
+  padding: 2px 12px;
+  margin-left: 6px;
+}
+.issues article {
+  padding-bottom: 6px;
+}
+.message.final {
+  padding: 12px 2px 14px;
+}
+.timeline:not(:empty) + .final,
+.final + .final {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+}
+.reference {
+  color: var(--accent);
+  text-align: left;
+  overflow-wrap: anywhere;
 }
