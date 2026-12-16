@@ -3,8 +3,8 @@ import { mkdtemp, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { ask, codexExecutable } from './ask'
-import { choices, listModels, ModelOption } from './modelList'
-import { AI, displayAI, validModel } from './providers'
+import { choices, listModels, ModelOption, effortChoices } from './modelList'
+import { AI, displayAI, displayModel, validModel } from './providers'
 import type { Review } from './model'
 import { reportPrompt } from './report'
 type Project = Pick<Review, 'repositoryId' | 'root'>
@@ -29,9 +29,11 @@ async function selectModel(
   picker.buttons = [refresh, custom]
   picker.matchOnDescription = true
   const manual = Symbol('manual')
-  const model = await new Promise<string | undefined | typeof manual>((resolve) => {
+  let available: ModelOption[] = []
+  const selected = await new Promise<ModelOption | undefined | typeof manual>((resolve) => {
     let active: AbortController | undefined
     function update(items: ModelOption[]) {
+      available = items
       const options = choices(items, current)
       picker.items = options
       if (!picker.value) picker.activeItems = [options.find((x) => x.model === current) ?? options[0]]
@@ -61,7 +63,7 @@ async function selectModel(
         if (!controller.signal.aborted) picker.busy = false
       }
     }
-    function finish(value?: string | typeof manual) {
+    function finish(value: ModelOption | typeof manual) {
       active?.abort()
       resolve(value)
       picker.hide()
@@ -71,8 +73,9 @@ async function selectModel(
       else if (button === custom) finish(manual)
     })
     picker.onDidAccept(() => {
-      const selected = picker.selectedItems[0] ?? picker.activeItems[0]
-      if (selected) finish(selected.model)
+      if (picker.busy) return
+      const item = picker.selectedItems[0] ?? picker.activeItems[0]
+      if (item) finish(item)
     })
     picker.onDidHide(() => {
       active?.abort()
@@ -83,8 +86,8 @@ async function selectModel(
     void load()
   })
   picker.dispose()
-  if (model !== manual) return model
-  return (
+  if (selected !== manual) return selected
+  const model = (
     await v.window.showInputBox({
       title: '自定义模型 · ' + label,
       prompt: '仅用于 CLI 列表未包含的模型',
@@ -93,6 +96,8 @@ async function selectModel(
         value.trim() && validModel(value.trim()) ? undefined : '请输入有效的模型 ID。',
     })
   )?.trim()
+  if (!model) return
+  return available.find((x) => x.model === model) ?? { model, label: model }
 }
 export class ProjectAI {
   constructor(private context: v.ExtensionContext) {}
@@ -105,21 +110,43 @@ export class ProjectAI {
       (['codex', 'claude'] as const).map((provider) => ({
         provider,
         label: provider === 'codex' ? 'Codex CLI' : 'Claude Code CLI',
-        description: provider === old?.provider ? '当前选择 · ' + (old.model || '默认模型') : undefined,
+        description: provider === old?.provider ? '当前选择 · ' + displayModel(old) : undefined,
       })),
       { title: '设置项目 AI 与模型 · ' + p.root, placeHolder: '请先在仓库所在机器安装并登录 CLI' },
     )
     if (!selected) return
     const provider = selected.provider
-    const model = await selectModel(
+    const option = await selectModel(
       p,
       provider,
       selected.label,
       this.context.extension.packageJSON.version,
       old?.provider === provider ? old.model : undefined,
     )
-    if (model === undefined) return
-    const ai = { provider, model }
+    if (!option) return
+    const model = option.model
+    const ai: AI = { provider, model }
+    const current = old?.provider === provider && old.model === model ? old.effort : undefined
+    if (option.efforts?.length) {
+      const levels = effortChoices(option, current)
+      const selection = await v.window.showQuickPick(levels, {
+        title: '选择思考强度 · ' + option.label,
+        placeHolder: '较高强度可能增加耗时和费用',
+        matchOnDescription: true,
+      })
+      if (!selection) return
+      if (selection.effort) ai.effort = selection.effort
+    } else if (option.efforts === undefined && current) {
+      const selection = await v.window.showQuickPick(
+        [
+          { label: '保留原有强度 · ' + current, effort: current },
+          { label: '跟随 CLI 默认设置', effort: undefined },
+        ],
+        { title: '未能读取此模型的思考强度' },
+      )
+      if (!selection) return
+      if (selection.effort) ai.effort = selection.effort
+    }
     if (
       await v.window.showWarningMessage(
         '将 ' + displayAI(ai) + ' 用于这个项目？',
@@ -128,6 +155,9 @@ export class ProjectAI {
           detail: [
             p.root,
             executableFor(ai),
+            ...(!option.efforts?.length && !ai.effort
+              ? ['CLI 未提供此模型的可选思考强度，将使用默认设置。']
+              : []),
             '初审、问答、报告和修复将使用此配置，可能发送代码和评论并产生费用。点击立即修复或批量修复后会直接启动 AI 修改工作树，事后核对路径，请人工验收。仅保存评论不会启动修复。',
           ].join('\n'),
         },

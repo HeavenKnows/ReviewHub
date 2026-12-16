@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { RepositoryIndex, RepositoryEntry, moduleChoices, showWorkingChanges } from './repository'
 import { ProjectAI, generateReport, executableFor } from './projectAI'
-import { defaultAI, displayAI } from './providers'
+import { defaultAI, displayAI, displayModel } from './providers'
 import { FixChat } from './chat'
 import { Standards } from './standards'
 import { QuestionPanel } from './questions'
@@ -1135,7 +1135,7 @@ export function activate(context: v.ExtensionContext) {
           '运行 ' +
             zh(t.mode) +
             ' · ' +
-            (t.model || '默认模型') +
+            displayModel(t) +
             '？ ' +
             current.root +
             '。仅在运行后检查修改范围。',

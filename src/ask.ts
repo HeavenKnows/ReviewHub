@@ -52,7 +52,7 @@ export async function ask(
 ) {
   signal.throwIfAborted()
   const flags = [
-    ...modelArgs(ai.model),
+    ...modelArgs(ai),
     ...(isolated ? ['--skip-git-repo-check', '--disable', 'shell_tool'] : []),
     ...(schema ? ['--output-schema', schema] : []),
   ]
@@ -60,7 +60,7 @@ export async function ask(
   const child = spawn(
     executable,
     ai.provider === 'claude'
-      ? claudeArgs(ai.model, isolated ? 'isolated' : 'ask', schema)
+      ? claudeArgs(ai, isolated ? 'isolated' : 'ask', schema)
       : ['exec', '--ephemeral', '--sandbox', 'read-only', '--json', ...flags, '-'],
     {
       cwd: root,

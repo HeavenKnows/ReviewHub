@@ -30,7 +30,7 @@ if (process.platform !== 'win32') {
     if(q.method==='initialize')send({id:q.id,result:{}})
     if(q.method==='model/list'){
       require('node:fs').writeFileSync(process.env.RH_MODEL_RESULT,'ok')
-      send({id:q.id,result:{data:[{model:'fixture-model',displayName:'Fixture Model'}]}})
+      send({id:q.id,result:{data:[{model:'fixture-model',displayName:'Fixture Model',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}]}]}})
     }
   })
   `,

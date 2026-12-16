@@ -9,7 +9,8 @@ function setup(t) {
   const outfile = path.join(root, 'test.cjs')
   require('esbuild').buildSync({
     stdin: {
-      contents: "export * from './src/modelList'; export * from './src/labels'",
+      contents:
+        "export * from './src/modelList'; export * from './src/labels';export * from './src/providers'",
       resolveDir: process.cwd(),
     },
     outfile,
@@ -40,7 +41,7 @@ test(
   'Codex queries the configured provider, follows cursors and skips invalid and hidden choices',
   posix,
   async (t) => {
-    const { run } = setup(t)
+    const { run, choices } = setup(t)
     const items = await run(
       'codex',
       `
@@ -51,7 +52,7 @@ test(
    assert.equal(q.params.includeHidden,false)
    send({method:'notice'})
    if(q.params.cursor==='page2')send({id:q.id,result:{data:[{id:'two'},{model:'one'}]}})
-   else send({id:q.id,result:{data:[{model:'one',displayName:'First'},{model:'hide',hidden:true},{model:'--bad'}],nextCursor:'page2'}})
+   else send({id:q.id,result:{data:[{model:'one',displayName:'First',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'max'},{reasoningEffort:'persistent'},{reasoningEffort:'low'},null,{reasoningEffort:'--bad'}]},{model:'hide',hidden:true},{model:'--bad'}],nextCursor:'page2'}})
  }`,
     )
     assert.deepEqual(
@@ -59,6 +60,9 @@ test(
       ['one', 'two'],
     )
     assert.equal(items[0].label, 'First')
+    assert.deepEqual(items[0].efforts, ['low', 'max', 'persistent'])
+    assert.deepEqual(items[1].efforts, [])
+    assert.deepEqual(choices(items)[0].efforts, items[0].efforts)
   },
 )
 test(
@@ -74,7 +78,7 @@ test(
  assert.ok(process.argv.includes('--no-session-persistence'))
  assert.equal(process.env.CLAUDE_CODE_SAFE_MODE,'1')
  send({type:'control_response',response:{request_id:q.request_id,subtype:'success',response:{models:[
- {value:'default',displayName:'Default'},{value:'sonnet[1m]',displayName:'Sonnet 1M'},{value:'opus'}]}}})
+ {value:'default',displayName:'Default',supportedEffortLevels:['medium']},{value:'sonnet[1m]',displayName:'Sonnet 1M',supportsEffort:false,supportedEffortLevels:['high']},{value:'opus',supportsEffort:true,supportedEffortLevels:['low','xhigh','max']}]}}})
  `,
     )
     const opts = choices(items, 'opus')
@@ -83,6 +87,10 @@ test(
       ['', 'sonnet[1m]', 'opus'],
     )
     assert.match(opts[2].description, /当前选择/)
+    assert.deepEqual(
+      opts.map((x) => x.efforts),
+      [['medium'], [], ['low', 'xhigh', 'max']],
+    )
   },
 )
 test('Unavailable CLI retains project choice and default', async (t) => {
@@ -114,4 +122,34 @@ test('Review file descriptions put thread count after progress', (t) => {
     assert.equal(fileDescription(f, 3), '已修改 · ' + label + ' · 3 条评论')
     assert.equal(fileDescription(f, 0), '已修改 · ' + label)
   }
+})
+
+test('Effort picker only offers advertised levels, the current level and CLI default', (t) => {
+  const { effortChoices, modelArgs, claudeArgs } = setup(t)
+  const model = { model: 'cli', label: 'CLI', efforts: ['low', 'medium', 'xhigh'] }
+  const options = effortChoices(model, 'xhigh')
+  assert.equal(options[0].effort, 'xhigh')
+  assert.match(options[0].description, /当前选择/)
+  assert.equal(options[0].label, '极高')
+  assert.deepEqual(
+    effortChoices(model, 'max').map((x) => x.effort),
+    [undefined, 'low', 'medium', 'xhigh'],
+  )
+  for (const provider of ['codex', 'claude']) {
+    const ai = { provider, model: '' }
+    assert.deepEqual(modelArgs(ai), [])
+    assert.deepEqual(modelArgs({ ...ai, model: 'existing' }), ['--model', 'existing'])
+    for (const effort of [null, '--bad', 'a"', 'a b', {}, ''])
+      assert.throws(() => modelArgs({ ...ai, effort }))
+  }
+  for (const access of ['fix', 'ask', 'isolated']) {
+    const args = claudeArgs({ provider: 'claude', model: 'opus', effort: 'max' }, access)
+    assert.equal(args[args.indexOf('--effort') + 1], 'max')
+  }
+  assert.deepEqual(modelArgs({ provider: 'codex', model: 'cli', effort: 'high' }), [
+    '--model',
+    'cli',
+    '-c',
+    'model_reasoning_effort="high"',
+  ])
 })

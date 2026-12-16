@@ -17,7 +17,10 @@ const finding = {
 }
 const r = f.create(),
   comment = f.comment(r, 'Change the exported answer to 43 and keep the text constant intact.')
-const task = f.rpc('enqueue', r.id, { mode: 'codex' })
+const task = f.rpc('enqueue', r.id, {
+  mode: 'codex',
+  ai: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
+})
 const report = f.report(task)
 let calls = 0
 const server = http.createServer((req, res) => {
@@ -29,6 +32,7 @@ const server = http.createServer((req, res) => {
       return
     }
     const body = JSON.parse(data)
+    assert.equal(body.reasoning?.effort, 'high')
     if (isCheck) {
       assert.ok(body.text?.format?.schema?.properties?.findings)
       assert.ok(data.includes('不得使用神秘常量'))
@@ -133,7 +137,7 @@ enabled = false
       `
       const {inspect,batches}=require(process.argv[1])
       inspect(process.env.REVIEWHUB_CODEX,process.argv[2],'R1 不得使用神秘常量',
-        batches(JSON.parse(process.argv[3])),AbortSignal.timeout(20000),()=>{})
+        batches(JSON.parse(process.argv[3])),AbortSignal.timeout(20000),()=>{},{provider:'codex',model:'gpt-5.4',effort:'high'})
         .then(f=>console.log(JSON.stringify(f))).catch(e=>{console.error(e);process.exitCode=1})
     `,
       outfile,
@@ -154,7 +158,7 @@ enabled = false
       const turns=[]
       async function probe(){
         for(const question of ['解释一下','还有呢？']){
-          const answer=await ask(process.env.REVIEWHUB_CODEX,process.cwd(),prompt(source,question,turns),AbortSignal.timeout(15000),()=>{})
+          const answer=await ask(process.env.REVIEWHUB_CODEX,process.cwd(),prompt(source,question,turns),AbortSignal.timeout(15000),()=>{},undefined,{provider:'codex',model:'gpt-5.4',effort:'high'})
           turns.push({source,question,answer})
         }
         console.log(JSON.stringify(turns.map(t=>t.answer)))

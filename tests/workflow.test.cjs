@@ -52,6 +52,7 @@ test('Managed models validate before enqueue, and invalid executables release dr
   const c = f.comment(r)
   for (const ai of [
     { provider: 'claude', model: '--tools' },
+    { provider: 'claude', model: 'opus', effort: '--tools' },
     { provider: 'codex', model: 'alias' },
   ])
     assert.throws(() => f.rpc('enqueue', r.id, { mode: 'claude', ai }))
@@ -71,7 +72,7 @@ for (const provider of ['codex', 'claude'])
       const f = sample(t),
         r = f.create()
       const bin = path.join(f.dir, 'cli')
-      const ai = { provider, model: 'sample-model-1' }
+      const ai = { provider, model: 'sample-model-1', effort: 'high' }
       f.env['REVIEWHUB_' + provider.toUpperCase()] = bin
       fs.writeFileSync(
         bin,
@@ -84,6 +85,7 @@ else{
  const input=fs.readFileSync(0,'utf8')
  assert.equal(args[args.indexOf('--model')+1],'sample-model-1')
  assert.ok(args.includes(claude?'acceptEdits':'workspace-write'))
+ assert.equal(args[args.indexOf(claude?'--effort':'-c')+1],claude?'high':'model_reasoning_effort="high"')
  const p=JSON.parse(input.split('## Task JSON')[1].split('\\nThis is an automated run')[0])
  if(p.comments.length>1)assert.ok(input.includes('上次修复'))
  fs.appendFileSync(p.comments[0].path,'// test\\n')
@@ -109,6 +111,7 @@ else{
         }
         const task = i ? f.rpc('enqueue', r.id, { mode: provider, ai }) : one
         assert.equal(task.payload.comments.length, i + 1)
+        assert.equal(task.effort, 'high')
         const done = f.rpc('task.run', task.id)
         assert.equal(done.state, 'succeeded')
         assert.match(JSON.stringify(done.events), /公开进展/)

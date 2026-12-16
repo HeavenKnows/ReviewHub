@@ -1,5 +1,6 @@
 import * as v from 'vscode'
 import type { Task, Review } from './model'
+import { displayModel } from './providers'
 import { zh } from './labels'
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 function turn(t: Task) {
@@ -35,7 +36,7 @@ function turn(t: Task) {
     '</article><h3>' +
     escape(zh(t.mode)) +
     ' · ' +
-    escape(t.model || '默认模型') +
+    escape(displayModel(t)) +
     ' · ' +
     escape(zh(t.state)) +
     '</h3>' +

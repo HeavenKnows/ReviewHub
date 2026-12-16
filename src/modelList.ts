@@ -1,8 +1,40 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { AI, validModel } from './providers'
+import { AI, validModel, validEffort, effortLabel } from './providers'
 
-export type ModelOption = { model: string; label: string; description?: string }
+export type ModelOption = {
+  model: string
+  label: string
+  description?: string
+  efforts?: string[]
+  isDefault?: boolean
+}
+
+function readEfforts(claude: boolean, item: any) {
+  if (claude && item.supportsEffort === false) return []
+  const raw: unknown = claude ? item.supportedEffortLevels : item.supportedReasoningEfforts
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.map((x) => (typeof x === 'string' ? x : x?.reasoningEffort)).filter(validEffort))]
+}
+
+export function effortChoices(option: ModelOption, current?: string) {
+  const levels = option.efforts ?? []
+  const values: (string | undefined)[] = [undefined, ...levels]
+  if (current && levels.includes(current)) {
+    values.splice(values.indexOf(current), 1)
+    values.unshift(current)
+  }
+  return values.map((effort) => {
+    const label = effort ? effortLabel(effort) : '跟随 CLI 默认设置'
+    return {
+      effort,
+      label,
+      description: [effort !== label ? effort : undefined, effort === current ? '当前选择' : undefined]
+        .filter(Boolean)
+        .join(' · '),
+    }
+  })
+}
 
 // Query the same CLI used by the runner. Neither protocol needs a user message.
 export async function listModels(
@@ -80,8 +112,9 @@ export async function listModels(
         if (!Array.isArray(data)) return fail()
         for (const item of data) {
           if (!item || item.hidden) continue
-          const model = claude ? item.value : (item.model ?? item.id)
-          if (!model || !validModel(model) || (claude && model === 'default') || models.has(model)) continue
+          const isAlias = claude && item.value === 'default'
+          const model = isAlias ? '' : claude ? item.value : (item.model ?? item.id)
+          if ((!isAlias && !model) || !validModel(model) || models.has(model)) continue
           const label =
             typeof item.displayName === 'string'
               ? item.displayName
@@ -92,6 +125,8 @@ export async function listModels(
           models.set(model, {
             model,
             label: label || model,
+            efforts: readEfforts(claude, item),
+            isDefault: isAlias || (!claude && item.isDefault === true),
             description: label && label !== model ? model : undefined,
           })
         }
@@ -129,7 +164,10 @@ export async function listModels(
 }
 
 export function choices(models: ModelOption[], current?: string) {
-  const result: ModelOption[] = [{ model: '', label: '使用 CLI 默认模型' }, ...models]
+  const result: ModelOption[] = [
+    { model: '', label: '使用 CLI 默认模型', efforts: models.find((x) => x.isDefault)?.efforts },
+    ...models.filter((x) => x.model),
+  ]
   if (current && !models.some((x) => x.model === current)) {
     result.push({ model: current, label: current, description: '原有设置，未在本次列表中找到' })
   }

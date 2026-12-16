@@ -61,7 +61,7 @@ async function serve(core: Tasks, mcp: boolean) {
         result = {
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'reviewhub', version: '0.2.5' },
+          serverInfo: { name: 'reviewhub', version: '0.2.6' },
         }
       else if (msg.method === 'ping') result = {}
       else if (msg.method === 'tools/list')
@@ -164,7 +164,10 @@ async function main() {
         ids: flag('comments')?.split(','),
         allow: flag('allow')?.split(','),
         mode: flag('mode'),
-        ai: flag('model') ? { provider: flag('mode'), model: flag('model') } : undefined,
+        ai:
+          flag('model') || flag('effort')
+            ? { provider: flag('mode'), model: flag('model') ?? '', effort: flag('effort') }
+            : undefined,
         key: flag('key'),
       }
     if (action === 'report') q.result = JSON.parse(readFileSync(flag('input')!, 'utf8'))

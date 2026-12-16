@@ -19,6 +19,10 @@ exports.run = async () => {
     for (let i = 0; i < 30 && !fs.existsSync(process.env.RH_MODEL_RESULT); i++) await pause(150)
     assert.ok(fs.existsSync(process.env.RH_MODEL_RESULT), 'Model discovery did not run')
     await pause(300)
+    await exec('workbench.action.quickOpenSelectNext')
+    await exec('workbench.action.acceptSelectedQuickOpenItem')
+    await pause(350)
+    // Cancel at the effort picker to leave the fixture's project settings untouched.
     await exec('workbench.action.closeQuickOpen')
     await configure
   }

@@ -149,6 +149,7 @@ export type Task = {
   key: string
   mode: 'manual' | 'codex' | 'claude'
   model?: string
+  effort?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'needs_attention'
   payload: Payload
   after?: string

@@ -1,4 +1,4 @@
-import { AI, validModel } from './providers'
+import { AI, validModel, validEffort } from './providers'
 import { Reviews } from './reviews'
 import { safePath } from './git'
 import { Task, active, taskSchema, reportSchema, now, last, check, uid, differences } from './model'
@@ -75,7 +75,15 @@ export class Tasks extends Reviews {
     const r = this.review(id)
     check(r.status === 'active' && !r.readOnly, 'Only active live reviews can dispatch')
     check(mode === 'manual' || mode === 'codex' || mode === 'claude', 'Unknown mode')
-    check(ai === undefined || (ai && ai.provider === mode && validModel(ai.model)), '模型或 AI 配置无效。')
+    check(
+      ai === undefined ||
+        (ai &&
+          mode !== 'manual' &&
+          ai.provider === mode &&
+          validModel(ai.model) &&
+          (ai.effort === undefined || validEffort(ai.effort))),
+      'AI、模型或思考强度配置无效。',
+    )
     const tasks = this.tasks(id)
     if (key) {
       const old = tasks.find((t) => t.key === key)
@@ -168,6 +176,7 @@ export class Tasks extends Reviews {
       payload,
       mode,
       model: ai?.model,
+      effort: ai?.effort,
       state: 'queued',
       warnings: [],
       events: [],
