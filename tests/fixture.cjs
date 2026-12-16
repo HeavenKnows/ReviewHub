@@ -7,11 +7,14 @@ module.exports = function fixture(unborn = false) {
   const repo = path.join(dir, 'sample project'),
     home = path.join(dir, 'data')
   fs.mkdirSync(repo)
+  // Git for Windows rejects the device path returned by os.devNull.
+  const gitConfig = path.join(dir, 'empty.gitconfig')
+  fs.writeFileSync(gitConfig, '')
   const env = {
     ...process.env,
     REVIEWHUB_HOME: home,
     NODE_NO_WARNINGS: '1',
-    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_GLOBAL: gitConfig,
     GIT_CONFIG_NOSYSTEM: '1',
   }
   const git = (...args) =>
