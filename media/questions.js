@@ -1,70 +1,74 @@
 const api = acquireVsCodeApi()
 const el = (s) => document.querySelector(s)
 const input = el('textarea'),
+  send = el('#send'),
   turns = el('#turns'),
-  statusLine = el('#status'),
-  send = el('#send')
-let busy = false,
+  main = el('main'),
+  context = el('#context')
+let source,
+  pending,
+  submitted = '',
   inline = false,
-  submitted = ''
-function node(tag, text) {
-  const x = document.createElement(tag)
-  x.textContent = text
-  return x
+  busy = false
+function node(tag, cls, text) {
+  const e = document.createElement(tag)
+  e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
 }
-const label = (s) => s.path + ' · L' + s.line + (s.end === s.line ? '' : '–' + s.end)
-function setBusy(value, message) {
-  busy = value
-  input.disabled = value
-  send.textContent = value ? '停止' : '发送'
-  el('#clear').disabled = value
-  statusLine.textContent = message
-  if (!value) input.focus()
+const range = (s) => 'L' + s.line + (s.end === s.line ? '' : '–' + s.end)
+const openSource = (path, line) => api.postMessage({ type: 'open', path, line })
+function controls() {
+  input.disabled = busy || !source
+  send.textContent = busy ? '停止' : '发送'
+  send.disabled = !busy && (!source || !input.value.trim())
+  el('#clear').disabled = busy || !turns.childElementCount
 }
-function scroll() {
-  el('main').scrollTop = el('main').scrollHeight
-}
-function addTurn(who, text) {
-  const box = node('article', '')
-  box.append(node('strong', who), node('div', text))
-  turns.append(box)
-  el('#start').hidden = true
-  scroll()
-  return box.lastElementChild
-}
-function renderAnswer(answer) {
-  const out = addTurn('AI', '')
-  // No HTML or arbitrary URLs from model output. Only the host can resolve a source path.
-  for (const [i, part] of answer.split('```').entries()) {
-    if (i % 2) {
-      out.append(node('pre', part.replace(/^[\w+-]*\n/, '')))
-      continue
-    }
-    let offset = 0
-    for (const match of part.matchAll(/`([^`\n]+):(\d+)`|`([^`\n]+)`|\*\*([^\n*]+)\*\*/g)) {
-      out.append(part.slice(offset, match.index))
-      if (match[1]) {
-        const link = node('button', match[1] + ':' + match[2])
-        link.className = 'reference'
-        link.onclick = () => api.postMessage({ type: 'open', path: match[1], line: Number(match[2]) })
-        out.append(link)
-      } else out.append(node(match[3] ? 'code' : 'b', match[3] || match[4]))
-      offset = match.index + match[0].length
-    }
-    out.append(part.slice(offset))
+function status(message) {
+  if (!pending) {
+    el('#start').hidden = true
+    pending = node('article', 'assistant')
+    pending.append(node('strong', 'author', '✦  AI'), node('div', 'progress'))
+    pending.lastChild.setAttribute('role', 'status')
+    turns.append(pending)
+    main.scrollTop = main.scrollHeight
   }
-  scroll()
+  pending.lastChild.textContent = message
 }
+function prepare(text, fromEditor) {
+  inline = fromEditor
+  submitted = text
+  busy = true
+  controls()
+  status('正在准备问题…')
+}
+function question(text, selection) {
+  const article = node('article', 'mine')
+  const link = node('button', 'origin', selection.path.split('/').at(-1) + ' · ' + range(selection))
+  link.title = '返回源码 · ' + selection.path
+  link.onclick = () => openSource(selection.path, selection.line)
+  article.append(link, node('div', 'question', text))
+  turns.insertBefore(article, pending ?? null)
+}
+function finish(content) {
+  if (!pending) status('')
+  const follow = main.scrollHeight - main.scrollTop - main.clientHeight < 60
+  pending.lastChild.replaceWith(content)
+  if (follow) main.scrollTop = Math.max(0, pending.offsetTop - 18)
+  pending = undefined
+  busy = false
+  controls()
+  input.focus({ preventScroll: true })
+}
+input.oninput = controls
 el('form').onsubmit = (e) => {
   e.preventDefault()
   if (busy) {
     api.postMessage({ type: 'stop' })
     return
   }
-  inline = false
-  submitted = input.value.trim()
-  if (!submitted) return
-  setBusy(true, '正在准备问题…')
+  if (!source || !input.value.trim()) return
+  prepare(input.value.trim(), false)
   api.postMessage({ type: 'ask', text: submitted })
 }
 input.onkeydown = (e) => {
@@ -77,19 +81,33 @@ el('#clear').onclick = () => api.postMessage({ type: 'clear' })
 el('#suggestions').onclick = (e) => {
   if (!busy && e.target.tagName === 'BUTTON') {
     input.value = e.target.textContent
+    controls()
     input.focus()
   }
 }
 window.addEventListener('message', ({ data: m }) => {
   switch (m.type) {
+    case 'focus':
+      if (source && !busy) input.focus()
+      break
+    case 'empty':
+      controls()
+      break
     case 'source':
-      el('#location').textContent = label(m.source)
-      el('#preview').textContent = m.source.text
-      if (m.question) {
-        inline = true
-        submitted = m.question
-        setBusy(true, '正在准备问题…')
-      } else input.focus()
+      source = m.source
+      el('#location').title = source.path
+      context.hidden = false
+      context.open = true
+      el('#location').textContent = source.path
+      el('#lines').textContent = range(source)
+      el('#preview').textContent = source.text
+      el('#suggestions').hidden = false
+      el('#start h2').textContent = '想了解这段代码的哪一部分？'
+      el('#help').textContent = '在下方输入问题，或从一个常见问题开始。'
+      input.placeholder = '提问或继续追问…'
+      controls()
+      if (m.question) prepare(m.question, true)
+      else input.focus()
       break
     case 'preview':
       showPreview(el('#preview'), m.preview)
@@ -97,25 +115,48 @@ window.addEventListener('message', ({ data: m }) => {
     case 'clear':
       turns.replaceChildren()
       el('#start').hidden = false
-      setBusy(false, '上下文已清空')
+      controls()
+      input.focus()
+      break
+    case 'history':
+      for (const turn of m.turns) {
+        question(turn.question, turn.source)
+        const reply = node('article', 'assistant')
+        reply.append(node('strong', 'author', '✦  AI'), reviewMarkdown.block(turn.answer, openSource))
+        turns.append(reply)
+      }
+      el('#start').hidden = !!m.turns.length
+      controls()
+      main.scrollTop = main.scrollHeight
       break
     case 'pending':
+      if (m.inline) {
+        inline = true
+        submitted = m.text
+        busy = true
+        controls()
+      }
       if (!inline) input.value = ''
-      addTurn('你 · ' + label(m.source), m.text)
-      statusLine.textContent = '正在分析选区…'
+      question(m.text, m.source)
+      status('正在分析选区…')
+      main.scrollTop = main.scrollHeight
       break
     case 'progress':
-      statusLine.textContent = m.message
+      status(m.message)
       break
     case 'answer':
-      renderAnswer(m.answer)
-      setBusy(false, '最近 6 轮对话将用于追问')
+      finish(reviewMarkdown.block(m.answer, openSource))
       break
     case 'error':
+      if (m.inline) {
+        inline = true
+        submitted = m.question
+      }
       if (!inline || !input.value) input.value = submitted
-      else if (m.cancelled) addTurn('未发送的问题', submitted)
-      setBusy(false, m.message)
+      else if (m.cancelled && source) question(submitted, source)
+      finish(node('div', 'notice', m.message))
       break
   }
 })
+controls()
 api.postMessage({ type: 'ready' })

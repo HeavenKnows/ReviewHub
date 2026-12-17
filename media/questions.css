@@ -2,8 +2,12 @@
   box-sizing: border-box;
 }
 body {
+  --line: var(--vscode-panel-border, var(--vscode-widget-border, #80808040));
+  --accent: var(--vscode-textLink-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --ai: var(--vscode-charts-purple, #aa87ea);
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 clamp(10px, 3vw, 22px);
   max-width: 820px;
   height: 100vh;
   display: flex;
@@ -11,31 +15,19 @@ body {
   color: var(--vscode-foreground);
   background: var(--vscode-editor-background);
   line-height: 1.65;
+  overflow-wrap: anywhere;
 }
-header,
-#actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-header {
-  border-bottom: 1px solid var(--vscode-panel-border);
-  padding: 12px 0;
-}
-header span,
-#status,
-p {
-  color: var(--vscode-descriptionForeground);
-  font-size: 12px;
+[hidden] {
+  display: none !important;
 }
 button {
-  cursor: pointer;
-  border: 0;
-  color: inherit;
-  background: none;
   font: inherit;
-  padding: 4px 9px;
-  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 4px 8px;
+  border-radius: 5px;
 }
 button:disabled {
   opacity: 0.5;
@@ -47,88 +39,170 @@ button:hover {
 :focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
 }
+header,
+#actions,
+summary,
+#suggestions,
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+header {
+  padding: 13px 0 10px;
+}
+header span,
+#actions span,
+#help,
 #clear,
-#send {
+.origin,
+.author,
+.progress,
+#lines {
+  font-size: 12px;
+  color: var(--muted);
+}
+#clear,
+#send,
+#lines {
   margin-left: auto;
   white-space: nowrap;
 }
+#context {
+  flex: none;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 8px 11px;
+  background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary:before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+details[open] summary:before {
+  transform: rotate(45deg) translateY(-2px);
+}
+#location {
+  font: 12px var(--vscode-editor-font-family, monospace);
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+#preview {
+  max-height: 30vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 12px var(--vscode-editor-font-family, monospace);
+}
+#preview .snippet {
+  max-height: 25vh;
+  border: 0;
+}
 main {
+  position: relative;
   flex: 1;
   overflow: auto;
   min-height: 0;
+  padding: 0 3px;
+  scrollbar-gutter: stable;
 }
 #start {
-  margin-top: 12vh;
+  margin: 8vh 0 0;
 }
 h2 {
-  font-size: 1.35em;
-  line-height: 1.45;
-  font-weight: 550;
-  margin-bottom: 6px;
+  font-size: 1.25em;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+#help {
+  margin: 0;
 }
 #suggestions {
-  display: flex;
-  gap: 8px;
   flex-wrap: wrap;
-  margin-top: 20px;
+  margin: 18px 0;
 }
-#suggestions button,
-form {
-  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+#suggestions button {
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 8px;
 }
 article {
-  margin: 18px 0 24px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  margin: 20px 0;
 }
-article strong {
+.mine {
+  margin-left: auto;
+  width: fit-content;
+  max-width: 88%;
+  padding: 8px 14px 11px;
+  border-radius: 12px 12px 2px 12px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.origin {
   display: block;
-  font-size: 12px;
-  color: var(--vscode-descriptionForeground);
-  margin-bottom: 6px;
-}
-article:nth-child(even) strong {
-  color: var(--vscode-textLink-foreground);
-}
-footer {
-  padding: 12px 0 16px;
-}
-details {
-  padding-bottom: 10px;
-}
-summary {
-  color: var(--vscode-textLink-foreground);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-pre,
-code,
-.reference {
-  font-family: var(--vscode-editor-font-family);
-  font-size: var(--vscode-editor-font-size);
-}
-pre,
-code {
-  background: var(--vscode-textCodeBlock-background);
-  border-radius: 4px;
-}
-pre {
-  overflow: auto;
-  padding: 10px;
-  max-height: 36vh;
-}
-code {
-  padding: 1px 4px;
-}
-.reference {
+  margin: 0 0 4px;
+  color: var(--accent);
   padding: 0;
-  color: var(--vscode-textLink-foreground);
+}
+.origin:hover {
   text-decoration: underline;
 }
+.question {
+  white-space: pre-wrap;
+}
+.author {
+  display: block;
+  color: var(--ai);
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.progress:before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border: 2px solid color-mix(in srgb, var(--ai) 24%, transparent);
+  border-top-color: var(--ai);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress:before {
+    animation: none;
+  }
+}
+.notice {
+  color: var(--vscode-editorWarning-foreground, var(--muted));
+}
+footer {
+  padding: 10px 0 14px;
+}
 form {
-  border-radius: 7px;
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 10px;
   background: var(--vscode-input-background);
-  padding: 10px;
+  padding: 10px 12px;
 }
 form:focus-within {
   border-color: var(--vscode-focusBorder);
@@ -137,7 +211,7 @@ textarea {
   display: block;
   width: 100%;
   resize: vertical;
-  max-height: 35vh;
+  max-height: 28vh;
   border: 0;
   background: transparent;
   color: var(--vscode-input-foreground);
@@ -154,16 +228,21 @@ textarea::placeholder {
 #send {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
-  padding: 4px 14px;
+  padding: 4px 15px;
+  border-radius: 6px;
 }
 #send:hover {
   background: var(--vscode-button-hoverBackground);
 }
-#preview {
-  max-height: 32vh;
-  overflow: auto;
-  white-space: pre-wrap;
-}
-#preview .snippet {
-  max-height: 26vh;
+@media (max-height: 500px) {
+  #preview .snippet {
+    max-height: 16vh;
+  }
+  header,
+  footer {
+    padding: 4px 0;
+  }
+  textarea {
+    height: 2.2em;
+  }
 }

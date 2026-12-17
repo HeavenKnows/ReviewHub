@@ -1,6 +1,16 @@
 const esbuild = require('esbuild'),
   fs = require('node:fs')
 fs.mkdirSync('dist', { recursive: true })
+esbuild.buildSync({
+  entryPoints: ['src/markdown.js'],
+  outfile: 'dist/markdown.js',
+  platform: 'browser',
+  bundle: true,
+  globalName: 'reviewMarkdown',
+  minify: true,
+  target: 'es2022',
+})
+fs.copyFileSync('node_modules/markdown-it/LICENSE', 'dist/markdown-it-LICENSE.txt')
 for (const name of ['cli', 'extension', 'model']) {
   if (!fs.existsSync('src/' + name + '.ts')) continue
   esbuild.buildSync({

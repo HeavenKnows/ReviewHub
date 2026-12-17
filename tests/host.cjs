@@ -62,7 +62,7 @@ exports.run = async () => {
   const codeColumn = v.window.activeTextEditor.viewColumn
   await exec('reviewhub.status', { id: process.env.RH_TEST_TASK })
   await pause(500)
-  assert.match(v.window.tabGroups.activeTabGroup.activeTab.label, /^修复对话 · /)
+  assert.match(v.window.tabGroups.activeTabGroup.activeTab.label, /^修复详情 · /)
   const panelColumn = v.window.tabGroups.activeTabGroup.viewColumn
   assert.notEqual(panelColumn, codeColumn)
   await exec('reviewhub.inspectFixes')
@@ -77,7 +77,7 @@ exports.run = async () => {
   assert.equal(ed.viewColumn, codeColumn)
   assert.match(
     v.window.tabGroups.all.find((g) => g.viewColumn === panelColumn).activeTab.label,
-    /^修复对话 · /,
+    /^修复详情 · /,
   )
   assert.equal(ed.document.getText(ed.selection), '😀中文')
   const inline = () => v.workspace.textDocuments.filter((d) => d.uri.scheme === 'comment')
@@ -182,16 +182,25 @@ exports.run = async () => {
   await exec('reviewhub.unreviewed')
   await exec('reviewhub.reviewed')
   await exec('reviewhub.chat')
+  await pause(300)
+  assert.match(v.window.tabGroups.activeTabGroup.activeTab.label, /^修复详情/)
+  await exec('reviewhub.questionHistory')
+  await pause(400)
+  assert.equal(v.window.tabGroups.activeTabGroup.activeTab.label, '问答详情')
+  assert.equal(
+    v.window.tabGroups.activeTabGroup.viewColumn,
+    panelColumn,
+    'Two detail panels should share the same group',
+  )
   await exec('reviewhub.chat')
   await pause(350)
   const panels = v.window.tabGroups.all
     .flatMap((g) => g.tabs)
-    .filter((tab) => tab.label.startsWith('修复对话 · '))
+    .filter((tab) => tab.label.startsWith('修复详情 · '))
   assert.equal(panels.length, 1)
   await v.window.tabGroups.close(panels[0])
-  await v.window.showTextDocument(ed.document)
-  // An empty question opens the panel for the gutter's range. The active cursor
-  // can be elsewhere and the temporary thread should disappear without a save.
+  await v.window.showTextDocument(ed.document, { viewColumn: codeColumn })
+  // A gutter question stays in the code group. History opens only on request.
   let disposed = false
   await exec('reviewhub.askRange', {
     thread: {
@@ -204,16 +213,30 @@ exports.run = async () => {
     text: '',
   })
   assert.ok(disposed, 'Question left an empty comment thread')
-  const ready = () => v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问 AI · 中文.ts'))
+  await pause(400)
+  assert.equal(
+    v.window.tabGroups.activeTabGroup.viewColumn,
+    codeColumn,
+    'Inline QA must keep focus in code',
+  )
+  await exec('type', { text: '行内追问草稿' })
+  await pause(250)
+  assert.ok(
+    inline().some((d) => d.getText() === '行内追问草稿'),
+    'Inline question editor was not focused',
+  )
+  await exec('reviewhub.questionHistory')
+  const ready = () =>
+    v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问答详情 · 中文.ts'))
   for (let i = 0; i < 40 && !ready(); i++) await pause(150)
   assert.ok(ready(), 'Ask AI webview failed to load')
   await exec('reviewhub.source', { path: 'src/中文.ts' })
   assert.equal(v.window.activeTextEditor.viewColumn, codeColumn)
-  assert.ok(v.window.tabGroups.all.some((g) => g.activeTab?.label === '问 AI · 中文.ts'))
+  assert.ok(v.window.tabGroups.all.some((g) => g.activeTab?.label === '问答详情 · 中文.ts'))
   await exec('reviewhub.ask', ed.document.uri)
   await pause(300)
   assert.equal(
-    v.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.label === '问 AI · 中文.ts').length,
+    v.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.label === '问答详情 · 中文.ts').length,
     1,
   )
   await exec('workbench.action.closeActiveEditor')

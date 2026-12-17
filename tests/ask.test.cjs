@@ -125,9 +125,28 @@ test('Gutter questions wait for the panel, respect consent and use the selected 
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(probe.calls, [
     { source: initial, question: '为什么？', count: 0 },
-    { source: next, question: '下游呢？', count: 1 },
+    { source: next, question: '下游呢？', count: 0 },
   ])
   panel.show(f.repo, next, ai, 1, '')
   assert.equal(probe.calls.length, 2)
   assert.equal(probe.messages.at(-1).type, 'source')
+  panel.inline(f.repo, { source: initial }, ai, '继续')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(probe.calls.at(-1).count, 1)
+  assert.equal(panel.history(initial).turns.length, 2)
+  assert.equal(panel.history(next).turns.length, 1)
+  panel.show(f.repo, undefined, ai)
+  assert.equal(probe.messages.at(-1).type, 'focus')
+  await probe.receive({ type: 'clear' })
+  assert.equal(panel.history(initial).turns.length, 0)
+  const onlyInline = new QuestionPanel({}, () => {})
+  const before = probe.messages.length
+  onlyInline.inline(f.repo, { source: initial }, ai, '行内问答')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(probe.messages.length, before, 'Inline question must not open a webview')
+  onlyInline.show(f.repo, undefined, ai)
+  await probe.receive({ type: 'ready' })
+  assert.equal(probe.messages.at(-1).type, 'history')
+  assert.equal(probe.messages.at(-1).turns[0].question, '行内问答')
+  assert.equal(probe.messages.at(-1).turns[0].answer, 'answer')
 })

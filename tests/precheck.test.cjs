@@ -137,7 +137,13 @@ test('Keyboard commands stay scoped to ReviewHub and immediate fix is separate f
   const actions = contributes.menus['comments/commentThread/context']
     .filter((x) => x.when.includes('!commentThread'))
     .map((x) => x.command)
-  assert.deepEqual(actions, ['reviewhub.save', 'reviewhub.askRange', 'reviewhub.send'])
+  assert.equal(actions[0], 'reviewhub.save')
+  assert.deepEqual(actions.slice().reverse(), ['reviewhub.askRange', 'reviewhub.send', 'reviewhub.save'])
+  assert.ok(
+    contributes.menus['comments/comment/context'].some(
+      (x) => x.command === 'reviewhub.askInline' && x.when.includes('reviewhubQuestion'),
+    ),
+  )
   const followActions = (menu, match) =>
     contributes.menus[menu].filter((x) => x.when.includes(match)).map((x) => x.command)
   assert.deepEqual(followActions('comments/commentThread/context', 'followable'), [

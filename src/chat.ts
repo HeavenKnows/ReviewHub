@@ -1,12 +1,10 @@
 import * as v from 'vscode'
+import { detailColumn } from './detailColumn'
 import { randomBytes } from 'node:crypto'
 import type { Task, Review, FollowUp } from './model'
 import type { Activity } from './codexSession'
-import { repairTurn, repairQuestion } from './chatView'
+import { repairTurn } from './chatView'
 import { acceptanceQueue } from './acceptance'
-import { ask } from './ask'
-import { AI, displayAI } from './providers'
-import { executableFor } from './projectAI'
 import { zh } from './labels'
 
 type Actions = {
@@ -14,8 +12,8 @@ type Actions = {
   context: (id: string) => Promise<Record<string, import('./sourcePreview').Preview>>
   review: (taskId: string, commentId: string) => void
   source: (taskId: string, commentId: string) => void
-  ai: () => AI
-  adjust: (request: FollowUp) => Promise<void>
+  jump: (path: string, line: number) => Promise<void>
+  adjust: (request: FollowUp, ids: string[]) => Promise<void>
 }
 export class FixChat implements v.Disposable {
   private panel?: v.WebviewPanel
@@ -25,13 +23,11 @@ export class FixChat implements v.Disposable {
   private live = new Map<string, Activity>()
   private ready = false
   private focus?: string
-  private request?: AbortController
   constructor(
     private context: v.ExtensionContext,
     private actions: Actions,
   ) {}
   dispose() {
-    this.request?.abort()
     this.panel?.dispose()
     this.panel = undefined
     this.id = undefined
@@ -51,25 +47,23 @@ export class FixChat implements v.Disposable {
     })
     this.focus = undefined
   }
-  show(r: Review, tasks: Task[], taskId?: string) {
+  show(r: Review, tasks: Task[], taskId?: string, focusPanel = false) {
     if (this.id !== r.id) this.dispose()
     this.focus = taskId
     if (!this.panel) {
       const assets = v.Uri.joinPath(this.context.extensionUri, 'media')
+      const dist = v.Uri.joinPath(this.context.extensionUri, 'dist')
       const panel = v.window.createWebviewPanel(
         'reviewhub.fixes',
-        '修复对话 · ' + r.title,
-        { viewColumn: v.ViewColumn.Beside, preserveFocus: !taskId },
-        { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [assets] },
+        '修复详情 · ' + r.title,
+        { viewColumn: detailColumn(), preserveFocus: !taskId && !focusPanel },
+        { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [assets, dist] },
       )
       this.panel = panel
       this.id = r.id
       this.ready = false
       const web = panel.webview
-      const root = r.root
-      let consent = '',
-        busy = false
-      const history: { scope: string; question: string; answer: string }[] = []
+      let busy = false
       const send = (data: object) => {
         if (this.panel === panel) void web.postMessage(data)
       }
@@ -80,8 +74,11 @@ export class FixChat implements v.Disposable {
           this.publish()
           return
         }
-        if (msg.type === 'stop') {
-          this.request?.abort()
+        if (msg.type === 'open') {
+          if (typeof msg.path === 'string' && Number.isSafeInteger(msg.line) && msg.line > 0)
+            await this.actions.jump(msg.path, msg.line).catch(() => {
+              void v.window.showWarningMessage('无法打开引用，请核对仓库内的文件路径。')
+            })
           return
         }
         if (msg.type === 'diff' && typeof msg.id === 'string' && typeof msg.path === 'string') {
@@ -110,79 +107,40 @@ export class FixChat implements v.Disposable {
           this.actions.open(msg.id)
           return
         }
-        if (busy || !['ask', 'adjust'].includes(msg.type) || typeof msg.text !== 'string') return
+        if (busy || msg.type !== 'adjust' || typeof msg.text !== 'string') return
         const text = msg.text.trim()
         const turn = this.turns.find((t) => t.id === msg.scope)
-        if (!text || text.length > 4000 || (!turn && msg.scope !== 'all')) {
-          send({ type: 'error', message: '请核对修复轮次并输入 1 至 4000 个字符。' })
+        const targets = msg.scope === 'all' ? this.turns.flatMap((t) => t.eligible) : turn?.eligible
+        if (
+          !this.writable ||
+          !text ||
+          text.length > 4000 ||
+          !targets?.length ||
+          !Array.isArray(msg.ids) ||
+          JSON.stringify(targets) !== JSON.stringify(msg.ids)
+        ) {
+          send({ type: 'error', message: '修复范围已变化或不可用，请重新选择待调整的评论。' })
           return
         }
         busy = true
-        const dialog = history
-          .filter((x) => x.scope === msg.scope)
-          .slice(-4)
-          .map((x) => ({ question: x.question.slice(0, 800), answer: x.answer.slice(0, 2400) }))
         try {
-          if (msg.type === 'adjust') {
-            if (!this.writable) throw Error('当前审查只能查看。')
-            await this.actions.adjust({
+          await this.actions.adjust(
+            {
               ...(turn ? { kind: 'round', taskId: turn.id } : { kind: 'all' }),
               text,
-              ...(dialog.length ? { context: JSON.stringify(dialog).slice(0, 16000) } : {}),
-            })
-            send({ type: 'submitted' })
-            return
-          }
-          const ai = this.actions.ai()
-          const executable = executableFor(ai)
-          const key = JSON.stringify([ai, executable])
-          const request = new AbortController()
-          this.request = request
-          if (consent !== key) {
-            const ok = await v.window.showInformationMessage(
-              '使用 ' + displayAI(ai) + ' 讨论修复结果？',
-              {
-                modal: true,
-                detail:
-                  '会发送本次问题、所选修复记录摘要和近期问答。AI 可只读检索当前仓库，可能产生费用。\n' +
-                  root,
-              },
-              '发送',
-            )
-            if (!ok || request.signal.aborted) throw Error('未发送。')
-            consent = key
-          }
-          const answer = await ask(
-            executable,
-            root,
-            repairQuestion(turn ? [turn] : this.turns, text, dialog),
-            AbortSignal.any([request.signal, AbortSignal.timeout(180000)]),
-            (message) => send({ type: 'progress', message }),
-            undefined,
-            ai,
+            },
+            targets,
           )
-          history.push({ scope: msg.scope, question: text, answer })
-          if (history.length > 12) history.shift()
-          send({ type: 'answer', question: text, answer, scope: msg.scope })
+          send({ type: 'submitted' })
         } catch (e) {
-          send({
-            type: 'error',
-            message: this.request?.signal.aborted
-              ? '已停止。'
-              : e instanceof Error
-                ? zh(e.message)
-                : '请求失败。',
-          })
+          send({ type: 'error', message: e instanceof Error ? zh(e.message) : '请求失败。' })
         } finally {
           busy = false
-          if (panel === this.panel) this.request = undefined
         }
       })
       panel.onDidDispose(() => {
         listener.dispose()
         if (this.panel === panel) {
-          this.request?.abort()
-          this.request = undefined
           this.panel = undefined
           this.turns = []
           this.ready = false
@@ -193,30 +151,32 @@ export class FixChat implements v.Disposable {
       web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="${asset('fixes.css')}"><link rel="stylesheet" href="${asset('preview.css')}"></head>
+<link rel="stylesheet" href="${asset('fixes.css')}"><link rel="stylesheet" href="${asset('preview.css')}"><link rel="stylesheet" href="${asset('markdown.css')}"></head>
 <body><main aria-label="修复记录"></main>
-<section id="discussion" aria-live="polite"></section>
+
 <form hidden>
-<header id="activity" hidden><span id="indicator"></span><button type="button" id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button><span id="clock"></span></header>
-<div class="scope"><select id="scope" aria-label="选择修复范围"></select><span id="count" class="meta"></span></div>
-<textarea rows="2" maxlength="4000" aria-label="讨论或调整修复" placeholder="询问修复思路，或说明还需要怎样调整…"></textarea>
-<div class="controls"><span role="status" id="hint" class="meta"></span><button type="submit" id="ask">只读提问</button><button type="button" id="adjust">继续修复</button></div>
+<header id="activity" hidden><span id="indicator"></span><button type="button" id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button></header>
+<div class="composer">
+<textarea rows="2" maxlength="4000" aria-label="发送修复指令" placeholder="告诉 AI 接下来要怎么修改…"></textarea>
+<div class="controls"><span id="target"></span><button type="button" id="batch" hidden></button><button type="submit" id="adjust" title="Enter 发送，Shift+Enter 换行">发送</button></div>
+</div><div role="alert" id="error" hidden></div>
 </form>
-<script nonce="${nonce}" src="${asset('preview.js')}"></script><script nonce="${nonce}" src="${asset('fixes.js')}"></script></body></html>`
-    } else this.panel.reveal(this.panel.viewColumn, !taskId)
+<script nonce="${nonce}" src="${web.asWebviewUri(v.Uri.joinPath(dist, 'markdown.js'))}"></script><script nonce="${nonce}" src="${asset('preview.js')}"></script><script nonce="${nonce}" src="${asset('fixes.js')}"></script></body></html>`
+    } else this.panel.reveal(this.panel.viewColumn, !taskId && !focusPanel)
     this.update(r, tasks)
   }
   progress(task: Task, message: string, activity?: Activity) {
     if (!this.panel || this.id !== task.reviewId) return
     const id = task.id
     const old = this.live.get(id)
-    const phase = message.startsWith('执行命令 · ')
-      ? message.slice(7)
-      : message === '正在执行本地命令…'
-        ? '正在运行命令'
-        : message.startsWith('修改文件')
-          ? '正在修改文件'
-          : '正在分析代码'
+    const phase =
+      message.startsWith('执行命令 · ') && message !== '执行命令 · 执行本地命令'
+        ? message.slice(7)
+        : message === '正在执行本地命令…' || message === '执行命令 · 执行本地命令'
+          ? '正在处理代码'
+          : message.startsWith('修改文件')
+            ? '正在修改文件'
+            : '正在分析代码'
     const state = { ...old, ...(activity ?? { phase, preview: '' }) }
     this.live.set(id, state)
     const index = this.turns.findIndex((t) => t.id === id)
@@ -231,6 +191,7 @@ export class FixChat implements v.Disposable {
     if (this.ready) {
       const patch = turn && {
         state: turn.state,
+        started: turn.started,
         session: turn.session,
         label: turn.label,
         progress: turn.progress,

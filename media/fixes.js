@@ -6,7 +6,8 @@ function node(tag, cls, text) {
   if (text !== undefined) e.textContent = text
   return e
 }
-// Model prose is text, even when it contains HTML. Only style inline code.
+const markdown = (text) =>
+  reviewMarkdown.block(text, (path, line) => api.postMessage({ type: 'open', path, line }))
 function prose(text, cls = '') {
   const e = node('p', cls)
   for (const [i, part] of text.split(/`([^`\n]+)`/g).entries())
@@ -25,12 +26,12 @@ function message(role, title, text, result) {
   const caption = node('div', 'caption')
   caption.append(node('span', 'avatar', role === 'mine' ? '我' : '✦'), node('strong', '', title))
   if (result) caption.append(result)
-  box.append(caption, prose(text))
+  box.append(caption, role.startsWith('ai') ? markdown(text) : prose(text))
   return box
 }
 const bar = document.querySelector('#activity')
 const state = document.querySelector('#state')
-const clock = document.querySelector('#clock')
+
 const contexts = new Map()
 function contextFor(section) {
   const id = section.dataset.id
@@ -90,46 +91,41 @@ function showAction(text) {
 let liveById = {}
 function updateStatus() {
   const active = previous.find((t) => t.state === 'running') || previous.find((t) => t.state === 'queued')
-  const t = active || previous.at(-1)
-  bar.hidden = !t
-  if (!t) return
+  bar.hidden = !active
+  if (!active) {
+    showAction('')
+    return
+  }
+  const t = active
   bar.className = t.state
   const waiting = previous.filter((other) => other.state === 'queued' && other !== t).length
   const data = liveById[t.id]
-  const status =
-    t.state === 'running'
-      ? 'AI 执行中'
-      : t.state === 'succeeded'
-        ? '已完成 · ' + t.label
-        : t.state === 'needs_attention'
-          ? '已结束 · ' + t.label
-          : t.label
+  const status = t.state === 'running' ? 'AI 执行中' : t.label
   const title =
     '第 ' + (previous.indexOf(t) + 1) + ' 轮 · ' + status + (waiting ? ' · ' + waiting + ' 排队' : '')
   if (stage.textContent !== title) stage.textContent = title
   const phase = data?.phase
-  const action =
-    data?.preview ||
-    (phase === '正在运行命令'
-      ? '正在运行第 ' + Math.max(1, t.commands) + ' 条命令'
-      : !phase || phase === '正在分析代码'
-        ? t.progress.at(-1) || phase
-        : phase)
-  showAction(active ? action || (t.state === 'queued' ? '等待执行' : '正在处理…') : '')
-  state.title = active ? currentAction.textContent + ' · 点击定位到这一轮' : '定位到这一轮'
+  const action = data?.preview || (!phase || phase === '正在分析代码' ? t.progress.at(-1) || phase : phase)
+  showAction(action || (t.state === 'queued' ? '等待执行' : '正在处理…'))
+  state.title = currentAction.textContent + ' · 点击定位到这一轮'
   state.onclick = () => focusTurn(t.id)
-  const elapsed = Math.max(
-    0,
-    Math.floor(((t.end ? Date.parse(t.end) : Date.now()) - Date.parse(t.time)) / 1000),
-  )
-  clock.textContent =
-    Number.isFinite(elapsed) && (active || t.end)
-      ? (elapsed >= 60 ? Math.floor(elapsed / 60) + ' 分 ' : '') + (elapsed % 60) + ' 秒'
-      : ''
 }
-setInterval(() => {
-  if (!document.hidden && (bar.className === 'running' || bar.className === 'queued')) updateStatus()
-}, 1000)
+function duration(t) {
+  if (t.state === 'queued' || !t.time) return ''
+  const start = Date.parse(t.started || t.time)
+  const elapsed = Math.max(0, Math.floor(((t.end ? Date.parse(t.end) : Date.now()) - start) / 1000))
+  if (!Number.isFinite(elapsed)) return ''
+  return (elapsed >= 60 ? Math.floor(elapsed / 60) + ' 分 ' : '') + (elapsed % 60) + ' 秒'
+}
+function tick() {
+  if (document.hidden) return
+  for (const section of main.querySelectorAll('.turn[data-state="running"]')) {
+    const t = previous.find((x) => x.id === section.dataset.id)
+    if (t) section.querySelector('.duration').textContent = duration(t)
+  }
+}
+setInterval(tick, 1000)
+document.addEventListener('visibilitychange', tick)
 function renderSteps(box, steps) {
   const children = Array.from(box.children)
   for (const [i, step] of steps.entries()) {
@@ -139,11 +135,10 @@ function renderSteps(box, steps) {
     let row
     if (step.type === 'note') {
       row = node('div', 'commentary')
-      row.append(node('span', 'avatar', '✦'), prose(label))
+      row.append(node('span', 'avatar', '✦'), markdown(label))
       row.setAttribute('aria-label', 'AI 进展')
     } else {
-      const actions = step.items.filter((x) => !x.startsWith('命令结束 · '))
-      const failures = step.items.length - actions.length
+      const actions = step.items
       const counts = new Map()
       for (const action of actions) {
         const kind = action.startsWith('读取 ')
@@ -159,10 +154,9 @@ function renderSteps(box, steps) {
         actions.length > 1
           ? Array.from(counts, ([name, n]) => name + (n > 1 ? ' × ' + n : '')).join(' · ')
           : actions[0] || '命令结果'
-      row = fold(title, failures ? '非零退出 ' + failures : '', 'operations')
+      row = fold(title, '', 'operations')
       row.open = previous?.open ?? false
-      for (const action of step.items)
-        row.append(prose(action, action.startsWith('命令结束 · ') ? 'blocked' : ''))
+      for (const action of step.items) row.append(prose(action))
     }
     row.dataset.count = step.items.length
     row.dataset.last = label
@@ -180,7 +174,9 @@ function turn(t, index, last) {
   section.dataset.state = t.state
   section.open = last || live
   const header = section.firstElementChild
-  header.append(node('span', 'badge ' + t.state, t.label))
+  const clock = node('span', 'duration', duration(t))
+  clock.title = '本轮耗时'
+  header.append(clock, node('span', 'badge ' + t.state, t.label))
   const info = node('div', 'info meta')
   info.append(node('span', '', t.provider + ' · ' + t.model))
   if (t.session && (t.state !== 'queued' || t.session !== '独立运行'))
@@ -193,6 +189,12 @@ function turn(t, index, last) {
         new Date(t.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
       ),
     )
+  if (writable && t.eligible.length) {
+    const reply = node('button', 'reply-round', '回复本轮')
+    reply.title = '仅对本轮 ' + t.eligible.length + ' 条未解决的评论发送指令'
+    reply.onclick = () => choose(t.id)
+    info.append(reply)
+  }
   const raw = node('button', 'raw', '原始 JSON')
   raw.title = '查看原始任务数据，用于排查问题'
   raw.onclick = () => api.postMessage({ type: 'raw', id: t.id })
@@ -343,7 +345,7 @@ function renderTurns(turns) {
   if (!previous.length) main.replaceChildren()
   const appended = turns.length > previous.length
   const existing = main.querySelectorAll(':scope > .turn')
-  if (appended && discussion.childElementCount) main.append(...discussion.children)
+
   turns.forEach((t, i) => {
     const old = existing[i]
     if (old && JSON.stringify(previous[i]) === JSON.stringify(t)) {
@@ -367,36 +369,64 @@ function renderTurns(turns) {
   previous = turns
   updateStatus()
   if (appended) main.lastElementChild.scrollIntoView({ block: 'start' })
-  else if (bottom && !discussion.childElementCount)
-    window.scrollTo(0, document.documentElement.scrollHeight)
+  else if (bottom) window.scrollTo(0, document.documentElement.scrollHeight)
 }
 
 const form = document.querySelector('form'),
-  selector = document.querySelector('#scope'),
   input = document.querySelector('textarea'),
-  ask = document.querySelector('#ask'),
-  adjust = document.querySelector('#adjust'),
-  hint = document.querySelector('#hint'),
-  discussion = document.querySelector('#discussion')
-const shortcut = navigator.platform.includes('Mac') ? 'Cmd' : 'Ctrl'
-let pending = '',
-  writable = false
-function controls(message) {
-  const targets = previous.filter((t) => selector.value === 'all' || selector.value === t.id)
-  const count = new Set(targets.flatMap((t) => t.eligible)).size
-  document.querySelector('#count').textContent = writable ? count + ' 条可调整' : '只读'
-  const busy = !!pending
-  selector.disabled = busy
-  input.disabled = busy
-  ask.textContent = pending === 'ask' ? '停止' : '只读提问'
-  ask.disabled = pending === 'adjust'
-  adjust.disabled = busy || !count || !writable
-  adjust.title = adjust.disabled
-    ? '只对已返回结果且未解决的评论继续修复'
-    : '让项目 AI 直接修改代码 · ' + shortcut + '+Enter'
-  hint.textContent =
-    message ||
-    (busy ? '处理中…' : adjust.disabled ? 'Enter 提问' : 'Enter 提问 · ' + shortcut + '+Enter 修复')
+  send = document.querySelector('#adjust'),
+  batch = document.querySelector('#batch'),
+  target = document.querySelector('#target'),
+  error = document.querySelector('#error')
+let pending = false,
+  writable = false,
+  scope = '',
+  draftIds
+function ids() {
+  return previous.filter((t) => scope === 'all' || scope === t.id).flatMap((t) => t.eligible)
+}
+function controls() {
+  const selected = ids()
+  const index = previous.findIndex((t) => t.id === scope)
+  const count = selected.length
+  const total = previous.reduce((n, t) => n + t.eligible.length, 0)
+  const changed = draftIds && JSON.stringify(draftIds) !== JSON.stringify(selected)
+  const title = scope === 'all' ? '全部修复' : '第 ' + (index + 1) + ' 轮'
+  target.textContent = changed
+    ? '范围已变化，请重新选择'
+    : count
+      ? title + ' · ' + count + ' 条'
+      : total
+        ? '点「回复本轮」选择目标'
+        : '暂无可调整的评论'
+  batch.hidden = pending || !total || (!changed && scope !== 'all' && total === count)
+  batch.textContent = scope === 'all' ? '仅回复最近一轮' : '调整全部 ' + total + ' 条'
+  input.disabled = pending || !writable
+  input.placeholder = total ? '告诉 AI 接下来要怎么修改…' : '等待修复结果，或先派发评论…'
+  send.disabled = pending || !count || !writable || !input.value.trim() || !!changed
+  send.textContent = pending ? '发送中…' : '发送'
+  send.title = '向项目 AI 发送修复指令，允许修改代码。Enter 发送，Shift+Enter 换行'
+  for (const section of main.querySelectorAll('.turn')) {
+    const button = section.querySelector('.reply-round')
+    if (button) {
+      button.disabled = pending
+      button.setAttribute('aria-pressed', String(!changed && scope === section.dataset.id))
+    }
+  }
+}
+function choose(id) {
+  if (pending) return
+  scope = id
+  draftIds = input.value.trim() ? ids() : undefined
+  error.hidden = true
+  controls()
+  input.focus({ preventScroll: true })
+}
+batch.onclick = () => choose(scope === 'all' ? previous.findLast((t) => t.eligible.length)?.id : 'all')
+input.oninput = () => {
+  if (!input.value.trim()) draftIds = undefined
+  else if (!draftIds && ids().length) draftIds = ids()
+  controls()
 }
 function focusTurn(id) {
   const active = Array.from(main.children).find((e) => e.dataset.id === id)
@@ -404,34 +434,19 @@ function focusTurn(id) {
   active.open = true
   active.scrollIntoView({ block: 'start' })
 }
-selector.onchange = () => {
-  controls()
-  if (selector.value !== 'all') focusTurn(selector.value)
-}
-function send(type) {
-  if (pending === 'ask' && type === 'ask') {
-    api.postMessage({ type: 'stop' })
-    return
-  }
-  if (pending || (type === 'adjust' && adjust.disabled)) return
-  const text = input.value.trim()
-  if (!text) {
-    input.focus()
-    return
-  }
-  pending = type
-  controls(type === 'ask' ? '正在查阅修复记录…' : '正在派发…')
-  api.postMessage({ type, scope: selector.value, text })
-}
 form.onsubmit = (e) => {
   e.preventDefault()
-  send('ask')
+  controls()
+  if (send.disabled) return
+  pending = true
+  error.hidden = true
+  controls()
+  api.postMessage({ type: 'adjust', scope, ids: ids(), text: input.value.trim() })
 }
-adjust.onclick = () => send('adjust')
 input.onkeydown = (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return
   e.preventDefault()
-  send(e.ctrlKey || e.metaKey ? 'adjust' : 'ask')
+  form.requestSubmit()
 }
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'context') {
@@ -459,8 +474,7 @@ window.addEventListener('message', ({ data: m }) => {
         if (timeline) {
           const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 48
           renderSteps(timeline, t.steps ?? [])
-          if (pinned && !discussion.childElementCount)
-            window.scrollTo(0, document.documentElement.scrollHeight)
+          if (pinned) window.scrollTo(0, document.documentElement.scrollHeight)
         }
       }
     }
@@ -469,47 +483,28 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (m.type === 'turns') {
     liveById = m.live || {}
-    const old = selector.value
     writable = m.writable
     const added = m.turns.length > previous.length
     renderTurns(m.turns)
     form.hidden = !previous.length
-    const all = new Option('全部修复', 'all')
-    selector.replaceChildren(
-      all,
-      ...previous
-        .map((t, i) => new Option('第 ' + (i + 1) + ' 轮 · ' + t.issues.length + ' 条评论', t.id))
-        .reverse(),
-    )
-    selector.value =
-      m.focus || ((!added || pending || input.value) && old ? old : previous.at(-1)?.id || 'all')
+    document.querySelector('.composer').hidden = !writable
+    if (!draftIds && !pending && (m.focus || added || !scope)) scope = m.focus || previous.at(-1)?.id
     if (m.focus) focusTurn(m.focus)
     controls()
     return
   }
-  if (m.type === 'progress') {
-    controls(m.message)
-    return
-  }
-  if (!['error', 'submitted', 'answer'].includes(m.type)) return
-  if (m.type === 'answer') {
-    const box = node('article', 'exchange')
-    const n = previous.findIndex((t) => t.id === m.scope)
-    box.append(
-      node('strong', 'meta', '只读问答 · ' + (n < 0 ? '全部修复' : '第 ' + (n + 1) + ' 轮')),
-      message('mine', '我的问题', m.question),
-      message('ai', 'AI 回复', m.answer),
-    )
-    discussion.append(box)
-    box.scrollIntoView({ block: 'start' })
-  }
+  if (m.type !== 'submitted' && m.type !== 'error') return
+  pending = false
   if (m.type === 'submitted') {
-    selector.value = previous.at(-1)?.id || 'all'
-    focusTurn(selector.value)
+    scope = previous.at(-1)?.id
+    input.value = ''
+    draftIds = undefined
+    focusTurn(scope)
+  } else {
+    error.textContent = m.message
+    error.hidden = false
   }
-  if (m.type !== 'error') input.value = ''
-  pending = ''
-  controls(m.type === 'error' ? m.message : '')
+  controls()
   input.focus({ preventScroll: true })
 })
 api.postMessage({ type: 'ready' })

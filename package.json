@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -36,6 +36,7 @@
     "@types/vscode": "1.96.0",
     "@vscode/vsce": "3.6.0",
     "esbuild": "0.25.12",
+    "markdown-it": "14.3.4",
     "prettier": "3.6.2",
     "typescript": "5.8.3",
     "zod": "4.1.12"
@@ -65,9 +66,37 @@
       },
       {
         "command": "reviewhub.chat",
-        "title": "打开修复对话",
+        "title": "修复详情",
         "category": "ReviewHub",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "reviewhub.questionHistory",
+        "title": "问答详情",
+        "category": "ReviewHub",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "reviewhub.questionTab",
+        "title": "问答",
+        "category": "ReviewHub",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "reviewhub.commentsTab",
+        "title": "评论",
+        "category": "ReviewHub",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "reviewhub.historyTab",
+        "title": "切换评论和问答",
+        "category": "ReviewHub"
+      },
+      {
+        "command": "reviewhub.askInline",
+        "title": "问 AI（只读）",
+        "category": "ReviewHub"
       },
       {
         "command": "reviewhub.report",
@@ -438,7 +467,7 @@
         "key": "ctrl+enter",
         "mac": "cmd+enter",
         "command": "reviewhub.submitFix",
-        "when": "commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible && reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || ((commentThread == followable || commentThread == acceptance) && !comment))"
+        "when": "commentEditorFocused && commentController == reviewhub && !isComposing && !suggestWidgetVisible && reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || commentThread == newComment || ((commentThread == followable || commentThread == acceptance) && !comment))"
       },
       {
         "key": "ctrl+enter",
@@ -819,17 +848,17 @@
         },
         {
           "command": "reviewhub.save",
-          "when": "commentController == reviewhub && !commentThread",
+          "when": "commentController == reviewhub && (!commentThread || commentThread == newComment)",
           "group": "inline@0"
         },
         {
-          "command": "reviewhub.askRange",
-          "when": "commentController == reviewhub && !commentThread",
+          "command": "reviewhub.send",
+          "when": "commentController == reviewhub && (!commentThread || commentThread == newComment)",
           "group": "inline@1"
         },
         {
-          "command": "reviewhub.send",
-          "when": "commentController == reviewhub && !commentThread",
+          "command": "reviewhub.askRange",
+          "when": "commentController == reviewhub && (!commentThread || commentThread == newComment)",
           "group": "inline@2"
         },
         {
@@ -839,6 +868,11 @@
         }
       ],
       "comments/comment/context": [
+        {
+          "command": "reviewhub.askInline",
+          "when": "commentController == reviewhub && comment == reviewhubQuestion",
+          "group": "inline@0"
+        },
         {
           "command": "reviewhub.applyEdit",
           "when": "commentController == reviewhub && comment == reviewhubEditing",
@@ -891,6 +925,16 @@
         }
       ],
       "comments/commentThread/title": [
+        {
+          "command": "reviewhub.questionTab",
+          "when": "commentController == reviewhub && reviewhub.canAdd && commentThread != questions && commentThread != closed",
+          "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.commentsTab",
+          "when": "commentController == reviewhub && commentThread == questions",
+          "group": "navigation@0"
+        },
         {
           "command": "reviewhub.previousFix",
           "when": "commentController == reviewhub && commentThread == acceptance",
@@ -964,84 +1008,104 @@
       ],
       "commandPalette": [
         {
-          "command": "reviewhub.selected",
+          "command": "reviewhub.questionTab",
           "when": "false",
           "group": "reviewhub@0"
         },
         {
-          "command": "reviewhub.save",
+          "command": "reviewhub.commentsTab",
           "when": "false",
           "group": "reviewhub@1"
         },
         {
-          "command": "reviewhub.askRange",
+          "command": "reviewhub.historyTab",
           "when": "false",
           "group": "reviewhub@2"
         },
         {
-          "command": "reviewhub.send",
+          "command": "reviewhub.askInline",
           "when": "false",
           "group": "reviewhub@3"
         },
         {
-          "command": "reviewhub.reply",
+          "command": "reviewhub.selected",
           "when": "false",
           "group": "reviewhub@4"
         },
         {
-          "command": "reviewhub.browse",
+          "command": "reviewhub.save",
           "when": "false",
           "group": "reviewhub@5"
         },
         {
-          "command": "reviewhub.includeFile",
+          "command": "reviewhub.askRange",
           "when": "false",
           "group": "reviewhub@6"
         },
         {
-          "command": "reviewhub.accept",
+          "command": "reviewhub.send",
           "when": "false",
           "group": "reviewhub@7"
         },
         {
-          "command": "reviewhub.delete",
+          "command": "reviewhub.reply",
           "when": "false",
           "group": "reviewhub@8"
         },
         {
-          "command": "reviewhub.submitFix",
+          "command": "reviewhub.browse",
           "when": "false",
           "group": "reviewhub@9"
         },
         {
-          "command": "reviewhub.applyEdit",
+          "command": "reviewhub.includeFile",
           "when": "false",
           "group": "reviewhub@10"
         },
         {
-          "command": "reviewhub.fixEdit",
+          "command": "reviewhub.accept",
           "when": "false",
           "group": "reviewhub@11"
         },
         {
-          "command": "reviewhub.cancelEdit",
+          "command": "reviewhub.delete",
           "when": "false",
           "group": "reviewhub@12"
         },
         {
-          "command": "reviewhub.commitReply",
+          "command": "reviewhub.submitFix",
           "when": "false",
           "group": "reviewhub@13"
         },
         {
-          "command": "reviewhub.commitReplyFix",
+          "command": "reviewhub.applyEdit",
           "when": "false",
           "group": "reviewhub@14"
         },
         {
-          "command": "reviewhub.replyFix",
+          "command": "reviewhub.fixEdit",
           "when": "false",
           "group": "reviewhub@15"
+        },
+        {
+          "command": "reviewhub.cancelEdit",
+          "when": "false",
+          "group": "reviewhub@16"
+        },
+        {
+          "command": "reviewhub.commitReply",
+          "when": "false",
+          "group": "reviewhub@17"
+        },
+        {
+          "command": "reviewhub.commitReplyFix",
+          "when": "false",
+          "group": "reviewhub@18"
+        },
+        {
+          "command": "reviewhub.replyFix",
+          "when": "false",
+          "group": "reviewhub@19"
         }
       ]
     }

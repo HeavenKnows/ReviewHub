@@ -69,8 +69,7 @@ summary:hover,
   outline-offset: 1px;
 }
 /* One call to the repair worker is one collapsible frame. */
-.turn,
-.exchange {
+.turn {
   --inset: clamp(9px, 2.4vw, 17px);
   --frame: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 25%, transparent));
   margin: 16px 0;
@@ -109,7 +108,7 @@ summary:hover,
   white-space: nowrap;
 }
 .turn > summary .meta {
-  flex: 1;
+  flex: 1 1 auto;
 }
 .turn > summary .badge {
   flex: none;
@@ -140,7 +139,7 @@ summary:hover,
   font-size: 12px;
 }
 time,
-.badge,
+.duration,
 .result,
 details:not(.turn) > summary .meta {
   margin-left: auto;
@@ -274,8 +273,7 @@ body {
   flex-direction: column;
 }
 main,
-form,
-#discussion {
+form {
   width: 100%;
   max-width: 830px;
   margin: 0 auto;
@@ -284,8 +282,7 @@ main {
   flex: 1;
 }
 button,
-textarea,
-select {
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -300,82 +297,87 @@ select {
 .raw:hover {
   color: var(--accent);
 }
-.exchange {
-  padding-block: 12px;
-}
 form {
   position: sticky;
   bottom: 0;
-  padding: 0 0 14px;
+  padding: 8px 0 12px;
   background: var(--vscode-editor-background);
-  border-top: 1px solid var(--line);
+  z-index: 2;
 }
-.scope,
+.composer {
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--vscode-input-background);
+}
+.composer:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+  max-height: 30vh;
+  min-height: 44px;
+  background: transparent;
+  color: var(--vscode-input-foreground);
+  padding: 0;
+  display: block;
+  border: 0;
+  outline: none;
+}
 .controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px 10px;
   flex-wrap: wrap;
+  margin-top: 6px;
 }
-.scope {
-  justify-content: space-between;
-}
-select,
-textarea {
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
-  border: 1px solid var(--vscode-input-border, var(--line));
-  border-radius: 6px;
-}
-select {
+#target {
   font-size: 12px;
-  padding: 3px 5px;
-  max-width: 100%;
+  color: var(--muted);
 }
-textarea {
-  display: block;
-  resize: vertical;
-  width: 100%;
-  min-height: 62px;
-  max-height: 25vh;
-  padding: 8px 10px;
-  margin: 8px 0;
-}
-#hint {
-  margin-right: auto;
-  flex: 1 1 105px;
-  font-size: 11px;
-  line-height: 1.45;
-}
-.controls button {
-  cursor: pointer;
-  padding: 5px 11px;
-  border-radius: 5px;
-  background: var(--vscode-button-secondaryBackground);
+.reply-round,
+#batch {
   border: 0;
-  color: var(--vscode-button-secondaryForeground);
+  cursor: pointer;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px;
+}
+.reply-round:hover,
+#batch:hover {
+  text-decoration: underline;
 }
 #adjust {
+  margin-left: auto;
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 15px;
+  cursor: pointer;
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
-}
-.controls button:hover {
-  background: var(--vscode-button-secondaryHoverBackground);
 }
 #adjust:hover {
   background: var(--vscode-button-hoverBackground);
 }
-.controls button:disabled {
-  opacity: 0.5;
+button:disabled {
   cursor: default;
+  opacity: 0.5;
 }
-@media (max-width: 420px) {
-  #hint {
-    flex-basis: 100%;
-  }
-  .controls {
-    justify-content: flex-end;
-  }
+#error {
+  color: var(--red);
+  padding: 6px;
+  font-size: 12px;
+}
+.duration {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.duration:empty {
+  display: none;
 }
 [hidden] {
   display: none !important;
@@ -467,12 +469,6 @@ textarea {
 }
 #state:hover #stage {
   text-decoration: underline;
-}
-#clock {
-  margin-left: auto;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
 }
 .session {
   border: 1px solid var(--line);
@@ -569,9 +565,6 @@ textarea {
   font-weight: 500;
 }
 
-form {
-  z-index: 2;
-}
 @media (max-width: 420px) {
   .location {
     gap: 5px;

@@ -3,7 +3,12 @@ const titles = {
   new: '新建审查',
   configureAI: '设置项目 AI 与模型',
   deleteReview: '删除审查',
-  chat: '打开修复对话',
+  chat: '修复详情',
+  questionHistory: '问答详情',
+  questionTab: '问答',
+  commentsTab: '评论',
+  historyTab: '切换评论和问答',
+  askInline: '问 AI（只读）',
   report: '根据评论生成 CR 报告',
   manual: '手动派发评论',
   working: '审查工作树改动',
@@ -68,6 +73,9 @@ const icons = {
   new: 'add',
   configureAI: 'settings-gear',
   chat: 'comment-discussion',
+  questionTab: 'sparkle',
+  commentsTab: 'comment',
+  questionHistory: 'comment-discussion',
   report: 'notebook',
   deleteReview: 'trash',
   add: 'new-folder',
@@ -130,7 +138,7 @@ p.contributes = {
         key: 'ctrl+enter',
         mac: 'cmd+enter',
         command: command('submitFix'),
-        when: 'reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || ((commentThread == followable || commentThread == acceptance) && !comment))',
+        when: 'reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || commentThread == newComment || ((commentThread == followable || commentThread == acceptance) && !comment))',
       },
       {
         key: 'ctrl+enter',
@@ -232,7 +240,12 @@ p.contributes = {
         'commentController == reviewhub && (commentThread == followable || commentThread == acceptance)',
         'inline',
       ),
-      ...menu('save askRange send', 'commentController == reviewhub && !commentThread', 'inline'),
+      // Cursor floats these buttons right. Keep Save first for Enter and Ask last for the left edge.
+      ...menu(
+        'save send askRange',
+        'commentController == reviewhub && (!commentThread || commentThread == newComment)',
+        'inline',
+      ),
       ...menu(
         'reply',
         'commentController == reviewhub && (commentThread == saved || commentThread == resolved || commentThread == aiPending)',
@@ -240,6 +253,7 @@ p.contributes = {
       ),
     ],
     'comments/comment/context': [
+      ...menu('askInline', 'commentController == reviewhub && comment == reviewhubQuestion', 'inline'),
       ...menu(
         'applyEdit fixEdit cancelEdit',
         'commentController == reviewhub && comment == reviewhubEditing',
@@ -263,6 +277,12 @@ p.contributes = {
     ],
     'comments/commentThread/title': [
       ...menu(
+        'questionTab',
+        'commentController == reviewhub && reviewhub.canAdd && commentThread != questions && commentThread != closed',
+        'navigation',
+      ),
+      ...menu('commentsTab', 'commentController == reviewhub && commentThread == questions', 'navigation'),
+      ...menu(
         'previousFix resolveNext nextFix linkedDiff verifyFix resolve edit',
         'commentController == reviewhub && commentThread == acceptance',
         'navigation',
@@ -280,7 +300,7 @@ p.contributes = {
       ),
     ],
     commandPalette: menu(
-      'selected save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply commitReplyFix replyFix',
+      'questionTab commentsTab historyTab askInline selected save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply commitReplyFix replyFix',
       'false',
       'reviewhub',
     ),

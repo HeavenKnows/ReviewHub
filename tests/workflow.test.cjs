@@ -176,7 +176,7 @@ test('Repair scope is explicit and the chat pairs results by ID and collapses co
     ...[
       '正在执行本地命令…',
       '命令结束 · 退出码 0',
-      '正在执行本地命令…',
+      '执行命令 · 执行本地命令',
       '命令结束 · 退出码 1',
       '检查调用方',
       '调用 Read',
@@ -193,7 +193,6 @@ test('Repair scope is explicit and the chat pairs results by ID and collapses co
   assert.equal(view.files[1].extra, '联动')
   assert.deepEqual(view.progress, ['检查调用方'])
   assert.deepEqual(view.steps, [
-    { type: 'actions', items: ['执行本地命令', '执行本地命令', '命令结束 · 退出码 1'] },
     { type: 'note', items: ['检查调用方'] },
     { type: 'actions', items: ['调用 Read'] },
   ])

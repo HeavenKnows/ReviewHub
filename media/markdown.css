@@ -1,0 +1,94 @@
+.markdown {
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.04em;
+  line-height: 1.45;
+  margin: 1.1em 0 0.4em;
+  font-weight: 600;
+}
+.markdown :is(h1, h2) {
+  font-size: 1.15em;
+}
+.markdown :is(p, ul, ol, blockquote, pre, .table-scroll) {
+  margin: 0.65em 0;
+  white-space: normal;
+}
+.markdown :is(ol, ul) {
+  padding-left: 1.65em;
+}
+.markdown li + li {
+  margin-top: 0.24em;
+}
+.markdown blockquote {
+  border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-textLink-foreground));
+  padding: 0.3em 0.9em;
+  background: var(--vscode-textBlockQuote-background);
+}
+.markdown :first-child {
+  margin-top: 0;
+}
+.markdown :last-child {
+  margin-bottom: 0;
+}
+.markdown code,
+.source-ref {
+  font: 0.94em var(--vscode-editor-font-family, monospace);
+}
+.markdown code {
+  padding: 1px 4px;
+  background: var(--vscode-textCodeBlock-background);
+  color: var(--vscode-textPreformat-foreground, inherit);
+  border-radius: 4px;
+}
+.markdown pre {
+  max-width: 100%;
+  overflow: auto;
+  background: var(--vscode-textCodeBlock-background);
+  padding: 10px 12px;
+  border-radius: 7px;
+  line-height: 1.55;
+}
+.markdown pre code {
+  white-space: pre;
+  display: block;
+  background: none;
+  padding: 0;
+  color: inherit;
+  tab-size: 4;
+}
+.table-scroll {
+  overflow: auto;
+}
+.markdown table {
+  border-collapse: collapse;
+  font-size: 0.96em;
+}
+.markdown :is(th, td) {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.markdown th {
+  background: var(--vscode-textBlockQuote-background);
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.source-ref {
+  display: inline;
+  color: var(--vscode-textLink-foreground);
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.source-ref:hover {
+  text-decoration: underline;
+}

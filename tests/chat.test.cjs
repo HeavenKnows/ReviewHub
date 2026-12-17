@@ -3,7 +3,7 @@ const test = require('node:test'),
 const fs = require('node:fs'),
   path = require('node:path')
 const fixture = require('./fixture.cjs')
-test('Task selection focuses the requested turn and separates read-only discussion from scoped repair', async (t) => {
+test('Repair chat focuses a turn and accepts only explicit, current repair targets', async (t) => {
   const f = fixture()
   t.after(f.cleanup)
   const outfile = path.join(f.dir, 'chat.cjs'),
@@ -12,8 +12,6 @@ test('Task selection focuses the requested turn and separates read-only discussi
     mock,
     `
  const messages=exports.messages=[]
- exports.executableFor=()=> 'fixture'
- exports.ask=async (_exe,_root,prompt)=>{exports.prompt=prompt;return '只读结果'}
  exports.Uri={joinPath:()=>''}
  exports.ViewColumn={Beside:2}
  exports.window={
@@ -54,7 +52,7 @@ test('Task selection focuses the requested turn and separates read-only discussi
       source: (...args) => opens.push(args),
       open: (...args) => opens.push(args),
       adjust: async (request) => requests.push(request),
-      ai: () => ({ provider: 'codex', model: 'fixture' }),
+      jump: async (...args) => opens.push(args),
     },
   )
   const r = f.create()
@@ -75,20 +73,14 @@ test('Task selection focuses the requested turn and separates read-only discussi
   const inspect = { type: 'acceptance', id: task.id, commentId: c.id }
   await probe.receive(inspect)
   await probe.receive({ ...inspect, commentId: 'unknown' })
-  const question = { type: 'ask', text: '为什么这样改？', scope: task.id }
-  await probe.receive(question)
+  assert.doesNotMatch(probe.html, /<select|id="ask"|id="clock"/)
+  await probe.receive({ type: 'ask', scope: task.id, text: 'old action' })
+  await probe.receive({ type: 'adjust', scope: task.id, text: 'changed', ids: ['wrong'] })
   assert.equal(probe.messages.at(-1).type, 'error')
-  assert.equal(probe.prompt, undefined)
-  probe.allow = '发送'
-  await probe.receive(question)
-  assert.match(probe.prompt, /为什么这样改/)
-  assert.match(probe.prompt, /中文评论/)
-  assert.equal(probe.messages.at(-1).answer, '只读结果')
   assert.equal(requests.length, 0)
-  await probe.receive({ type: 'adjust', scope: task.id, text: '补测试' })
-  assert.equal(requests[0].taskId, task.id)
-  assert.match(requests[0].context, /只读结果/)
-  await probe.receive({ type: 'adjust', scope: 'all', text: '统一调整' })
+  await probe.receive({ type: 'adjust', scope: task.id, text: '补测试', ids: [c.id] })
+  assert.deepEqual(requests[0], { kind: 'round', taskId: task.id, text: '补测试' })
+  await probe.receive({ type: 'adjust', scope: 'all', text: '统一调整', ids: [c.id] })
   assert.deepEqual(requests[1], { kind: 'all', text: '统一调整' })
   await probe.receive({ type: 'adjust', scope: 'invalid', text: 'invalid' })
   chat.update({ ...review, status: 'complete' }, [task])

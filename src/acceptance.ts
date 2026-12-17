@@ -1,15 +1,10 @@
 import type { Comment, Review, Task } from './model'
-import { canContinue } from './followUp'
+import { canContinue, latestRepairs } from './followUp'
 
 export function acceptanceQueue(review: Review, tasks: Task[]) {
-  const latest = new Map<string, { task: Task; revision: number }>()
-  if (review.status === 'active' && !review.readOnly) {
-    for (const task of tasks) {
-      if (task.reviewId !== review.id) continue
-      for (const item of task.payload.comments) latest.set(item.id, { task, revision: item.revision })
-    }
-  }
   const queue = new Map<string, { task: Task; index: number; label: string }>()
+  if (review.status !== 'active' || review.readOnly) return queue
+  const latest = latestRepairs(review, tasks)
   for (const c of review.comments) {
     const found = latest.get(c.id)
     if (!found?.task.report || found.revision !== c.revision || !canContinue(c)) continue
