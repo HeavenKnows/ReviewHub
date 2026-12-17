@@ -208,7 +208,13 @@ export class Reviews extends Store {
       fillSizes(r, this.snap(r.base), snapshot, this.blob, snapshot)
     // Navigation can reach any supported repository source, even outside the review.
     const sources = includeSources ? Object.keys(files).filter((p) => !files[p].skip) : undefined
-    return { review: r, tasks: this.tasks(id), head, sources }
+    const tasks = this.tasks(id)
+    for (const task of tasks)
+      for (const proof of Object.values(task.evidence ?? {})) {
+        const changed = proof.files.filter((f) => fingerprint(files[f.path]) !== f.fingerprint)
+        if (changed.length) proof.stale = changed.map((f) => f.path)
+      }
+    return { review: r, tasks, head, sources }
   }
   change(id: string, operation: string, args: any) {
     const r = this.review(id)
@@ -363,6 +369,37 @@ export class Reviews extends Store {
     const r = this.review(String(row.id))
     return { r, c: r.comments.find((c) => c.id === id)! }
   }
+  verifyAcceptance(id: string, reviewId: string, taskId: string, snapshot: string, confirmed: boolean) {
+    const { r, c } = this.owner(id, reviewId)
+    check(
+      r.current === snapshot && ['draft', 'ready_for_review'].includes(c.status),
+      '验收版本已变化，请刷新后重试。',
+    )
+    const task = this.tasks(r.id)
+      .reverse()
+      .find((t) => t.payload.comments.some((x) => x.id === id))
+    check(
+      task?.id === taskId &&
+        task.report?.comments.some((x) => x.commentId === id && x.revision === c.revision),
+      '修复轮次已变化，请重新验收。',
+    )
+    const current = this.snap(r.current),
+      proof = task.evidence?.[id]
+    const files = proof?.files ?? [{ path: last(c).path, fingerprint: '' }]
+    check(
+      confirmed ||
+        (proof &&
+          !proof.warning &&
+          c.status === 'ready_for_review' &&
+          files.every((f) => fingerprint(current.files[f.path]) === f.fingerprint)),
+      '请先检查最新代码并确认验收。',
+    )
+    for (const f of files)
+      check(
+        git.stillMatches(r.root, f.path, current.files[f.path]),
+        '文件已变化，请刷新快照后重新验收 · ' + f.path,
+      )
+  }
   comment(id: string, action: string, body?: string, human = false, revision?: number, reviewId?: string) {
     const { r, c } = this.owner(id, reviewId)
     const previousUpdatedAt = r.updatedAt
@@ -382,25 +419,31 @@ export class Reviews extends Store {
     this.save(r)
     return { comment: c, review: r, previousUpdatedAt }
   }
-  compare(id: string, p: string, taskId?: string) {
+  compare(id: string, p: string, taskId?: string, sinceRepair = false) {
     const r = this.review(id),
       t = taskId ? this.task(taskId) : undefined
     check(!t || (t.reviewId === id && t.after), 'No result snapshot')
-    const a = this.snap(t ? t.payload.beforeSnapshotId : r.base),
-      b = this.snap(t ? t.after! : r.current)
     const change = (t ? t.changes : r.files)?.find((f) => f.path === p)
-    check(change, 'Outside review')
+    check(
+      sinceRepair
+        ? t?.after && Object.values(t.evidence ?? {}).some((x) => x.files.some((f) => f.path === p))
+        : change,
+      'Outside review',
+    )
+    const a = this.snap(t ? (sinceRepair ? t.after! : t.payload.beforeSnapshotId) : r.base),
+      b = this.snap(t && !sinceRepair ? t.after! : r.current)
     const read = (s: Snapshot, p: string) => {
       const e = s.files[p]
       check(!e?.skip, 'Unsupported content')
       return e ? this.blob(e.hash) : ''
     }
-    const before = read(a, change.from || p),
+    const originalPath = sinceRepair ? p : change?.from || p
+    const before = read(a, originalPath),
       after = read(b, p)
     return {
       before,
       after,
-      originalPath: change.from || p,
+      originalPath,
       hunks: git.hunks(before, after),
       hash: b.files[p]?.hash,
     }

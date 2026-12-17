@@ -23,6 +23,10 @@ let task = f.rpc('enqueue', r.id, {
   ai: { provider: 'codex', model: 'gpt-5.4', effort: 'high' },
 })
 let report = f.report(task)
+Object.assign(report.comments[0], {
+  edits: [{ path: 'src/中文.ts', side: 'after', line: 2 }],
+  testIndices: [],
+})
 let calls = 0
 const server = http.createServer((req, res) => {
   let data = ''
@@ -197,6 +201,7 @@ enabled = false
       })
       report = f.report(task)
       report.changedPaths = []
+      Object.assign(report.comments[0], { edits: [], testIndices: [] })
       submit()
     })
     child.on('close', (code) => {

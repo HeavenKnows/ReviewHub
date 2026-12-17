@@ -292,6 +292,9 @@ export function hunks(oldText: string, newText: string) {
       if (e.status !== 1) throw Error('Cannot calculate hunks')
       return [...String(e.stdout).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => ({
         start: Math.max(0, +m[3] - 1),
+        // A zero-length side names the line preceding the insertion point.
+        oldIndex: +m[1] - Number(Number(m[2] ?? 1) !== 0),
+        index: +m[3] - Number(Number(m[4] ?? 1) !== 0),
         count: Number(m[4] ?? 1),
         oldCount: Number(m[2] ?? 1),
       }))

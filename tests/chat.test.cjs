@@ -44,11 +44,13 @@ test('Task selection focuses the requested turn and separates read-only discussi
   })
   const { FixChat } = require(outfile),
     probe = require(mock)
+  const reviews = []
   const requests = [],
     opens = []
   const chat = new FixChat(
     {},
     {
+      review: (...args) => reviews.push(args),
       source: (...args) => opens.push(args),
       open: (...args) => opens.push(args),
       adjust: async (request) => requests.push(request),
@@ -70,6 +72,9 @@ test('Task selection focuses the requested turn and separates read-only discussi
   assert.equal(probe.messages[0].focus, task.id)
   assert.deepEqual(probe.messages[0].turns[0].eligible, [c.id])
   assert.equal(opens.length, 0)
+  const inspect = { type: 'acceptance', id: task.id, commentId: c.id }
+  await probe.receive(inspect)
+  await probe.receive({ ...inspect, commentId: 'unknown' })
   const question = { type: 'ask', text: '为什么这样改？', scope: task.id }
   await probe.receive(question)
   assert.equal(probe.messages.at(-1).type, 'error')
@@ -88,6 +93,8 @@ test('Task selection focuses the requested turn and separates read-only discussi
   await probe.receive({ type: 'adjust', scope: 'invalid', text: 'invalid' })
   chat.update({ ...review, status: 'complete' }, [task])
   await probe.receive({ type: 'adjust', scope: task.id, text: 'invalid' })
+  await probe.receive(inspect)
+  assert.deepEqual(reviews, [[task.id, c.id]])
   assert.equal(requests.length, 2)
   await probe.receive({ type: 'raw', id: task.id })
   assert.deepEqual(opens, [[task.id]])
@@ -100,5 +107,10 @@ test('Task selection focuses the requested turn and separates read-only discussi
   assert.equal(issue.label, '未检测到改动')
   assert.deepEqual(issue.code, ['😀中文'])
   assert.equal(issue.line, 1)
+  chat.update({ ...review, comments: [{ ...c, status: 'resolved', revision: c.revision + 1 }] }, [task])
+  const resolved = probe.messages.at(-1).turns[0]
+  assert.equal(resolved.label, '已解决')
+  assert.equal(resolved.issues[0].label, '已解决')
+  assert.deepEqual(resolved.eligible, [])
   chat.dispose()
 })

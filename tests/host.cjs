@@ -65,7 +65,14 @@ exports.run = async () => {
   assert.match(v.window.tabGroups.activeTabGroup.activeTab.label, /^修复对话 · /)
   const panelColumn = v.window.tabGroups.activeTabGroup.viewColumn
   assert.notEqual(panelColumn, codeColumn)
-  await exec('reviewhub.comments', { id: process.env.RH_TEST_COMMENT })
+  await exec('reviewhub.inspectFixes')
+  await exec('reviewhub.nextFix', { id: process.env.RH_TEST_COMMENT })
+  assert.equal(v.window.activeTextEditor.selection.start.line, 1)
+  await exec('reviewhub.linkedDiff', { id: process.env.RH_TEST_EXTRA })
+  await pause(300)
+  assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputTextDiff)
+  await exec('reviewhub.comments', { id: process.env.RH_TEST_EXTRA })
+  await exec('reviewhub.resolveNext', { id: process.env.RH_TEST_EXTRA })
   const ed = v.window.activeTextEditor
   assert.equal(ed.viewColumn, codeColumn)
   assert.match(

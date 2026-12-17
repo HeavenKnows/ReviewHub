@@ -46,6 +46,7 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
   const unchanged = t.warnings.includes('No observed changes')
   const issues = t.payload.comments.map((c, index) => {
     const result = reports.get(c.id)
+    const proof = t.evidence?.[c.id]
     const start = c.range.startLine + 1
     const end = Math.max(start, c.range.endLine + (c.range.endColumn ? 1 : 0))
     return {
@@ -61,7 +62,23 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
       historical: !!c.originalHash,
       report: result?.report,
       outcome: result?.outcome,
-      label: result?.outcome === 'fixed' && unchanged ? '未检测到改动' : result && zh(result.outcome),
+      evidence: proof?.stale
+        ? '关联文件已变化'
+        : (proof?.warning ??
+          (proof?.links.length
+            ? proof.links.length + ' 处改动 · ' + proof.tests.length + ' 项关联测试'
+            : undefined)),
+      label: proof?.stale
+        ? '需重新验收'
+        : result?.outcome === 'fixed'
+          ? unchanged
+            ? '未检测到改动'
+            : proof?.warning
+              ? '需检查'
+              : proof
+                ? '已提交修复'
+                : zh(result.outcome)
+          : result && zh(result.outcome),
     }
   })
   const files = (t.changes ?? []).map((c) => ({

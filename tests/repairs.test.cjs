@@ -132,6 +132,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  assert.equal(p.sandboxPolicy.networkAccess,false)
  assert.equal(p.effort,'medium')
  assert.ok(p.outputSchema.properties.taskId)
+ assert.ok(p.outputSchema.properties.comments.items.required.includes('edits'))
+ assert.ok(p.outputSchema.properties.comments.items.required.includes('testIndices'))
  send({turn:{id:turnId}})
  const notify=(method,data)=>console.log(JSON.stringify({method,params:{threadId:'thread',turnId,...data}}))
  if(n===3)process.exit(1)
@@ -145,7 +147,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  notify('item/agentMessage/delta',{itemId:'msg',delta:'调用方'})
  setTimeout(()=>{
   notify('item/completed',{item:{type:'agentMessage',text:'核对调用方'}})
-  const report={schemaVersion:1,taskId:task.taskId,attempt:1,comments:[{commentId:item.id,revision:item.revision,outcome:'fixed',report:'done'}],tests:[],changedPaths:[]}
+  const report={schemaVersion:1,taskId:task.taskId,attempt:1,comments:[{commentId:item.id,revision:item.revision,outcome:'fixed',report:'done',edits:[],testIndices:[]}],tests:[],changedPaths:[]}
   notify('item/completed',{item:{type:'agentMessage',text:JSON.stringify(report)}})
   notify('turn/completed',{turn:{id:turnId,status:'completed'}})
  },90)

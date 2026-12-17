@@ -92,7 +92,7 @@ else{
  assert.doesNotMatch(input,/Only edit allowedPaths/)
  const changedPaths=p.comments.length===1?['main.ts']:['main.ts',p.comments[0].path]
  for(const file of changedPaths) fs.appendFileSync(file,'// test\\n')
- const report={schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths,comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'上次修复'})),tests:[]}
+ const report={schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths,comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'上次修复',edits:changedPaths.map(path=>({path,side:'after',line:fs.readFileSync(path,'utf8').trimEnd().split('\\n').length})),testIndices:[]})),tests:[]}
  const send=e=>console.log(JSON.stringify(e))
  if(claude){
  send({type:'assistant',message:{content:[{type:'thinking',text:'secret'},{type:'text',text:'公开进展'}]}})

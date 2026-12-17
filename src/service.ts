@@ -95,7 +95,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       case 'removeScope':
         return core.change(id, q.op, q)
       case 'compare':
-        return core.compare(id, q.path, q.taskId)
+        return core.compare(id, q.path, q.taskId, q.sinceRepair === true)
       case 'add': {
         const { comment, review, previousUpdatedAt, incremental } = core.add(id, q as any, worktree)
         if (q.includeSources === true && incremental && q.since === previousUpdatedAt)
@@ -109,6 +109,8 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       case 'comment.edit':
       case 'comment.get':
       case 'comment.reply': {
+        if (q.op === 'comment.resolve' && q.taskId && q.human === true)
+          core.verifyAcceptance(id, q.reviewId, q.taskId, q.snapshot, q.confirmed === true)
         const { comment, review, previousUpdatedAt } = core.comment(
           id,
           q.op.slice(8),

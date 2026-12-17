@@ -602,3 +602,11 @@ form {
   text-align: left;
   overflow-wrap: anywhere;
 }
+.check-fix {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+}

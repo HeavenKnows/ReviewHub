@@ -52,6 +52,12 @@ const titles = {
   cancel: '取消任务',
   run: '运行排队中的 AI 任务',
   fix: '验收修复',
+  inspectFixes: '连续验收修复',
+  previousFix: '上一条待验收评论',
+  nextFix: '下一条待验收评论',
+  resolveNext: '标记已解决并验收下一条',
+  linkedDiff: '查看关联修改的完整 Diff',
+  verifyFix: '让 AI 独立复核（只读）',
   resolve: '标记为已解决',
   reopen: '重新打开评论',
   refresh: '刷新快照',
@@ -81,6 +87,12 @@ const icons = {
   resolve: 'check',
   reopen: 'discard',
   fix: 'diff',
+  inspectFixes: 'checklist',
+  previousFix: 'arrow-up',
+  nextFix: 'arrow-down',
+  resolveNext: 'check-all',
+  linkedDiff: 'diff',
+  verifyFix: 'sparkle',
   copy: 'copy',
   status: 'info',
   cancel: 'close',
@@ -118,7 +130,7 @@ p.contributes = {
         key: 'ctrl+enter',
         mac: 'cmd+enter',
         command: command('submitFix'),
-        when: 'reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || (commentThread == followable && !comment))',
+        when: 'reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || ((commentThread == followable || commentThread == acceptance) && !comment))',
       },
       {
         key: 'ctrl+enter',
@@ -193,7 +205,7 @@ p.contributes = {
       'frozenFile:diff',
       'comment:edit resolve reopen',
       'draft:edit resolve selected',
-      'commentsGroup:all',
+      'commentsGroup:all inspectFixes',
       'aiPending:accept edit delete',
       'aiDraft:edit delete selected resolve',
       'aiReadOnly:edit delete resolve',
@@ -215,7 +227,11 @@ p.contributes = {
     ),
     'scm/title': menu('working', 'scmProvider == git', 'reviewhub'),
     'comments/commentThread/context': [
-      ...menu('reply replyFix', 'commentController == reviewhub && commentThread == followable', 'inline'),
+      ...menu(
+        'reply replyFix',
+        'commentController == reviewhub && (commentThread == followable || commentThread == acceptance)',
+        'inline',
+      ),
       ...menu('save askRange send', 'commentController == reviewhub && !commentThread', 'inline'),
       ...menu(
         'reply',
@@ -246,6 +262,11 @@ p.contributes = {
       ),
     ],
     'comments/commentThread/title': [
+      ...menu(
+        'previousFix resolveNext nextFix linkedDiff verifyFix resolve edit',
+        'commentController == reviewhub && commentThread == acceptance',
+        'navigation',
+      ),
       ...menu(
         'edit resolve',
         'commentController == reviewhub && (commentThread == saved || commentThread == followable)',

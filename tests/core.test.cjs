@@ -153,7 +153,7 @@ else{
 if(!args.includes('workspace-write'))process.exit(2)
 const p=JSON.parse(fs.readFileSync(0,'utf8').split('## Task JSON')[1].split('\\nThis is an automated run')[0])
 fs.writeFileSync(p.comments[0].path,'implemented')
-fs.writeFileSync(args[args.indexOf('--output-last-message')+1],JSON.stringify({schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths:[p.comments[0].path],comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'changed'})),tests:[]}))
+fs.writeFileSync(args[args.indexOf('--output-last-message')+1],JSON.stringify({schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths:[p.comments[0].path],comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'changed',edits:[{path:c.path,side:'after',line:1}],testIndices:[]})),tests:[]}))
 }`,
       { mode: 0o700 },
     )

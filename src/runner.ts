@@ -84,7 +84,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     }
   }
   const output = path.join(core.home, 'tasks', id, 'result.json')
-  const schema = path.join(__dirname, '../schemas/report.v1.json')
+  const schema = path.join(__dirname, '../schemas/managed.v1.json')
   let cancelled = false
   activity({ phase: '正在分析代码', session: connection })
   try {

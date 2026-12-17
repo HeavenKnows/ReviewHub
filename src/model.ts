@@ -77,25 +77,35 @@ export const taskSchema = z.strictObject({
   comments: z.array(frozen).min(1),
   followUp: followUpSchema.optional(),
 })
+const reportItem = z.strictObject({
+  commentId: z.string(),
+  revision: index,
+  outcome: z.enum(['fixed', 'partial', 'blocked', 'not_addressed']),
+  report: z.string().min(1).max(8192),
+  edits: z
+    .array(
+      z.strictObject({
+        path: relativePath,
+        side: z.enum(['before', 'after']),
+        line: z.number().int().positive(),
+      }),
+    )
+    .max(100)
+    .optional(),
+  testIndices: z.array(index).max(100).optional(),
+})
 export const reportSchema = z.strictObject({
   schemaVersion: z.literal(1),
   taskId: z.string(),
   attempt: index,
-  comments: z
-    .array(
-      z.strictObject({
-        commentId: z.string(),
-        revision: index,
-        outcome: z.enum(['fixed', 'partial', 'blocked', 'not_addressed']),
-        report: z.string().min(1).max(8192),
-      }),
-    )
-    .min(1),
+  comments: z.array(reportItem).min(1),
   changedPaths: z.array(relativePath),
   tests: z.array(
     z.strictObject({ command: z.string(), exitCode: z.number().int().nullable(), summary: z.string() }),
   ),
 })
+// Structured output providers require every field. Keep old manual reports readable.
+export const managedSchema = reportSchema.extend({ comments: z.array(reportItem.required()).min(1) })
 export type Payload = z.infer<typeof taskSchema>
 export type Report = z.infer<typeof reportSchema>
 export type Entry = { hash: string; mode: string; skip?: string; lines?: number }
@@ -160,6 +170,21 @@ export type Review = {
   reviewed: Record<string, { hash: string; snapshot: string; at: string }>
   comments: Comment[]
 }
+export type Evidence = {
+  links: {
+    path: string
+    line: number
+    oldLine: number
+    added: number
+    removed: number
+    local: boolean
+    preview?: string
+  }[]
+  files: { path: string; fingerprint: string }[]
+  tests: number[]
+  warning?: string
+  stale?: string[]
+}
 export type Task = {
   id: string
   reviewId: string
@@ -171,6 +196,7 @@ export type Task = {
   payload: Payload
   after?: string
   report?: Report
+  evidence?: Record<string, Evidence>
   changes?: Change[]
   warnings: string[]
   agent?: string

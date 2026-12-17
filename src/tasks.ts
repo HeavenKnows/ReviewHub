@@ -1,4 +1,5 @@
 import { AI, validModel, validEffort } from './providers'
+import { buildEvidence } from './evidence'
 import { Reviews } from './reviews'
 import { safePath, stillMatches } from './git'
 import { canContinue, followTargets } from './followUp'
@@ -49,6 +50,7 @@ export function markdown(t: Task) {
         ' · ' +
         c.id,
     ),
+    'For each comment, include edits with one {path, side, line} per relevant changed hunk. Use the exact repo-relative path and a 1-based changed line in the final file (side after), or a removed line in the pre-task file (side before) for deletions. Include related files only for the issues they address. Include testIndices with zero-based indices into tests for this issue. Use [] when absent. Do not claim a fix based only on an explanation.',
     '## Report template (replace outcomes, explanation, paths and tests)',
     JSON.stringify(
       {
@@ -59,6 +61,8 @@ export function markdown(t: Task) {
           commentId: c.id,
           revision: c.revision,
           outcome: 'blocked',
+          edits: [],
+          testIndices: [],
           report: 'Explain fixed, partial, blocked or not_addressed',
         })),
         changedPaths: [],
@@ -362,18 +366,16 @@ export class Tasks extends Reviews {
       )
       t.report = report
     }
-    let paths: string[] = []
-    let unsafe = false,
-      relatedChanges = false
+    let unsafe = false
     if (t.state !== 'queued') {
       const before = this.snap(t.payload.beforeSnapshotId),
         after = this.live(r, 'after')
       t.after = after.id
       t.changes = differences(before, after)
-      paths = t.changes.flatMap((c) => (c.from ? [c.from, c.path] : [c.path]))
+      const paths = t.changes.flatMap((c) => (c.from ? [c.from, c.path] : [c.path]))
       const outside = paths.filter((p) => !t.payload.fixScope.allowedPaths.includes(p))
-      relatedChanges = !!t.payload.fixScope.includeRelated && outside.length > 0
-      if (outside.length && !relatedChanges) t.warnings.push('Out of scope: ' + outside.join(', '))
+      if (outside.length && !t.payload.fixScope.includeRelated)
+        t.warnings.push('Out of scope: ' + outside.join(', '))
       if (!paths.length) t.warnings.push('No observed changes')
       if (before.head !== after.head) t.warnings.push('HEAD changed')
       if (paths.some((p) => after.files[p]?.skip || before.files[p]?.skip))
@@ -387,6 +389,7 @@ export class Tasks extends Reviews {
         t.warnings.push('Reported paths differ from observed changes')
       unsafe = t.warnings.length > 0
       t.warnings.push('Unverified attribution. May include concurrent edits. Tests are agent-reported.')
+      if (report) t.evidence = buildEvidence(t, report, before, after, this.blob)
       this.update(r, after)
     }
     let attention = unsafe
@@ -400,7 +403,9 @@ export class Tasks extends Reviews {
       const result = report?.comments.find((x) => x.commentId === item.id)
       // A fix may be entirely in a caller or implementation. A matching report and
       // observed edits still lead only to human review, never automatic resolution.
-      const ready = !unsafe && result?.outcome === 'fixed' && (paths.includes(item.path) || relatedChanges)
+      const proof = t.evidence?.[item.id]
+      const ready =
+        !unsafe && result?.outcome === 'fixed' && proof && !proof.warning && proof.links.length > 0
       if (!ready) attention = true
       c.status = ready ? 'ready_for_review' : 'draft'
       c.updatedAt = now()

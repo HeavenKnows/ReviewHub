@@ -71,7 +71,9 @@ test('Inline follow-up uses prior discussion and the verified post-repair file e
   try {
     core.tx(() => core.claim(task.id, 'codex', true))
     f.write(file, 'export const replacement = 2\n')
-    core.tx(() => core.finish(task.id, 'succeeded', f.report(task)))
+    const result = f.report(task)
+    result.comments[0].edits = [{ path: file, side: 'after', line: 1 }]
+    core.tx(() => core.finish(task.id, 'succeeded', result))
   } finally {
     core.db.close()
   }

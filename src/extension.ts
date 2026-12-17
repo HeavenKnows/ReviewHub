@@ -18,6 +18,8 @@ import { functionsIn } from './editorPreview'
 import { preview, type Bounds } from './sourcePreview'
 import { RepairWorker } from './repairWorker'
 import type { Progress } from './codexSession'
+import { acceptanceQueue, verificationPrompt } from './acceptance'
+import { ask } from './ask'
 import { FixChat } from './chat'
 import { Standards } from './standards'
 import { QuestionPanel } from './questions'
@@ -61,6 +63,9 @@ export function activate(context: v.ExtensionContext) {
   const worker = new RepairWorker()
   context.subscriptions.push(worker)
   const chat = new FixChat(context, {
+    review(taskId, commentId) {
+      if (queue.get(commentId)?.task.id === taskId) void command('comments', { id: commentId }).catch(fail)
+    },
     open(taskId, file) {
       const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       if (!task) return
@@ -353,11 +358,90 @@ export function activate(context: v.ExtensionContext) {
     }
     return out
   }
+  let queue: ReturnType<typeof acceptanceQueue> = new Map()
+  function proofComment(c: Comment, task: Task): v.Comment {
+    const proof = task.evidence?.[c.id]
+    const body = new v.MarkdownString()
+    const warnings = task.warnings.filter(
+      (w) =>
+        !w.startsWith('Unverified attribution.') &&
+        !w.startsWith('Superseded revision:') &&
+        w !== 'No observed changes',
+    )
+    if (warnings.length) body.appendText(warnings.map(zh).join(' · ').slice(0, 300)).appendMarkdown('\n\n')
+    if (proof?.stale)
+      body.appendText('相关文件后来有变化，以下是修复当时的快照。请检查最新代码。').appendMarkdown('\n\n')
+    if (!proof || proof.warning)
+      body
+        .appendText(proof?.warning ?? '旧版报告没有逐条关联，请检查本轮完整 Diff。')
+        .appendMarkdown('\n\n')
+    for (const link of proof?.links.slice(0, 2) ?? []) {
+      const location = link.added ? 'L' + link.line : '原 L' + link.oldLine
+      body.appendText(
+        (link.local ? '原位置' : '联动') +
+          ' · ' +
+          link.path +
+          ' · ' +
+          location +
+          '  +' +
+          link.added +
+          ' −' +
+          link.removed,
+      )
+      if (link.preview)
+        body.appendCodeblock(
+          link.preview.replace(/`{3,}/g, (m) => m.split('').join('\u200b')),
+          'diff',
+        )
+    }
+    if (proof && proof.links.length > 2)
+      body
+        .appendText('另有 ' + (proof.links.length - 2) + ' 处改动，查看关联 Diff。')
+        .appendMarkdown('\n\n')
+    const tests = proof?.tests.map((i) => task.report!.tests[i]) ?? []
+    body.appendText(
+      tests.length
+        ? '关联测试 · 执行方自报'
+        : task.report?.tests.length
+          ? '本轮有测试，未关联到此评论'
+          : '未提供测试结果',
+    )
+    for (const test of tests.slice(0, 3)) {
+      body
+        .appendMarkdown('  \n')
+        .appendText(
+          (test.exitCode === null ? '未运行' : test.exitCode === 0 ? '通过' : '失败') +
+            ' · ' +
+            test.command.slice(0, 90) +
+            ' · ' +
+            test.summary.slice(0, 140),
+        )
+    }
+    if (tests.length > 3) body.appendText(' 另有 ' + (tests.length - 3) + ' 项')
+    return {
+      author: { name: '修复验收' },
+      label: proof?.links.length ? '快照 Diff · 需人工确认' : '需人工确认',
+      body,
+      mode: v.CommentMode.Preview,
+    }
+  }
   const rendered = new WeakMap<v.CommentThread, string>()
   type InlineComment = v.Comment & { id: string; revision: number }
   function renderThread(thread: v.CommentThread, c: Comment, mode?: 'edit' | 'reply') {
     const a = latest(c)
-    const key = [c.updatedAt, c.revision, c.status, c.replies.length, a.status, r?.status].join('/')
+    const entry = queue.get(c.id)
+    const key = [
+      entry?.task.id,
+      entry?.index,
+      entry?.label,
+      entry && queue.size,
+      c.updatedAt,
+      c.revision,
+      c.status,
+      c.replies.length,
+      a.status,
+      r?.status,
+    ].join('/')
     if (!mode && rendered.get(thread) === key) return
     const editable = r?.status === 'active'
     const fixable =
@@ -372,12 +456,18 @@ export function activate(context: v.ExtensionContext) {
         ? 'aiPending'
         : c.status === 'resolved'
           ? 'resolved'
-          : continuable
-            ? 'followable'
-            : 'saved'
+          : entry
+            ? 'acceptance'
+            : continuable
+              ? 'followable'
+              : 'saved'
     thread.label = [
       ...(c.severity === 'note' ? [] : [zh(c.severity)]),
-      c.ai?.pending ? 'AI 待确认' : zh(c.status),
+      c.ai?.pending
+        ? 'AI 待确认'
+        : entry
+          ? entry.label + ' ' + (entry.index + 1) + '/' + queue.size
+          : zh(c.status),
       ...(c.replies.length ? [c.replies.length + ' 条回复'] : []),
       ...(['ambiguous', 'outdated'].includes(a.status) ? ['原始代码 · ' + zh(a.status)] : []),
     ].join(' · ')
@@ -397,12 +487,13 @@ export function activate(context: v.ExtensionContext) {
         const result = x.author === 'agent' && /^(fixed|partial|blocked|not_addressed) · /.exec(x.body)
         return {
           author: x.author === 'human' ? humanAuthor : aiAuthor,
-          label: result ? zh(result[1]) : undefined,
+          label: result ? (result[1] === 'fixed' ? '已提交修复' : zh(result[1])) : undefined,
           body: result ? resultBody(x.body.slice(result[0].length)) : x.body,
           mode: v.CommentMode.Preview,
         }
       }),
     ]
+    if (entry && mode !== 'edit') comments.push(proofComment(c, entry.task))
     if (mode === 'reply') {
       const reply: InlineComment = {
         id: c.id,
@@ -542,6 +633,7 @@ export function activate(context: v.ExtensionContext) {
     }),
   )
   const commentItem = (c: Comment) => {
+    const status = queue.get(c.id)?.label ?? zh(c.status)
     const a = latest(c)
     return item(
       c.ai?.pending ? 'aiPending' : c.ai && c.status === 'draft' ? 'aiDraft' : 'comment',
@@ -563,11 +655,11 @@ export function activate(context: v.ExtensionContext) {
         detail: c.ai
           ? [
               zh(c.severity),
-              c.ai.pending ? '待确认' : zh(c.status),
+              c.ai.pending ? '待确认' : status,
               a.path + ' · L' + (a.range.startLine + 1),
               c.ai.rule,
             ].join(' · ')
-          : [zh(c.status), zh(a.status)].join(' · '),
+          : [status, zh(a.status)].join(' · '),
       },
     )
   }
@@ -606,6 +698,11 @@ export function activate(context: v.ExtensionContext) {
       }
     } else {
       r.comments[index] = c
+      if (queue.has(c.id)) {
+        queue = acceptanceQueue(r, tasks)
+        commentsGroup.detail = queue.size ? queue.size + ' 条待核对' : undefined
+        change.fire(commentsGroup)
+      }
       const child = commentsGroup.children.find((x) => x.id === c.id)
       if (child) {
         Object.assign(child, commentItem(c))
@@ -659,6 +756,7 @@ export function activate(context: v.ExtensionContext) {
     if (scopeChanged || refreshRanges || refresh || !supplied) repositoryChange.fire()
     editorContext(active())
     tasks = data.tasks
+    queue = acceptanceQueue(r, tasks)
     chat.update(r, tasks)
     void cmd.executeCommand('setContext', 'reviewhub.canAdd', !r.readOnly && r.status === 'active')
     updateStatus(r)
@@ -677,6 +775,7 @@ export function activate(context: v.ExtensionContext) {
       'comment-discussion',
       r.comments.filter((c) => !c.ai?.pending).map(commentItem),
     )
+    if (queue.size) commentsGroup.detail = queue.size + ' 条待核对'
     if (r.status === 'active' && !r.readOnly) commentsGroup.viewKind = 'commentsGroup'
     const profile = projectAI.get(r)
     items = [
@@ -802,6 +901,7 @@ export function activate(context: v.ExtensionContext) {
     root = base.with({ path: v.Uri.file(next.root).path })
     r = next
     tasks = []
+    queue.clear()
     await context.workspaceState.update('review', { id: r.id, folder: base.toString() })
     await reload(!initial, initial)
     await cmd.executeCommand('reviewhub.session.focus')
@@ -948,9 +1048,9 @@ export function activate(context: v.ExtensionContext) {
       )?.t
     )
   }
-  async function diff(p: string, t?: Task) {
+  async function diff(p: string, t?: Task, line?: number, sinceRepair = false) {
     const reviewId = review().id
-    const d = await rpc('compare', { path: p, taskId: t?.id })
+    const d = await rpc('compare', { path: p, taskId: t?.id, sinceRepair })
     ensure(r?.id === reviewId, '审查已切换。')
     const left = virtual(p, d.before),
       right = virtual(p, d.after)
@@ -958,10 +1058,17 @@ export function activate(context: v.ExtensionContext) {
       virtualSources.set(left.toString(), { id: review().id, path: d.originalPath, historical: true })
       virtualSources.set(right.toString(), { id: review().id, path: p, historical: false })
     }
-    await cmd.executeCommand('vscode.diff', left, right, (t ? '修复' : '审查') + ' · ' + p, {
-      viewColumn: codeColumn(),
-      preview: true,
-    })
+    await cmd.executeCommand(
+      'vscode.diff',
+      left,
+      right,
+      (sinceRepair ? '修复后至当前' : t ? '修复' : '审查') + ' · ' + p,
+      {
+        viewColumn: codeColumn(),
+        ...(line ? { selection: new v.Range(line - 1, 0, line - 1, 0) } : {}),
+        preview: true,
+      },
+    )
     syncThreads()
   }
   async function open(p: string) {
@@ -1371,6 +1478,7 @@ export function activate(context: v.ExtensionContext) {
     root = undefined
     repository = undefined
     tasks = []
+    queue.clear()
     items = []
     selectionMark = undefined
     byPath.clear()
@@ -1392,7 +1500,136 @@ export function activate(context: v.ExtensionContext) {
     await cmd.executeCommand('setContext', 'reviewhub.hasReview', false)
     await cmd.executeCommand('setContext', 'reviewhub.canAdd', false)
   }
-  async function command(k: string, x?: any, multi?: any[]) {
+  async function acceptAction(k: string, c: Comment) {
+    const current = review(),
+      entry = queue.get(c.id)
+    ensure(entry, '这条评论没有待验收的修复。')
+    const { task, index, label } = entry
+    const proof = task.evidence?.[c.id]
+    if (k === 'linkedDiff') {
+      const linked = proof?.links ?? []
+      const options = [
+        ...(proof?.stale ?? []).map((path) => ({
+          label: path,
+          description: '需重新验收 · 修复后至当前',
+          line: undefined,
+          sinceRepair: true,
+        })),
+        ...linked.map((l) => ({
+          label: l.path,
+          description:
+            (l.local ? '原位置' : '联动') +
+            ' · ' +
+            (l.added ? 'L' + l.line : '原 L' + l.oldLine) +
+            '  +' +
+            l.added +
+            ' −' +
+            l.removed,
+          line: l.line,
+          sinceRepair: false,
+        })),
+        ...(task.changes ?? [])
+          .filter((change) => !linked.some((l) => l.path === change.path))
+          .map((change) => ({
+            label: change.path,
+            description: '本轮其他修改 · 未关联',
+            line: undefined,
+            sinceRepair: false,
+          })),
+      ]
+      ensure(options.length, '本轮未检测到改动。')
+      const selected =
+        options.length === 1
+          ? options[0]
+          : await win.showQuickPick(options, { title: '修复快照 · 选择位置查看完整 Diff' })
+      if (selected && r?.id === current.id)
+        await diff(selected.label, task, selected.line, selected.sinceRepair)
+      return
+    }
+    if (k === 'verifyFix') {
+      const ai = projectAI.get(current) ?? defaultAI
+      if (
+        !(await win.showInformationMessage(
+          '使用 ' + displayAI(ai) + ' 独立复核这条评论？',
+          {
+            modal: true,
+            detail:
+              '新建只读会话，发送评论、修复要求、原选区及局部差异，可检索当前仓库。可能产生费用，复核结果不会改变评论状态。',
+          },
+          '开始复核',
+        ))
+      )
+        return
+      const answer = await win.withProgress(
+        { location: v.ProgressLocation.Notification, title: 'ReviewHub · 独立复核', cancellable: true },
+        async (progress, token) => {
+          const cancel = new AbortController()
+          const listener = token.onCancellationRequested(() => cancel.abort())
+          try {
+            return await ask(
+              executableFor(ai),
+              current.root,
+              verificationPrompt(c, task),
+              AbortSignal.any([cancel.signal, AbortSignal.timeout(180000)]),
+              (message) => progress.report({ message }),
+              undefined,
+              ai,
+            )
+          } finally {
+            listener.dispose()
+          }
+        },
+      )
+      if (r?.id === current.id) await showCode(virtual('独立复核.txt', c.body + '\n\n' + answer))
+      return
+    }
+    const ids = [...queue.keys()]
+    const next = ids[(index + (k === 'previousFix' ? -1 : 1) + ids.length) % ids.length]
+    if (k === 'resolveNext' || k === 'resolve') {
+      const confirmed = label !== '待验收'
+      if (
+        confirmed &&
+        !(await win.showWarningMessage(
+          label + ' · 仍要标记为已解决？',
+          {
+            modal: true,
+            detail: proof?.stale
+              ? '关联文件已变化，请先检查最新代码。'
+              : (proof?.warning ?? '请确认已核对修复结果和本轮警告。'),
+          },
+          '已核对，标记已解决',
+        ))
+      )
+        return
+      ensure(r?.id === current.id && queue.get(c.id)?.task.id === task.id, '验收版本已变化，请重新打开。')
+      const files = new Set(proof?.files.map((f) => f.path) ?? [latest(c).path])
+      ensure(
+        !ws.textDocuments.some((d) => d.isDirty && files.has(relative(d.uri) ?? '')),
+        '关联文件有未保存的更改，请先保存再验收。',
+      )
+      await rpc('comment.resolve', {
+        id: c.id,
+        reviewId: current.id,
+        human: true,
+        revision: c.revision,
+        taskId: task.id,
+        snapshot: current.current,
+        confirmed,
+      })
+      await reload()
+      if (k === 'resolve' || r?.id !== current.id) return
+      if (!queue.size) {
+        void win.showInformationMessage('ReviewHub · 待验收评论已全部处理。')
+        return
+      }
+    }
+    const target = queue.has(next) ? next : [...queue.keys()][0]
+    if (target === c.id) return
+    for (const [thread, id] of threads)
+      if (id === c.id) thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed
+    await command('comments', { id: target })
+  }
+  async function command(k: string, x?: any, multi?: any[]): Promise<any> {
     if (k === 'configureAI' || k === 'deleteReview') {
       const folder = root ?? (await chooseRoot())
       if (k === 'configureAI') {
@@ -1520,9 +1757,30 @@ export function activate(context: v.ExtensionContext) {
       await reload()
       return
     }
+    if (k === 'inspectFixes') {
+      ensure(queue.size, '当前没有待验收的评论。')
+      return command('comments', { id: [...queue.keys()][0] })
+    }
+    if (['previousFix', 'nextFix', 'linkedDiff', 'resolveNext', 'verifyFix'].includes(k)) {
+      const id = threads.get(x) ?? x?.id
+      const c = id
+        ? current.comments.find((c) => c.id === id)
+        : (
+            await win.showQuickPick(
+              current.comments
+                .filter((c) => queue.has(c.id))
+                .map((c) => ({ label: c.body, description: latest(c).path, c })),
+              { title: '选择待验收评论' },
+            )
+          )?.c
+      if (!c && !id) return
+      ensure(c, '当前没有待验收的评论。')
+      return acceptAction(k, c)
+    }
     if (['comments', 'resolve', 'reopen', 'edit'].includes(k)) {
       const c = await selectComment(x)
       if (!c) return
+      if (k === 'resolve' && queue.has(c.id)) return acceptAction(k, c)
       if (k === 'comments' || k === 'edit') {
         if (k === 'edit') ensure(current.status === 'active', '审查已完成。')
         const a = latest(c)

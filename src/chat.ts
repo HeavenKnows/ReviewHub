@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import type { Task, Review, FollowUp } from './model'
 import type { Activity } from './codexSession'
 import { repairTurn, repairQuestion } from './chatView'
-import { canContinue } from './followUp'
+import { acceptanceQueue } from './acceptance'
 import { ask } from './ask'
 import { AI, displayAI } from './providers'
 import { executableFor } from './projectAI'
@@ -12,6 +12,7 @@ import { zh } from './labels'
 type Actions = {
   open: (id: string, path?: string) => void
   context: (id: string) => Promise<Record<string, import('./sourcePreview').Preview>>
+  review: (taskId: string, commentId: string) => void
   source: (taskId: string, commentId: string) => void
   ai: () => AI
   adjust: (request: FollowUp) => Promise<void>
@@ -90,6 +91,14 @@ export class FixChat implements v.Disposable {
         if (msg.type === 'context' && this.turns.some((t) => t.id === msg.id)) {
           const contexts = await this.actions.context(msg.id).catch(() => ({}))
           send({ type: 'context', id: msg.id, contexts })
+          return
+        }
+        if (msg.type === 'acceptance') {
+          if (
+            this.writable &&
+            this.turns.some((t) => t.id === msg.id && t.eligible.includes(msg.commentId))
+          )
+            this.actions.review(msg.id, msg.commentId)
           return
         }
         if (msg.type === 'source') {
@@ -235,9 +244,32 @@ export class FixChat implements v.Disposable {
   }
   update(r: Review, tasks: Task[]) {
     if (!this.panel || this.id !== r.id) return
-    const available = new Map(r.comments.filter(canContinue).map((c) => [c.id, c.revision]))
+    const queue = acceptanceQueue(r, tasks)
+    const comments = new Map(r.comments.map((c) => [c.id, c]))
+    const available = new Map([...queue.keys()].map((id) => [id, comments.get(id)!.revision]))
     const findings = new Set(r.comments.filter((c) => c.ai).map((c) => c.id))
-    const turns = tasks.map((t) => repairTurn(t, available, findings))
+    const turns = tasks.map((task) => {
+      const turn = repairTurn(task, available, findings)
+      if (!task.report) return turn
+      turn.eligible = turn.eligible.filter((id) => queue.get(id)?.task.id === task.id)
+      for (const [i, issue] of turn.issues.entries()) {
+        const c = comments.get(issue.id)
+        if (c?.status === 'resolved' && c.revision === task.payload.comments[i].revision + 1)
+          issue.label = '已解决'
+        else if (
+          turn.eligible.includes(issue.id) &&
+          issue.outcome === 'fixed' &&
+          issue.label !== '未检测到改动'
+        )
+          issue.label = queue.get(issue.id)!.label
+      }
+      if (turn.issues.every((c) => c.label === '已解决')) turn.label = '已解决'
+      else if (!turn.eligible.length) turn.label = '历史记录'
+      else if (turn.eligible.some((id) => queue.get(id)?.label === '需重新验收')) turn.label = '需重新验收'
+      else if (turn.eligible.some((id) => queue.get(id)?.label === '需检查')) turn.label = '需检查'
+      else turn.label = '待验收'
+      return turn
+    })
     for (const t of turns) if (t.end) this.live.delete(t.id)
     const writable = r.status === 'active' && !r.readOnly
     if (!this.focus && writable === this.writable && JSON.stringify(turns) === JSON.stringify(this.turns))

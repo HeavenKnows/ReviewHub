@@ -242,7 +242,11 @@ function turn(t, index, last) {
   section.append(timeline)
   for (const c of t.issues) {
     if (!c.report) continue
-    const result = node('span', 'result ' + (c.label === '未检测到改动' ? 'blocked' : c.outcome), c.label)
+    const result = node(
+      'span',
+      'result ' + (['未检测到改动', '需重新验收', '需检查'].includes(c.label) ? 'blocked' : c.outcome),
+      c.label,
+    )
     const reply = message('ai final', t.provider === '手动' ? '处理结果' : 'AI 回复', c.report, result)
     if (total > 1) {
       const source = node(
@@ -253,6 +257,13 @@ function turn(t, index, last) {
       source.title = c.path
       source.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
       reply.querySelector('.caption').insertBefore(source, result)
+    }
+    if (writable && t.eligible.includes(c.id)) {
+      const footer = node('div', 'check-fix')
+      const button = node('button', 'raw', '验收这条 →')
+      button.onclick = () => api.postMessage({ type: 'acceptance', id: t.id, commentId: c.id })
+      footer.append(node('span', 'meta', c.evidence ?? '请核对修复结果'), button)
+      reply.append(footer)
     }
     section.append(reply)
   }
