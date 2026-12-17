@@ -9,7 +9,7 @@ body {
   --amber: var(--vscode-editorWarning-foreground, #c69037);
   --red: var(--vscode-errorForeground);
   margin: 0;
-  padding: 0 20px 32px;
+  padding: 0 14px;
   background: var(--vscode-editor-background);
   color: var(--vscode-foreground);
   line-height: 1.6;
@@ -68,15 +68,62 @@ summary:hover,
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
-.turn {
-  border-bottom: 1px solid var(--line);
-  padding: 5px 0;
+/* One call to the repair worker is one collapsible frame. */
+.turn,
+.exchange {
+  --inset: clamp(9px, 2.4vw, 17px);
+  --frame: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 25%, transparent));
+  margin: 16px 0;
+  padding: 0 var(--inset);
+  border: 1px solid var(--frame);
+  border-radius: 12px;
+  scroll-margin-top: 10px;
+}
+.turn[open] {
+  padding-bottom: 12px;
+}
+.turn[data-state='running'] {
+  border-color: var(--accent);
 }
 .turn > summary {
-  font-size: 1.08em;
+  font-size: 1.06em;
+  margin: 0 calc(-1 * var(--inset));
+  padding: 10px var(--inset);
+  background: color-mix(in srgb, var(--vscode-foreground) 7%, var(--vscode-editor-background));
+  border-radius: 11px;
 }
 .turn[open] > summary {
-  padding-bottom: 5px;
+  border-radius: 11px 11px 0 0;
+}
+.turn > summary:hover {
+  background: color-mix(in srgb, var(--vscode-foreground) 11%, var(--vscode-editor-background));
+}
+@media (min-height: 520px) {
+  .turn[open] > summary {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}
+.turn > summary strong {
+  white-space: nowrap;
+}
+.turn > summary .meta {
+  flex: 1;
+}
+.turn > summary .badge {
+  flex: none;
+}
+.turn .snippet {
+  border: 0;
+}
+.turn > .files,
+.turn > .tests {
+  margin-top: 5px;
+}
+.turn > :is(.files, .tests) > summary {
+  padding: 6px 2px;
+  font-size: 12px;
 }
 .meta,
 .number {
@@ -87,7 +134,7 @@ summary:hover,
 .info {
   gap: 8px;
   flex-wrap: wrap;
-  margin: 0 0 14px 20px;
+  margin: 9px 0 12px;
 }
 .info strong {
   font-size: 12px;
@@ -198,18 +245,14 @@ details[open]:not(.turn) {
   margin-top: 5px;
 }
 footer {
-  padding: 10px 0 13px;
-  border-top: 1px solid var(--line);
+  padding: 7px 0 0;
+  font-size: 11px;
 }
 @media (max-width: 480px) {
   body {
     padding: 0 10px 24px;
   }
-  article {
-    padding: 10px;
-  }
   .info {
-    margin-left: 2px;
     gap: 4px 8px;
   }
   summary {
@@ -258,7 +301,7 @@ select {
   color: var(--accent);
 }
 .exchange {
-  padding: 14px 2px;
+  padding-block: 12px;
 }
 form {
   position: sticky;
@@ -431,12 +474,6 @@ textarea {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
-.turn {
-  scroll-margin-top: 6px;
-}
-.info {
-  margin-bottom: 12px;
-}
 .session {
   border: 1px solid var(--line);
   padding: 0 6px;
@@ -447,11 +484,10 @@ textarea {
   margin-bottom: 2px;
 }
 .issues article {
-  border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 7px;
   margin-bottom: 10px;
   overflow: hidden;
-  padding: 0;
+  padding: 0 0 4px;
 }
 .location {
   color: var(--accent);
@@ -466,8 +502,10 @@ textarea {
 .location:hover .filename {
   text-decoration: underline;
 }
+.number,
 .lines {
   color: var(--muted);
+  flex: none;
   white-space: nowrap;
 }
 .location .arrow {
@@ -526,18 +564,13 @@ textarea {
   display: block;
   font-size: 12px;
   margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
 }
 .result {
   font-weight: 500;
 }
 
-footer {
-  font-size: 11px;
-}
 form {
-  z-index: 1;
+  z-index: 2;
 }
 @media (max-width: 420px) {
   .location {
@@ -586,16 +619,25 @@ form {
   padding: 2px 12px;
   margin-left: 6px;
 }
-.issues article {
-  padding-bottom: 6px;
-}
 .message.final {
-  padding: 12px 2px 14px;
+  padding: 11px 12px;
+  margin: 8px 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--vscode-charts-purple, #aa87ea) 7%, transparent);
 }
-.timeline:not(:empty) + .final,
-.final + .final {
-  border-top: 1px solid var(--line);
-  margin-top: 5px;
+.message.final .caption {
+  flex-wrap: wrap;
+}
+.message.final .reference {
+  flex: 1 1 80px;
+  min-width: 0;
+}
+.check-fix button {
+  color: var(--accent);
+  font-size: 12px;
+}
+.check-fix button:hover {
+  text-decoration: underline;
 }
 .reference {
   color: var(--accent);

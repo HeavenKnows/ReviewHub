@@ -100,9 +100,9 @@ function updateStatus() {
     t.state === 'running'
       ? 'AI 执行中'
       : t.state === 'succeeded'
-        ? '已完成 · 待验收'
+        ? '已完成 · ' + t.label
         : t.state === 'needs_attention'
-          ? '已结束 · 需检查'
+          ? '已结束 · ' + t.label
           : t.label
   const title =
     '第 ' + (previous.indexOf(t) + 1) + ' 轮 · ' + status + (waiting ? ' · ' + waiting + ' 排队' : '')
@@ -177,6 +177,7 @@ function turn(t, index, last) {
   const summary = total + ' 条评论' + (t.files.length ? ' · ' + t.files.length + ' 个文件' : '')
   const section = fold('第 ' + (index + 1) + ' 轮', summary, 'turn')
   section.dataset.id = t.id
+  section.dataset.state = t.state
   section.open = last || live
   const header = section.firstElementChild
   header.append(node('span', 'badge ' + t.state, t.label))
@@ -203,7 +204,11 @@ function turn(t, index, last) {
     const loc = node('button', 'location')
     loc.title = '在代码编辑器中定位 · ' + c.path + ' ' + c.location
     loc.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
-    const path = node('span', 'filename', c.path)
+    const path = node('span', 'filename')
+    for (const [i, part] of c.path.split('/').entries()) {
+      if (i) path.append('/', node('wbr'))
+      path.append(part)
+    }
     loc.append(
       node('span', 'glyph', '‹/›'),
       path,
