@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -420,6 +420,17 @@
       }
     ],
     "keybindings": [
+      {
+        "key": "escape",
+        "command": "workbench.action.hideComment",
+        "when": "commentController == reviewhub && (commentEditorFocused || commentFocused) && !isComposing && !suggestWidgetVisible"
+      },
+      {
+        "key": "escape",
+        "command": "reviewhub.collapseThreads",
+        "args": "escape",
+        "when": "editorTextFocus && reviewhub.hasThreads && !commentEditorFocused && !commentFocused && (!editorHasSelection || activeCursorHasComment) && !editorHasMultipleSelections && !isComposing && !suggestWidgetVisible && !findWidgetVisible && !inSnippetMode && !renameInputVisible && !referenceSearchVisible && !parameterHintsVisible && !inlineSuggestionVisible && !inlineChatVisible && !editorHoverVisible"
+      },
       {
         "command": "reviewhub.markRange",
         "key": "ctrl+alt+r",

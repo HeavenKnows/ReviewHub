@@ -235,12 +235,18 @@ export class QuestionPanel implements v.Disposable {
         case 'stop':
           this.running?.request.abort()
           return
+        case 'detach':
         case 'clear':
           if (!this.running) {
-            this.turns = []
-            this.failure = undefined
-            this.send('clear')
-            this.changed()
+            this.selected = undefined
+            this.deferred = undefined
+            panel.title = '问答详情'
+            if (msg.type === 'clear') {
+              this.turns = []
+              this.failure = undefined
+              this.changed()
+            }
+            this.send(msg.type)
           }
           return
         case 'ask':
@@ -264,7 +270,7 @@ export class QuestionPanel implements v.Disposable {
  <meta name="viewport" content="width=device-width, initial-scale=1">
  <link rel="stylesheet" href="${asset('questions.css')}"><link rel="stylesheet" href="${asset('preview.css')}"><link rel="stylesheet" href="${asset('markdown.css')}"></head><body>
  <header><strong>问答详情</strong><span>${ai.provider === 'codex' ? 'Codex' : 'Claude Code'} · 只读</span><button id="clear">清空对话</button></header>
- <details id="context" open hidden><summary><span id="location"></span><span id="lines"></span></summary><div id="preview"></div></details>
+ <details id="context" open hidden><summary><span id="location"></span><span id="lines"></span><button id="detach" type="button" aria-label="移除代码选区" title="移除代码选区，保留问答记录">×</button></summary><div id="preview"></div></details>
  <main><section id="start"><h2>想了解哪段代码？</h2>
  <p id="help">拖动代码行号旁的「+」圈选范围，点「问 AI（只读）」开始对话。也可以选中代码后点编辑器标题栏的星光图标。</p>
  <div id="suggestions" hidden><button>这段代码负责什么？</button><button>哪些地方会调用它？</button><button>这里有哪些边界情况？</button></div></section>

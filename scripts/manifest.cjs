@@ -119,6 +119,17 @@ p.contributes = {
     icon: icons[k] ? '$(' + icons[k] + ')' : undefined,
   })),
   keybindings: [
+    {
+      key: 'escape',
+      command: 'workbench.action.hideComment',
+      when: 'commentController == reviewhub && (commentEditorFocused || commentFocused) && !isComposing && !suggestWidgetVisible',
+    },
+    {
+      key: 'escape',
+      command: command('collapseThreads'),
+      args: 'escape',
+      when: 'editorTextFocus && reviewhub.hasThreads && !commentEditorFocused && !commentFocused && (!editorHasSelection || activeCursorHasComment) && !editorHasMultipleSelections && !isComposing && !suggestWidgetVisible && !findWidgetVisible && !inSnippetMode && !renameInputVisible && !referenceSearchVisible && !parameterHintsVisible && !inlineSuggestionVisible && !inlineChatVisible && !editorHoverVisible',
+    },
     ...Object.entries({
       markRange: 'r',
       compose: 'c',

@@ -134,6 +134,16 @@ test('Keyboard commands stay scoped to ReviewHub and immediate fix is separate f
   assert.equal(editor.find((k) => k.key === 'ctrl+enter').command, 'reviewhub.submitFix')
   assert.equal(new Set(bindings.map((k) => k.key)).size, 5)
   assert.ok(bindings.every((k) => k.when.includes('reviewhub.canComment')))
+  const escape = contributes.keybindings.filter((k) => k.key === 'escape')
+  const focused = escape.find((k) => k.command === 'workbench.action.hideComment')
+  assert.match(focused.when, /commentController == reviewhub/)
+  assert.match(focused.when, /commentEditorFocused \|\| commentFocused/)
+  const code = escape.find((k) => k.command === 'reviewhub.collapseThreads')
+  assert.equal(code.args, 'escape')
+  assert.match(code.when, /editorTextFocus && reviewhub.hasThreads && !commentEditorFocused/)
+  assert.ok(
+    escape.every((k) => k.when.includes('!isComposing') && k.when.includes('!suggestWidgetVisible')),
+  )
   const actions = contributes.menus['comments/commentThread/context']
     .filter((x) => x.when.includes('!commentThread'))
     .map((x) => x.command)

@@ -78,7 +78,7 @@ test('Gutter questions wait for the panel, respect consent and use the selected 
     exports.Uri={joinPath:()=>''}
     exports.ViewColumn={Beside:2}
     exports.window={
-      createWebviewPanel:()=>({
+      createWebviewPanel:()=>exports.panel=({
         webview:{asWebviewUri:()=>'',postMessage:m=>messages.push(m),onDidReceiveMessage(fn){exports.receive=fn}},
         onDidDispose(){}, reveal(){}
       }),
@@ -137,8 +137,32 @@ test('Gutter questions wait for the panel, respect consent and use the selected 
   assert.equal(panel.history(next).turns.length, 1)
   panel.show(f.repo, undefined, ai)
   assert.equal(probe.messages.at(-1).type, 'focus')
+  await probe.receive({ type: 'detach' })
+  assert.equal(probe.messages.at(-1).type, 'detach')
+  assert.equal(probe.panel.title, '问答详情')
+  assert.equal(panel.history(initial).turns.length, 2)
+  await probe.receive({ type: 'ask', text: 'stale' })
+  assert.equal(probe.calls.length, 3)
   await probe.receive({ type: 'clear' })
   assert.equal(panel.history(initial).turns.length, 0)
+  let resolvePreview
+  const display = new Promise((resolve) => {
+    resolvePreview = resolve
+  })
+  panel.inline(f.repo, { source: next, display }, ai, '')
+  assert.equal(probe.panel.title, '问答详情 · 中文.ts')
+  await probe.receive({ type: 'clear' })
+  resolvePreview({ rows: ['stale'] })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(probe.messages.at(-1).type, 'clear')
+  assert.equal(probe.panel.title, '问答详情')
+  await probe.receive({ type: 'ask', text: 'stale' })
+  assert.equal(probe.calls.length, 3)
+  panel.inline(f.repo, { source: next }, ai, '重新选择')
+  await probe.receive({ type: 'clear' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(panel.history(next).turns.length, 1)
+  assert.deepEqual(probe.calls.at(-1), { source: next, question: '重新选择', count: 0 })
   const onlyInline = new QuestionPanel({}, () => {})
   const before = probe.messages.length
   onlyInline.inline(f.repo, { source: initial }, ai, '行内问答')
@@ -149,4 +173,55 @@ test('Gutter questions wait for the panel, respect consent and use the selected 
   assert.equal(probe.messages.at(-1).type, 'history')
   assert.equal(probe.messages.at(-1).turns[0].question, '行内问答')
   assert.equal(probe.messages.at(-1).turns[0].answer, 'answer')
+})
+
+test('Question panel can clear a selection before the first message and detach without dropping history', () => {
+  const nodes = new Map()
+  const element = (name) => {
+    if (!nodes.has(name))
+      nodes.set(name, {
+        value: '',
+        childElementCount: 0,
+        focus() {},
+        replaceChildren() {
+          this.childElementCount = 0
+          this.textContent = ''
+        },
+      })
+    return nodes.get(name)
+  }
+  const sent = []
+  let receive
+  require('node:vm').runInNewContext(fs.readFileSync('media/questions.js', 'utf8'), {
+    acquireVsCodeApi: () => ({ postMessage: (message) => sent.push(message.type) }),
+    document: { querySelector: element },
+    window: {
+      addEventListener: (_, listener) => {
+        receive = (data) => listener({ data })
+      },
+    },
+  })
+  const source = { path: 'src/test.ts', line: 1, end: 1, text: 'selected code' }
+  assert.ok(element('#clear').disabled)
+  receive({ type: 'source', source })
+  assert.equal(element('#clear').disabled, false)
+  element('#clear').onclick()
+  assert.equal(sent.at(-1), 'clear')
+  receive({ type: 'clear' })
+  assert.ok(element('#context').hidden && element('#clear').disabled)
+  assert.equal(element('#preview').textContent, '')
+  assert.equal(element('#location').title, '')
+  receive({ type: 'source', source })
+  element('#turns').childElementCount = 2
+  element('textarea').value = 'draft'
+  element('#detach').onclick({ preventDefault() {} })
+  assert.equal(sent.at(-1), 'detach')
+  receive({ type: 'detach' })
+  assert.equal(element('#turns').childElementCount, 2)
+  assert.equal(element('textarea').value, 'draft')
+  assert.ok(element('textarea').disabled && element('#send').disabled)
+  assert.equal(element('#clear').disabled, false)
+  receive({ type: 'clear' })
+  assert.equal(element('textarea').value, '')
+  assert.equal(element('#turns').childElementCount, 0)
 })

@@ -106,7 +106,11 @@ exports.run = async () => {
   await exec('reviewhub.collapseThreads')
   await exec('reviewhub.toggleThread')
   await exec('reviewhub.expandThreads')
-  await exec('reviewhub.collapseThreads')
+  await exec('reviewhub.collapseThreads', 'escape')
+  await pause(350)
+  await exec('reviewhub.collapseThreads', 'escape')
+  await pause(150)
+  assert.ok(ed.selection.isEmpty, 'Esc should cancel the selection once discussions are collapsed')
   // Navigate back via a language-service reference to an already-open, unchanged file outside src.
   const outside = refs.find(
     (ref) => ref.uri.toString() === doc.uri.toString() && ref.range.start.line === 1,

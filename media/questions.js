@@ -5,6 +5,9 @@ const input = el('textarea'),
   turns = el('#turns'),
   main = el('main'),
   context = el('#context')
+const emptyTitle = el('#start h2').textContent,
+  emptyHelp = el('#help').textContent,
+  emptyHint = input.placeholder
 let source,
   pending,
   submitted = '',
@@ -22,7 +25,8 @@ function controls() {
   input.disabled = busy || !source
   send.textContent = busy ? '停止' : '发送'
   send.disabled = !busy && (!source || !input.value.trim())
-  el('#clear').disabled = busy || !turns.childElementCount
+  el('#clear').disabled = busy || (!source && !turns.childElementCount)
+  el('#detach').disabled = busy || !source
 }
 function status(message) {
   if (!pending) {
@@ -78,6 +82,10 @@ input.onkeydown = (e) => {
   }
 }
 el('#clear').onclick = () => api.postMessage({ type: 'clear' })
+el('#detach').onclick = (event) => {
+  event.preventDefault()
+  api.postMessage({ type: 'detach' })
+}
 el('#suggestions').onclick = (e) => {
   if (!busy && e.target.tagName === 'BUTTON') {
     input.value = e.target.textContent
@@ -110,13 +118,28 @@ window.addEventListener('message', ({ data: m }) => {
       else input.focus()
       break
     case 'preview':
-      showPreview(el('#preview'), m.preview)
+      if (source) showPreview(el('#preview'), m.preview)
       break
+    case 'detach':
     case 'clear':
-      turns.replaceChildren()
-      el('#start').hidden = false
+      if (m.type === 'clear') {
+        turns.replaceChildren()
+        input.value = ''
+        submitted = ''
+      }
+      source = undefined
+      context.hidden = true
+      context.open = false
+      el('#location').title = ''
+      el('#location').textContent = ''
+      el('#lines').textContent = ''
+      el('#preview').replaceChildren()
+      el('#suggestions').hidden = true
+      el('#start').hidden = !!turns.childElementCount
+      el('#start h2').textContent = emptyTitle
+      el('#help').textContent = emptyHelp
+      input.placeholder = emptyHint
       controls()
-      input.focus()
       break
     case 'history':
       for (const turn of m.turns) {

@@ -329,7 +329,17 @@ export function activate(context: v.ExtensionContext) {
       return [new v.Range(0, 0, doc.lineCount - 1, doc.lineAt(doc.lineCount - 1).text.length)]
     },
   }
+  let hasThreads = false
+  function threadContext(editor = active()) {
+    const key = editor?.document.uri.toString()
+    const available =
+      !!key && [...threads.keys(), ...tabs.temporary()].some((t) => t.uri.toString() === key)
+    if (available === hasThreads) return
+    hasThreads = available
+    void cmd.executeCommand('setContext', 'reviewhub.hasThreads', available)
+  }
   function editorContext(editor?: v.TextEditor) {
+    threadContext(editor)
     const u = editor?.document.uri
     const snapshot = u && virtualSources.get(u.toString())
     const available =
@@ -565,6 +575,7 @@ export function activate(context: v.ExtensionContext) {
       tabs.clear()
       for (const thread of threads.keys()) thread.dispose()
       threads.clear()
+      threadContext()
       for (const e of win.visibleTextEditors) paintComments(e)
       return
     }
@@ -631,6 +642,7 @@ export function activate(context: v.ExtensionContext) {
         thread.dispose()
         threads.delete(thread)
       }
+    threadContext()
   }
   async function decorate(editor = active()) {
     if (!editor) return
@@ -1219,6 +1231,7 @@ export function activate(context: v.ExtensionContext) {
     rendered.delete(thread)
     tabs.questionsTab(thread, view)
     thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded
+    threadContext(editor)
   }
   const streamingTasks = new Set<string>()
   async function launch(t: Task) {
@@ -1477,8 +1490,9 @@ export function activate(context: v.ExtensionContext) {
     }
   }
   let selectionMark: { doc: v.TextDocument; line: number; version: number; id: string } | undefined
-  function commentShortcut(k: string): Thenable<unknown> | void {
+  function commentShortcut(k: string, escape = false): Thenable<unknown> | void {
     const editor = active()
+    if (escape && !editor) return
     ensure(editor, '请打开源码文件。')
     const doc = editor.document
     if (k === 'markRange') {
@@ -1525,6 +1539,10 @@ export function activate(context: v.ExtensionContext) {
       (t) => t.uri.toString() === doc.uri.toString(),
     )
     const state = v.CommentThreadCollapsibleState
+    if (escape && !matching.some((t) => t.collapsibleState === state.Expanded)) {
+      if (!editor.selection.isEmpty) return cmd.executeCommand('cancelSelection')
+      return
+    }
     const target =
       k === 'toggleThread'
         ? matching.filter(
@@ -1751,7 +1769,7 @@ export function activate(context: v.ExtensionContext) {
     }
     if (k === 'inspect') return runInspection()
     if (['markRange', 'compose', 'toggleThread', 'expandThreads', 'collapseThreads'].includes(k))
-      return commentShortcut(k)
+      return commentShortcut(k, k === 'collapseThreads' && x === 'escape')
 
     if (['new', 'working', 'module', 'files', 'add', 'switch'].includes(k))
       return start(k, x, Array.isArray(multi) ? multi : undefined)
