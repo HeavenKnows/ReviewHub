@@ -85,6 +85,18 @@ test('Native tab commands are isolated from the AI body and leave the review unt
   tabs.refresh(source)
   assert.equal(thread.comments.at(-1).body, '正在查阅仓库…')
   assert.match(thread.comments[0].body.value, /停止/)
-  tabs.forget(thread)
+  let disposed = false
+  thread.dispose = () => {
+    disposed = true
+  }
+  record.turns = []
+  tabs.refresh()
+  assert.equal(disposed, false, 'Keep an in-flight question')
+  delete record.pending
+  const saved = { comments: [] }
+  tabs.bind(saved, source, { replies: [] })
+  tabs.refresh()
+  assert.equal(disposed, true)
   assert.equal(tabs.lookup(tab.token), undefined)
+  assert.ok(tabs.get(saved), 'Clearing QA must not dispose saved comments')
 })

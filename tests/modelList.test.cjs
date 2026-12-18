@@ -129,7 +129,7 @@ test('Review file descriptions put thread count after progress', (t) => {
 })
 
 test('Effort picker only offers advertised levels, the current level and CLI default', (t) => {
-  const { effortChoices, modelArgs, claudeArgs } = setup(t)
+  const { effortChoices, modelArgs, streamArgs } = setup(t)
   const model = { model: 'cli', label: 'CLI', efforts: ['low', 'medium', 'xhigh'] }
   const options = effortChoices(model, 'xhigh')
   assert.equal(options[0].effort, 'xhigh')
@@ -139,7 +139,7 @@ test('Effort picker only offers advertised levels, the current level and CLI def
     effortChoices(model, 'max').map((x) => x.effort),
     [undefined, 'low', 'medium', 'xhigh'],
   )
-  for (const provider of ['codex', 'claude']) {
+  for (const provider of ['codex', 'claude', 'codebuddy']) {
     const ai = { provider, model: '' }
     assert.deepEqual(modelArgs(ai), [])
     assert.deepEqual(modelArgs({ ...ai, model: 'existing' }), ['--model', 'existing'])
@@ -147,7 +147,7 @@ test('Effort picker only offers advertised levels, the current level and CLI def
       assert.throws(() => modelArgs({ ...ai, effort }))
   }
   for (const access of ['fix', 'ask', 'isolated']) {
-    const args = claudeArgs({ provider: 'claude', model: 'opus', effort: 'max' }, access)
+    const args = streamArgs({ provider: 'claude', model: 'opus', effort: 'max' }, access)
     assert.equal(args[args.indexOf('--effort') + 1], 'max')
   }
   assert.deepEqual(modelArgs({ provider: 'codex', model: 'cli', effort: 'high' }), [
@@ -156,4 +156,46 @@ test('Effort picker only offers advertised levels, the current level and CLI def
     '-c',
     'model_reasoning_effort="high"',
   ])
+})
+
+test('CodeBuddy reads only CLI model choices and skips unadvertised effort levels', async (t) => {
+  const { root, listModels, choices, displayAI, structuredResult } = setup(t)
+  let bin = path.join(root, 'codebuddy.cjs')
+  if (process.platform === 'win32') {
+    const dir = path.join(root, 'node_modules', '@tencent-ai', 'codebuddy-code')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ bin: { codebuddy: 'entry.cjs' } }))
+    fs.writeFileSync(path.join(root, 'codebuddy.cmd'), '@exit /b 1')
+    bin = path.join(dir, 'entry.cjs')
+  }
+  const executable = process.platform === 'win32' ? path.join(root, 'codebuddy.cmd') : bin
+  const write = (help) =>
+    fs.writeFileSync(
+      bin,
+      "require('node:assert/strict').deepEqual(process.argv.slice(2),['--help']); console.log(" +
+        JSON.stringify(help) +
+        ')',
+    )
+  const query = () => listModels('codebuddy', executable, root, AbortSignal.timeout(6000))
+  write(
+    'Options:\n  --model <model>  Model ID. Currently supported: (hy3, glm-5.2,\n     hy3, --bad, org/foo)\n  --image-to-image-model <model> (choices: picture)',
+  )
+  const entries = await query()
+  assert.deepEqual(
+    choices(entries).map((x) => x.model),
+    ['', 'hy3', 'glm-5.2', 'org/foo'],
+  )
+  assert.deepEqual(entries[0].efforts, [])
+  write('  --model <model> (choices: "custom-a", "custom-b")\n  --effort <level> (choices: "low", "high")')
+  const updated = await query()
+  assert.deepEqual(
+    updated.map((x) => x.model),
+    ['custom-a', 'custom-b'],
+  )
+  assert.deepEqual(updated[0].efforts, ['low', 'high'])
+  write('  --model <model> Select model')
+  assert.deepEqual(await query(), [])
+  assert.match(displayAI({ provider: 'codebuddy', model: 'hy3' }), /CodeBuddy CLI · hy3/)
+  assert.equal(structuredResult({ type: 'result', is_error: true, structured_output: {} }), undefined)
+  assert.equal(structuredResult({ type: 'result', result: 'invalid' }), undefined)
 })

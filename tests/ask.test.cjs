@@ -149,7 +149,12 @@ test('Gutter questions wait for the panel, respect consent and use the selected 
   const display = new Promise((resolve) => {
     resolvePreview = resolve
   })
-  panel.inline(f.repo, { source: next, display }, ai, '')
+  const beforeBlank = probe.messages.length
+  panel.inline(f.repo, { source: next, display }, ai, '   ')
+  await probe.receive({ type: 'ask', text: '   ' })
+  assert.equal(probe.messages.length, beforeBlank)
+  assert.equal(probe.panel.title, '问答详情')
+  panel.show(f.repo, next, ai, 1, undefined, display)
   assert.equal(probe.panel.title, '问答详情 · 中文.ts')
   await probe.receive({ type: 'clear' })
   resolvePreview({ rows: ['stale'] })
@@ -224,4 +229,42 @@ test('Question panel can clear a selection before the first message and detach w
   receive({ type: 'clear' })
   assert.equal(element('textarea').value, '')
   assert.equal(element('#turns').childElementCount, 0)
+})
+
+test('CodeBuddy uses the configured model and restricts tools for questions, reports and prechecks', async (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { ask } = loadAsk(f)
+  const bin = path.join(f.dir, 'mock buddy.cjs')
+  fs.writeFileSync(
+    bin,
+    `
+const assert=require('node:assert/strict')
+const args=process.argv.slice(2)
+const input=require('node:fs').readFileSync(0,'utf8')
+assert.equal(args[args.indexOf('--permission-mode')+1],'dontAsk')
+assert.equal(args[args.indexOf('--model')+1],'fixture')
+assert.equal(args[args.indexOf('--output-format')+1],'stream-json')
+assert.equal(args[args.indexOf('--tools')+1],input==='question'?'Read,Glob,Grep':'')
+assert.ok(args.includes('--strict-mcp-config') && args.includes('--no-session-persistence'))
+assert.ok(!args.includes('--effort') && !args.includes('--dangerously-skip-permissions'))
+if(input==='precheck')assert.ok(JSON.parse(args[args.indexOf('--json-schema')+1]).properties)
+console.log(JSON.stringify({type:'assistant',message:{content:[{type:'thinking',text:'private'}]}}))
+console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,...(input==='precheck'?{structured_output:{findings:[]}}:{result:input+' OK'})}))
+`,
+  )
+  const call = (input, isolated = false, schema) =>
+    ask(
+      bin,
+      f.repo,
+      input,
+      AbortSignal.timeout(8000),
+      () => {},
+      schema,
+      { provider: 'codebuddy', model: 'fixture' },
+      isolated,
+    )
+  assert.equal(await call('question'), 'question OK')
+  assert.equal(await call('report', true), 'report OK')
+  assert.deepEqual(JSON.parse(await call('precheck', true, 'schemas/precheck.v1.json')), { findings: [] })
 })

@@ -19,7 +19,7 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
   for (const e of t.events) {
     if (!e.type.startsWith('chat ')) continue
     const msg = e.type.slice(5).trim()
-    if (!msg || /^(Codex CLI|Claude Code) 已启动，正在处理/.test(msg)) continue
+    if (!msg || /^(Codex CLI|Claude Code|CodeBuddy CLI) 已启动，正在处理/.test(msg)) continue
     if (msg === '正在执行本地命令…' || msg.startsWith('执行命令 · ')) {
       starts++
       const detail = msg.startsWith('执行命令 · ') ? msg.slice(7).trim() : ''

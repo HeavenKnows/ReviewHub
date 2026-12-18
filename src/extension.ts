@@ -265,6 +265,7 @@ export function activate(context: v.ExtensionContext) {
     if (config.get('dataDir')) env.REVIEWHUB_HOME = config.get('dataDir')
     env.REVIEWHUB_CODEX = executableFor(defaultAI)
     env.REVIEWHUB_CLAUDE = executableFor({ provider: 'claude', model: '' })
+    env.REVIEWHUB_CODEBUDDY = executableFor({ provider: 'codebuddy', model: '' })
     return { env, node: config.get<string>('node', 'node'), cli: context.asAbsolutePath('dist/cli.js') }
   }
   function rpc(op: string, data: any = {}, repo = root?.fsPath, progress?: Progress): Promise<any> {
@@ -1171,18 +1172,27 @@ export function activate(context: v.ExtensionContext) {
     editor.selection = new v.Selection(pos, pos)
     editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.InCenterIfOutsideViewport)
   }
-  const questions = new QuestionPanel(context, jumpToReference, (source) => tabs.refresh(source))
+  const questions = new QuestionPanel(context, jumpToReference, (source) => {
+    tabs.refresh(source)
+    if (!source) threadContext()
+  })
   const tabs = new ThreadTabs(questions)
   context.subscriptions.push(questions)
   async function askSelection(input?: v.CommentReply, full = false) {
     const current = review()
+    const question = input?.text.trim()
+    const tab = input && tabs.get(input.thread)
+    if (input && !question && !full) {
+      if (tab) tabs.questionsTab(input.thread, tab)
+      else if (!threads.has(input.thread)) emptyComposer(input.thread, true)
+      return
+    }
     // Dragging the gutter + moves the editor cursor to the last line. The thread
     // retains the actual range and URI, even when focus moves to another editor.
     const editor = input
       ? win.visibleTextEditors.find((e) => e.document.uri.toString() === input.thread.uri.toString())
       : active()
     const doc = editor?.document
-    const tab = input && tabs.get(input.thread)
     const p = relative(doc?.uri)
     const selected = input ? input.thread.range : editor?.selection
     if (input && tab && threads.has(input.thread) && (!doc || virtualSources.has(doc.uri.toString()))) {
@@ -1198,7 +1208,6 @@ export function activate(context: v.ExtensionContext) {
     const version = doc.version
     const selection = selected.isEmpty ? doc.lineAt(selected.start.line).range : selected
     const text = doc.getText(selection)
-    const question = input?.text.trim()
     ensure(text.length <= 16000, '选区最多支持 16,000 个字符。')
     ensure(!question || question.length <= 4000, '问题最多支持 4,000 个字符。')
     await rpc('validate', { path: p })
@@ -1357,6 +1366,7 @@ export function activate(context: v.ExtensionContext) {
     )
   }
   async function save(kind: string, input?: v.CommentReply) {
+    if (input && !input.text.trim()) return
     if (input) ensure(!tabs.get(input.thread)?.qa, '请切换到评论后再保存。')
     if (input && kind === 'save' && consumeFix(input.text)) kind = 'send'
 
@@ -1397,8 +1407,8 @@ export function activate(context: v.ExtensionContext) {
     const end = selection.isEmpty ? doc.lineAt(selection.end.line).range.end : selection.end
     const previous = kind === 'reanchor' ? await selectComment() : undefined
     if (kind === 'reanchor' && !previous) return
-    const body = input?.text || previous?.body || (await win.showInputBox({ prompt: '输入审查意见' }))
-    if (!body) return
+    const body = input?.text ?? previous?.body ?? (await win.showInputBox({ prompt: '输入审查意见' }))
+    if (!body?.trim()) return
     const severity = previous?.severity || 'note'
     const action = input
       ? kind
@@ -1447,6 +1457,11 @@ export function activate(context: v.ExtensionContext) {
     const thread = [...threads.keys()].find((t) => t.comments.includes(input))
     ensure(thread && c && input.mode === v.CommentMode.Editing, '评论已变化，请重新打开。')
     const body = String(input.body)
+    if (!body.trim()) {
+      rendered.delete(thread)
+      renderThread(thread, c)
+      return
+    }
     if (k === 'commitReplyFix' || (k === 'commitReply' && consumeFix(body, true))) {
       ensure(
         input.contextValue === 'reviewhubReplyFix' &&
@@ -1459,7 +1474,7 @@ export function activate(context: v.ExtensionContext) {
     }
     const immediate = k === 'fixEdit' || (k === 'applyEdit' && consumeFix(body, true))
     rendered.delete(thread)
-    if (k === 'cancelEdit' || (k === 'commitReply' && !body.trim())) {
+    if (k === 'cancelEdit') {
       renderThread(thread, c)
       return
     }
@@ -1714,6 +1729,11 @@ export function activate(context: v.ExtensionContext) {
       if (id === c.id) thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed
     await command('comments', { id: target })
   }
+  // Keep the native zero-comment template disposable until an actual submission.
+  function emptyComposer(thread: v.CommentThread, question: boolean) {
+    thread.contextValue = question ? 'newQuestion' : 'newComment'
+    thread.label = question ? '只读问答' : '评论'
+  }
   async function command(k: string, x?: any, multi?: any[] | string): Promise<any> {
     if (k === 'configureAI' || k === 'deleteReview') {
       const folder = root ?? (await chooseRoot())
@@ -1819,6 +1839,7 @@ export function activate(context: v.ExtensionContext) {
       const tab = tabs.get(thread)
       const action = k === 'historyTab' ? multi : k === 'questionTab' ? 'questions' : 'comments'
       if (action === 'stop' && tab) return questions.stop(tab.source)
+      if (action === 'comments' && !tab && !threads.has(thread)) return emptyComposer(thread, false)
       if (action === 'comments' && tab) {
         const c = current.comments.find((c) => c.id === threads.get(thread))
         if (c) {
@@ -1841,7 +1862,8 @@ export function activate(context: v.ExtensionContext) {
       const thread = tabs.findEditor(x)
       ensure(thread && tabs.get(thread)?.qa, '请重新打开问答。')
       const text = String(x.body).trim()
-      ensure(text && text.length <= 4000, '请输入 1 至 4000 个字符的问题。')
+      if (!text) return
+      ensure(text.length <= 4000, '请输入 1 至 4000 个字符的问题。')
       return askSelection({ thread, text })
     }
     if (k === 'askRange') {

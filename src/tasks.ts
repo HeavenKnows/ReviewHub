@@ -1,4 +1,4 @@
-import { AI, validModel, validEffort } from './providers'
+import { AI, isProvider, validModel, validEffort } from './providers'
 import { buildEvidence } from './evidence'
 import { Reviews } from './reviews'
 import { safePath, stillMatches } from './git'
@@ -99,7 +99,7 @@ export class Tasks extends Reviews {
   ) {
     const r = this.review(id)
     check(r.status === 'active' && !r.readOnly, 'Only active live reviews can dispatch')
-    check(mode === 'manual' || mode === 'codex' || mode === 'claude', 'Unknown mode')
+    check(mode === 'manual' || isProvider(mode), 'Unknown mode')
     check(
       ai === undefined ||
         (ai &&

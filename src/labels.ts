@@ -34,6 +34,7 @@ const labels = new Map(
     manual: '手动',
     codex: 'Codex CLI',
     claude: 'Claude Code',
+    codebuddy: 'CodeBuddy CLI',
     fixed: '已修复',
     partial: '部分修复',
     blocked: '受阻',

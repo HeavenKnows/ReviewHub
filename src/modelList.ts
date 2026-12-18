@@ -1,4 +1,6 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify, stripVTControlCharacters } from 'node:util'
+import { cliCommand } from './cliCommand'
 import { createInterface } from 'node:readline'
 import { AI, validModel, validEffort, effortLabel } from './providers'
 
@@ -36,7 +38,42 @@ export function effortChoices(option: ModelOption, current?: string) {
   })
 }
 
-// Query the same CLI used by the runner. Neither protocol needs a user message.
+// CodeBuddy advertises model IDs in --help. Read only the matching option,
+// including wrapped lines, so image models and other flags cannot become IDs.
+async function codeBuddyModels(
+  executable: string,
+  root: string,
+  signal: AbortSignal,
+): Promise<ModelOption[]> {
+  const { command, prefix } = cliCommand('codebuddy', executable)
+  let help: string
+  try {
+    const { stdout } = await promisify(execFile)(command, [...prefix, '--help'], {
+      cwd: root,
+      signal,
+      windowsHide: true,
+      encoding: 'utf8',
+    })
+    help = stripVTControlCharacters(stdout)
+  } catch {
+    signal.throwIfAborted()
+    throw Error('无法读取 CodeBuddy CLI 帮助，请检查 reviewhub.codebuddy 路径和 CLI 版本。')
+  }
+  const options = help.split(/\r?\n(?=\s*-(?:\w,\s*)?-)/)
+  function values(flag: string) {
+    const option = options.find((line) => line.trimStart().startsWith('--' + flag + ' '))
+    const list = option?.match(
+      /(?:currently supported|choices|支持的模型|当前支持)[：:]\s*\(?([^)]*)\)/i,
+    )?.[1]
+    return [...new Set((list ?? '').split(/[,，]/).map((x) => x.trim().replace(/^["']|["']$/g, '')))]
+  }
+  const efforts = values('effort').filter(validEffort)
+  return values('model')
+    .filter((model) => model && validModel(model))
+    .map((model) => ({ model, label: model, efforts }))
+}
+
+// Query the same CLI used by the runner without sending a user message.
 export async function listModels(
   provider: AI['provider'],
   executable: string,
@@ -45,6 +82,7 @@ export async function listModels(
   version = '1',
 ) {
   signal.throwIfAborted()
+  if (provider === 'codebuddy') return codeBuddyModels(executable, root, signal)
   const claude = provider === 'claude'
   const args = claude
     ? [

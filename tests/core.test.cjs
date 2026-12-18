@@ -231,6 +231,7 @@ test('A12 A24 server protocol rejects privileged calls and works across process 
     { op: 'comment.resolve', id: c.id, human: true },
     { op: 'enqueue', id: r.id, mode: 'codex' },
     { op: 'comments', id: r.id },
+    { op: 'enqueue', id: r.id, mode: 'codebuddy' },
   ]
   const results = execFileSync(process.execPath, [cli, 'serve', '--repo', repo], {
     env,
@@ -244,6 +245,7 @@ test('A12 A24 server protocol rejects privileged calls and works across process 
   assert.match(results[1].error, /Human/)
   assert.match(results[2].error, /disabled/)
   assert.equal(results[3].result[0].status, 'draft')
+  assert.match(results[4].error, /disabled/)
 })
 test('A03 historical target, deleted source and base-side discussion', (t) => {
   const { create, repo, git, rpc } = sample(t)

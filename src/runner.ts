@@ -4,26 +4,26 @@ import path from 'node:path'
 import { Tasks, markdown } from './tasks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
-import { claudeArgs, modelArgs } from './providers'
+import { modelArgs, providerNames, streamArgs, structuredResult } from './providers'
+import { cliCommand } from './cliCommand'
 import type { CodexSession, Progress, Activity } from './codexSession'
 import { check } from './model'
 
 export async function run(core: Tasks, id: string, progress?: Progress, session?: CodexSession) {
   const queued = core.task(id)
   check(queued.mode !== 'manual' && queued.state === 'queued', '请选择排队中的 AI 任务。')
-  const claude = queued.mode === 'claude'
-  const executable = claude
-    ? process.env.REVIEWHUB_CLAUDE || 'claude'
-    : process.env.REVIEWHUB_CODEX || 'codex'
-  const name = claude ? 'Claude Code' : 'Codex CLI'
+  const codex = queued.mode === 'codex'
+  const executable = process.env['REVIEWHUB_' + queued.mode.toUpperCase()] || queued.mode
+  const { command, prefix } = cliCommand(queued.mode, executable)
+  const name = providerNames[queued.mode]
   const cwd = queued.payload.repositoryRoot
   const activity = (a: Activity) => progress?.('', a)
   activity({ phase: '正在检查工作树' })
   core.verify(core.review(queued.reviewId))
-  if (session) activity({ phase: '正在连接 Codex' })
-  const connection = session && !claude ? await session.prepare(executable, queued) : 'cli'
+  if (session && codex) activity({ phase: '正在连接 Codex' })
+  const connection = session && codex ? await session.prepare(executable, queued) : 'cli'
   const probe = (args: string[]) =>
-    execFileSync(executable, args, {
+    execFileSync(command, [...prefix, ...args], {
       cwd,
       encoding: 'utf8',
       stdio: 'pipe',
@@ -32,13 +32,13 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     })
   if (connection === 'cli')
     try {
-      const version = probe(['--version']).trim()
-      if (!claude)
+      if (codex)
         check(
-          version.startsWith('codex-cli ') && probe(['exec', '--help']).includes('--output-schema'),
+          probe(['--version']).trim().startsWith('codex-cli ') &&
+            probe(['exec', '--help']).includes('--output-schema'),
           'Unsupported Codex CLI',
         )
-      else check(probe(['--help']).includes('--json-schema'), 'Unsupported Claude Code')
+      else check(probe(['--help']).includes('--json-schema'), 'Unsupported ' + name)
     } catch {
       return core.tx(() => {
         check(core.task(id).state === 'queued', '任务状态已变化。')
@@ -156,9 +156,9 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       }
     }
     const child = spawn(
-      executable,
-      claude
-        ? claudeArgs(ai, 'fix', schema)
+      command,
+      !codex
+        ? [...prefix, ...streamArgs(ai, 'fix', schema)]
         : [
             'exec',
             ...modelArgs(ai),
@@ -181,11 +181,11 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     lines.on('line', (line) => {
       try {
         const e = JSON.parse(line)
-        if (claude) {
-          if (e.type === 'result' && !e.is_error) structured = e.structured_output
+        if (!codex) {
+          if (e.type === 'result') structured = structuredResult(e)
           if (e.type === 'assistant')
             for (const part of e.message.content) {
-              if (part.type === 'text') publish(part.text)
+              if (part.type === 'text' && !part.text.trim().startsWith('{')) publish(part.text)
               if (part.type === 'tool_use') publish('调用 ' + part.name)
             }
         } else {
@@ -230,7 +230,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       if (cancelled || task.cancelRequested)
         return core.finish(id, 'cancelled', undefined, 'Check for surviving processes and partial edits.')
       check(code === 0, name + ' execution failed')
-      return core.finish(id, 'succeeded', claude ? structured : JSON.parse(readFileSync(output, 'utf8')))
+      return core.finish(id, 'succeeded', codex ? JSON.parse(readFileSync(output, 'utf8')) : structured)
     })
   } catch {
     session?.dispose()

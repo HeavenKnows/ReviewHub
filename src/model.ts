@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { AI } from './providers'
 import { createHash, randomUUID } from 'node:crypto'
 export const uid = () => randomUUID(),
   now = () => new Date().toISOString()
@@ -189,7 +190,7 @@ export type Task = {
   id: string
   reviewId: string
   key: string
-  mode: 'manual' | 'codex' | 'claude'
+  mode: 'manual' | AI['provider']
   model?: string
   effort?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'needs_attention'

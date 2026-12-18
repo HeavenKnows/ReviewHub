@@ -64,28 +64,28 @@ test('Managed models validate before enqueue, and invalid executables release dr
   assert.match(result.warnings[0], /reviewhub.claude/)
   assert.equal(f.rpc('comment.get', c.id).status, 'draft')
 })
-for (const provider of ['codex', 'claude'])
+for (const provider of ['codex', 'claude', 'codebuddy'])
   test(
     provider + ' keeps the selected model and context from immediate to batch fixes',
-    { skip: process.platform === 'win32' },
+    { skip: process.platform === 'win32' && provider !== 'codebuddy' },
     (t) => {
       const f = sample(t),
         r = f.create([{ kind: 'directory', path: 'src' }])
-      const bin = path.join(f.dir, 'cli')
+      const bin = path.join(f.dir, provider === 'codebuddy' ? 'fixture-codebuddy.cjs' : 'cli')
       const ai = { provider, model: 'sample-model-1', effort: 'high' }
       f.env['REVIEWHUB_' + provider.toUpperCase()] = bin
       fs.writeFileSync(
         bin,
         `#!/usr/bin/env node
 const fs=require('node:fs'),args=process.argv,assert=require('node:assert/strict')
-const claude=${provider === 'claude'}
+const stream=${provider !== 'codex'}, buddy=${provider === 'codebuddy'}
 if(args.includes('--version'))console.log('codex-cli fixture')
 else if(args.includes('--help'))console.log('--output-schema --json-schema')
 else{
  const input=fs.readFileSync(0,'utf8')
  assert.equal(args[args.indexOf('--model')+1],'sample-model-1')
- assert.ok(args.includes(claude?'acceptEdits':'workspace-write'))
- assert.equal(args[args.indexOf(claude?'--effort':'-c')+1],claude?'high':'model_reasoning_effort="high"')
+ assert.ok(args.includes(stream?'acceptEdits':'workspace-write'))
+ assert.equal(args[args.indexOf(stream?'--effort':'-c')+1],stream?'high':'model_reasoning_effort="high"')
  const p=JSON.parse(input.split('## Task JSON')[1].split('\\nThis is an automated run')[0])
  if(p.comments.length>1)assert.ok(input.includes('上次修复'))
  assert.equal(p.fixScope.includeRelated,true)
@@ -94,9 +94,14 @@ else{
  for(const file of changedPaths) fs.appendFileSync(file,'// test\\n')
  const report={schemaVersion:1,taskId:p.taskId,attempt:1,changedPaths,comments:p.comments.map(c=>({commentId:c.id,revision:c.revision,outcome:'fixed',report:'上次修复',edits:changedPaths.map(path=>({path,side:'after',line:fs.readFileSync(path,'utf8').trimEnd().split('\\n').length})),testIndices:[]})),tests:[]}
  const send=e=>console.log(JSON.stringify(e))
- if(claude){
+ if(stream){
+ if (buddy) {
+  assert.ok(args.includes('--strict-mcp-config'))
+  assert.equal(args[args.indexOf('--tools')+1],'Read,Edit,Write,Glob,Grep')
+  assert.ok(!args.includes('--dangerously-skip-permissions'))
+ }
  send({type:'assistant',message:{content:[{type:'thinking',text:'secret'},{type:'text',text:'公开进展'}]}})
- send({type:'result',structured_output:report})
+ send(buddy ? {type:'result',subtype:'success',result:JSON.stringify(report)} : {type:'result',structured_output:report})
  }else{
  send({type:'item.completed',item:{type:'reasoning',text:'secret'}})
  send({type:'item.completed',item:{type:'agent_message',text:'公开进展'}})

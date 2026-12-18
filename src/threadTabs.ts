@@ -58,6 +58,14 @@ export class ThreadTabs {
   refresh(source?: Source) {
     for (const [thread, tab] of this.tabs) {
       if (source && !sameSource(source, tab.source)) continue
+      if (tab.temporary) {
+        const { turns, pending, error } = this.questions.history(tab.source)
+        if (!turns.length && !pending && !error) {
+          this.forget(thread)
+          thread.dispose()
+          continue
+        }
+      }
       if (tab.qa) this.questionsTab(thread, tab)
       else if (
         thread.comments[0]?.author.name === 'ReviewHub' &&

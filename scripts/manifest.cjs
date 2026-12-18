@@ -149,7 +149,7 @@ p.contributes = {
         key: 'ctrl+enter',
         mac: 'cmd+enter',
         command: command('submitFix'),
-        when: 'reviewhub.canAdd && !commentIsEmpty && (commentThreadIsEmpty || commentThread == newComment || ((commentThread == followable || commentThread == acceptance) && !comment))',
+        when: 'reviewhub.canAdd && !commentIsEmpty && commentThread != newQuestion && (commentThreadIsEmpty || commentThread == newComment || ((commentThread == followable || commentThread == acceptance) && !comment))',
       },
       {
         key: 'ctrl+enter',
@@ -168,7 +168,13 @@ p.contributes = {
   configuration: {
     title: 'ReviewHub',
     properties: Object.fromEntries(
-      Object.entries({ node: 'node', codex: 'codex', claude: 'claude', dataDir: '' }).map(([k, v]) => [
+      Object.entries({
+        node: 'node',
+        codex: 'codex',
+        claude: 'claude',
+        codebuddy: 'codebuddy',
+        dataDir: '',
+      }).map(([k, v]) => [
         'reviewhub.' + k,
         {
           type: 'string',
@@ -178,6 +184,7 @@ p.contributes = {
             node: '仓库所在机器的 Node.js 可执行文件路径',
             codex: '仓库所在机器的 Codex CLI 可执行文件路径',
             claude: '仓库所在机器的 Claude Code CLI 可执行文件路径',
+            codebuddy: '仓库所在机器的 CodeBuddy CLI 可执行文件路径',
             dataDir: '仓库所在机器的审查数据目录，留空使用默认位置',
           }[k],
         },
@@ -246,6 +253,7 @@ p.contributes = {
     ),
     'scm/title': menu('working', 'scmProvider == git', 'reviewhub'),
     'comments/commentThread/context': [
+      ...menu('askRange', 'commentController == reviewhub && commentThread == newQuestion', 'inline'),
       ...menu(
         'reply replyFix',
         'commentController == reviewhub && (commentThread == followable || commentThread == acceptance)',
@@ -289,10 +297,14 @@ p.contributes = {
     'comments/commentThread/title': [
       ...menu(
         'questionTab',
-        'commentController == reviewhub && reviewhub.canAdd && commentThread != questions && commentThread != closed',
+        'commentController == reviewhub && reviewhub.canAdd && commentThread != questions && commentThread != newQuestion && commentThread != closed',
         'navigation',
       ),
-      ...menu('commentsTab', 'commentController == reviewhub && commentThread == questions', 'navigation'),
+      ...menu(
+        'commentsTab',
+        'commentController == reviewhub && (commentThread == questions || commentThread == newQuestion)',
+        'navigation',
+      ),
       ...menu(
         'previousFix resolveNext nextFix linkedDiff verifyFix resolve edit',
         'commentController == reviewhub && commentThread == acceptance',

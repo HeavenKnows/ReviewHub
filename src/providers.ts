@@ -1,5 +1,9 @@
 import { readFileSync } from 'node:fs'
-export type AI = { provider: 'codex' | 'claude'; model: string; effort?: string }
+export const providerNames = { codex: 'Codex CLI', claude: 'Claude Code', codebuddy: 'CodeBuddy CLI' }
+export type AI = { provider: keyof typeof providerNames; model: string; effort?: string }
+export function isProvider(value: unknown): value is AI['provider'] {
+  return typeof value === 'string' && Object.hasOwn(providerNames, value)
+}
 export const defaultAI: AI = { provider: 'codex', model: '' }
 export function validModel(model: unknown): model is string {
   return typeof model === 'string' && (!model || /^[a-zA-Z0-9][\w./:@+-]{0,149}(?:\[1m\])?$/.test(model))
@@ -29,12 +33,12 @@ export function modelArgs({ provider, model, effort }: AI) {
   const args = model ? ['--model', model] : []
   if (effort !== undefined) {
     if (!validEffort(effort)) throw Error('思考强度无效。')
-    if (provider === 'claude') args.push('--effort', effort)
-    else args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+    if (provider === 'codex') args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+    else args.push('--effort', effort)
   }
   return args
 }
-export function claudeArgs(ai: AI, access: 'fix' | 'ask' | 'isolated', schema?: string) {
+export function streamArgs(ai: AI, access: 'fix' | 'ask' | 'isolated', schema?: string) {
   const tools = access === 'fix' ? 'Read,Edit,Write,Glob,Grep' : access === 'ask' ? 'Read,Glob,Grep' : ''
   return [
     '-p',
@@ -42,6 +46,7 @@ export function claudeArgs(ai: AI, access: 'fix' | 'ask' | 'isolated', schema?: 
     'stream-json',
     '--verbose',
     '--no-session-persistence',
+    ...(ai.provider === 'codebuddy' ? ['--strict-mcp-config'] : []),
     '--tools',
     tools,
     '--disallowedTools',
@@ -52,9 +57,21 @@ export function claudeArgs(ai: AI, access: 'fix' | 'ask' | 'isolated', schema?: 
     ...(schema ? ['--json-schema', readFileSync(schema, 'utf8')] : []),
   ]
 }
+// Some CLI versions return the JSON document as result text instead of structured_output.
+// Both paths still pass through the inspection or task report validator.
+export function structuredResult(event: any) {
+  if (event?.type !== 'result' || event.is_error || (event.subtype && event.subtype !== 'success')) return
+  const result = event.structured_output ?? event.result
+  if (typeof result !== 'string') return result
+  try {
+    return JSON.parse(result)
+  } catch {
+    return undefined
+  }
+}
 export function displayModel({ model, effort }: { model?: string; effort?: string }) {
   return (model || '默认模型') + ' · ' + (effort ? '思考强度 ' + effortLabel(effort) : '默认强度')
 }
 export function displayAI(ai: AI) {
-  return (ai.provider === 'claude' ? 'Claude Code' : 'Codex CLI') + ' · ' + displayModel(ai)
+  return providerNames[ai.provider] + ' · ' + displayModel(ai)
 }

@@ -204,39 +204,21 @@ exports.run = async () => {
   assert.equal(panels.length, 1)
   await v.window.tabGroups.close(panels[0])
   await v.window.showTextDocument(ed.document, { viewColumn: codeColumn })
-  // A gutter question stays in the code group. History opens only on request.
-  let disposed = false
-  await exec('reviewhub.askRange', {
-    thread: {
-      uri: ed.document.uri,
-      range: new v.Range(1, 0, 1, 0),
-      dispose() {
-        disposed = true
-      },
-    },
-    text: '',
-  })
-  assert.ok(disposed, 'Question left an empty comment thread')
-  await pause(400)
-  assert.equal(
-    v.window.tabGroups.activeTabGroup.viewColumn,
-    codeColumn,
-    'Inline QA must keep focus in code',
-  )
-  await exec('type', { text: '行内追问草稿' })
-  await pause(250)
-  assert.ok(
-    inline().some((d) => d.getText() === '行内追问草稿'),
-    'Inline question editor was not focused',
-  )
+  // Switching the empty native composer must not pin a selection or create a discussion.
+  const blank = { uri: ed.document.uri, range: new v.Range(1, 0, 1, 0) }
+  await exec('reviewhub.askRange', { thread: blank, text: '   ' })
+  assert.equal(blank.contextValue, 'newQuestion')
+  await exec('reviewhub.commentsTab', blank)
+  assert.equal(blank.contextValue, 'newComment')
+  await exec('reviewhub.save', { thread: blank, text: '   ' })
+  await exec('reviewhub.questionTab', blank)
+  assert.equal(blank.contextValue, 'newQuestion')
+  assert.equal(v.window.tabGroups.activeTabGroup.viewColumn, codeColumn)
   await exec('reviewhub.questionHistory')
-  const ready = () =>
-    v.window.tabGroups.all.some((g) => g.tabs.some((t) => t.label === '问答详情 · 中文.ts'))
-  for (let i = 0; i < 40 && !ready(); i++) await pause(150)
-  assert.ok(ready(), 'Ask AI webview failed to load')
+  await pause(300)
+  assert.equal(v.window.tabGroups.activeTabGroup.activeTab.label, '问答详情')
   await exec('reviewhub.source', { path: 'src/中文.ts' })
   assert.equal(v.window.activeTextEditor.viewColumn, codeColumn)
-  assert.ok(v.window.tabGroups.all.some((g) => g.activeTab?.label === '问答详情 · 中文.ts'))
   await exec('reviewhub.ask', ed.document.uri)
   await pause(300)
   assert.equal(

@@ -3,7 +3,7 @@ import { detailColumn } from './detailColumn'
 import type { Preview } from './sourcePreview'
 import { basename } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { AI, displayAI } from './providers'
+import { AI, displayAI, providerNames } from './providers'
 import { executableFor } from './projectAI'
 import { ask, prompt, Source, Turn } from './ask'
 type Jump = (path: string, line: number, column?: v.ViewColumn) => Promise<void>
@@ -89,9 +89,10 @@ export class QuestionPanel implements v.Disposable {
     this.selected = selection
   }
   inline(root: string, selection: Selection, ai: AI, question: string) {
+    if (!question.trim()) return
     this.select(root, selection)
     this.present()
-    if (question) void this.submit(ai, question, true)
+    void this.submit(ai, question.trim(), true)
   }
   private async submit(ai: AI, question: string, inline = false) {
     if (this.running) return
@@ -149,6 +150,7 @@ export class QuestionPanel implements v.Disposable {
       )
       if (this.running !== pending) return
       request.signal.throwIfAborted()
+      if (!answer.trim()) throw Error('AI 未返回回答，请重试。')
       this.turns.push({ source, question, answer })
       this.send('answer', { answer })
     } catch (e) {
@@ -250,7 +252,7 @@ export class QuestionPanel implements v.Disposable {
           }
           return
         case 'ask':
-          if (typeof msg.text === 'string') await this.submit(ai, msg.text.trim())
+          if (typeof msg.text === 'string' && msg.text.trim()) await this.submit(ai, msg.text.trim())
           return
       }
     })
@@ -269,7 +271,7 @@ export class QuestionPanel implements v.Disposable {
  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
  <meta name="viewport" content="width=device-width, initial-scale=1">
  <link rel="stylesheet" href="${asset('questions.css')}"><link rel="stylesheet" href="${asset('preview.css')}"><link rel="stylesheet" href="${asset('markdown.css')}"></head><body>
- <header><strong>问答详情</strong><span>${ai.provider === 'codex' ? 'Codex' : 'Claude Code'} · 只读</span><button id="clear">清空对话</button></header>
+ <header><strong>问答详情</strong><span>${providerNames[ai.provider]} · 只读</span><button id="clear">清空对话</button></header>
  <details id="context" open hidden><summary><span id="location"></span><span id="lines"></span><button id="detach" type="button" aria-label="移除代码选区" title="移除代码选区，保留问答记录">×</button></summary><div id="preview"></div></details>
  <main><section id="start"><h2>想了解哪段代码？</h2>
  <p id="help">拖动代码行号旁的「+」圈选范围，点「问 AI（只读）」开始对话。也可以选中代码后点编辑器标题栏的星光图标。</p>

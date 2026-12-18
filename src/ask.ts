@@ -1,4 +1,5 @@
-import { AI, claudeArgs, defaultAI, modelArgs } from './providers'
+import { AI, defaultAI, modelArgs, providerNames, streamArgs, structuredResult } from './providers'
+import { cliCommand } from './cliCommand'
 import { spawn, execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -56,11 +57,12 @@ export async function ask(
     ...(isolated ? ['--skip-git-repo-check', '--disable', 'shell_tool'] : []),
     ...(schema ? ['--output-schema', schema] : []),
   ]
-  const name = ai.provider === 'claude' ? 'Claude Code' : 'Codex CLI'
+  const name = providerNames[ai.provider]
+  const { command, prefix } = cliCommand(ai.provider, executable)
   const child = spawn(
-    executable,
-    ai.provider === 'claude'
-      ? claudeArgs(ai, isolated ? 'isolated' : 'ask', schema)
+    command,
+    ai.provider !== 'codex'
+      ? [...prefix, ...streamArgs(ai, isolated ? 'isolated' : 'ask', schema)]
       : ['exec', '--ephemeral', '--sandbox', 'read-only', '--json', ...flags, '-'],
     {
       cwd: root,
@@ -95,9 +97,10 @@ export async function ask(
     } catch {
       return
     }
-    if (ai.provider === 'claude') {
-      if (event.type === 'result' && !event.is_error) {
-        const result = schema ? JSON.stringify(event.structured_output) : event.result
+    if (ai.provider !== 'codex') {
+      if (event?.type === 'assistant') progress('正在分析代码…')
+      if (event?.type === 'result' && !event.is_error && (!event.subtype || event.subtype === 'success')) {
+        const result = schema ? JSON.stringify(structuredResult(event)) : event.result
         if (typeof result === 'string') answer = result
       }
       return
@@ -124,7 +127,7 @@ export async function ask(
       child.once('close', resolve)
     })
     signal.throwIfAborted()
-    if (code !== 0 || !answer)
+    if (code !== 0 || !answer.trim())
       throw Error(failure || name + ' 未返回回答，请检查模型、CLI 版本及登录状态。')
     return answer
   } finally {

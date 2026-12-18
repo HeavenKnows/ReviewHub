@@ -18,16 +18,16 @@
 
 ## 安装服务端
 
-将构建产物 `reviewhub-server-0.2.15.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
+将构建产物 `reviewhub-server-0.2.16.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
 
 ```sh
 mkdir -p "$HOME/apps/reviewhub"
-tar -xzf reviewhub-server-0.2.15.tgz -C "$HOME/apps/reviewhub" --strip-components=1
+tar -xzf reviewhub-server-0.2.16.tgz -C "$HOME/apps/reviewhub" --strip-components=1
 node "$HOME/apps/reviewhub/dist/cli.js" --help
 node "$HOME/apps/reviewhub/dist/cli.js" reviews list --repo /srv/project
 ```
 
-也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.15.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.15.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
+也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.16.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.16.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
 
 ### 从另一台机器访问
 
@@ -48,10 +48,11 @@ printf '%s\n' '{"schemaVersion":1,"requestId":"1","op":"list"}' |
 {"schemaVersion":1,"requestId":"5","op":"task.claim","id":"TASK_ID","agent":"external"}
 ```
 
-服务端按连接串行处理。长任务执行期间使用第二条连接查看状态或取消。服务端默认拒绝启动 Codex。只有部署者显式指定 `serve --repo /srv/project --allow-codex`，并由受信客户端分别提交 mode=codex 的 enqueue 及 task.run，才会运行。请只授权可信同一用户访问，勿把标准输入输出包装成公开网页接口。部署结构只依赖 SSH 现有认证及操作系统账户权限。未实现多租户防护、外部 Agent 身份验证和任意工作区自动同步。
+服务端按连接串行处理。长任务执行期间使用第二条连接查看状态或取消。服务端默认拒绝启动 AI。独立的 serve 接口不开放 Claude Code 或 CodeBuddy。只有部署者显式指定 `serve --repo /srv/project --allow-codex`，并由受信客户端分别提交 mode=codex 的 enqueue 及 task.run，才会运行。请只授权可信同一用户访问，勿把标准输入输出包装成公开网页接口。部署结构只依赖 SSH 现有认证及操作系统账户权限。未实现多租户防护、外部 Agent 身份验证和任意工作区自动同步。
 
 ### IDE 和 Agent
 
+- CodeBuddy CLI 在仓库所在机器运行。IDE 使用 `reviewhub.codebuddy`，命令行可用 `REVIEWHUB_CODEBUDDY` 指定路径。Windows 支持直接配置可执行文件或 npm 全局安装的 `codebuddy.cmd`。对后者插件会读取 npm 包的入口并用 Node 直接运行。
 - macOS、Linux 在本地 IDE 安装 VSIX。图形会话 PATH 缺少 Node 时指定 `reviewhub.node`。Windows 使用 node.exe，Codex 配置指向可直接执行的程序，避免 .cmd 包装脚本。扩展以 argv 启动子进程。
 - Remote SSH 先连接目标，在远程窗口打开远端仓库根目录，确认扩展安装在远程环境。输出面板 ReviewHub 显示宿主平台与连接类型。在远端终端用同一账户验证 `git rev-parse --show-toplevel`、`node -v` 和 `reviews list --repo .`。VSIX 和独立 CLI 只有使用相同数据目录、仓库工作树与宿主身份才能共享任务。远端未装语言插件时需在该宿主配置所需语言服务。
 - 将 MCP 客户端的 command 设为宿主 Node，可执行参数数组设为 `["/opt/reviewhub/dist/cli.js","mcp","--repo","/srv/project"]`。实现 stdio 协议版本 2025-06-18，提供 list_reviews、list_comments、get_comment、get_task、get_review_status、claim_task、reply_comment、submit_fix。在目标机没有工作树访问能力的 Agent 应使用手动导出。需在任务宿主领取和回报，检查目标工作树映射，禁止把宿主绝对路径直接套用到其他机器。

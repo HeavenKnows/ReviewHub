@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline/promises'
 import { readFileSync } from 'node:fs'
 import { check, hash } from './model'
 import { safePath } from './git'
+import { isProvider } from './providers'
 const argv = process.argv.slice(2)
 const [group, action, id] = argv
 function flag(name: string) {
@@ -57,7 +58,7 @@ async function serve(core: Tasks, mcp: boolean) {
           'Human actions require the IDE or interactive CLI',
         )
         check(
-          msg.mode !== 'claude' &&
+          (!isProvider(msg.mode) || msg.mode === 'codex') &&
             ((msg.op !== 'task.run' && msg.mode !== 'codex') ||
               (argv.includes('--allow-codex') &&
                 (msg.op !== 'task.run' || core.task(msg.id).mode === 'codex'))),
@@ -208,7 +209,7 @@ async function main() {
     if (action === 'diff') q = { op: 'compare', id: core.task(id).reviewId, taskId: id, path: flag('path') }
   }
   const result: any = await execute(core, q)
-  if (q.op === 'enqueue' && (q.mode === 'codex' || q.mode === 'claude') && result.state === 'queued') {
+  if (q.op === 'enqueue' && isProvider(q.mode) && result.state === 'queued') {
     send({ taskId: result.id, state: 'queued' })
     send(await execute(core, { op: 'task.run', id: result.id }))
     return

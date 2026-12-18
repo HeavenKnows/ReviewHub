@@ -4,16 +4,18 @@ import path from 'node:path'
 import os from 'node:os'
 import { ask, codexExecutable } from './ask'
 import { choices, listModels, ModelOption, effortChoices } from './modelList'
-import { AI, displayAI, displayModel, validModel } from './providers'
+import { AI, displayAI, displayModel, providerNames, validModel } from './providers'
 import type { Review } from './model'
 import { reportPrompt } from './report'
 type Project = Pick<Review, 'repositoryId' | 'root'>
 const key = (p: Project) => 'reviewhub.ai.' + p.repositoryId
 export function executableFor(ai: AI) {
   const config = v.workspace.getConfiguration('reviewhub')
-  return ai.provider === 'claude'
-    ? config.get('claude', process.env.REVIEWHUB_CLAUDE || 'claude')
-    : codexExecutable(config.get('codex', 'codex'))
+  if (ai.provider === 'codex') return codexExecutable(config.get('codex', 'codex'))
+  const configured = config.get<string>(ai.provider, ai.provider)
+  return configured === ai.provider
+    ? process.env['REVIEWHUB_' + ai.provider.toUpperCase()] || configured
+    : configured
 }
 async function selectModel(
   project: Project,
@@ -107,9 +109,9 @@ export class ProjectAI {
   async configure(p: Project) {
     const old = this.get(p)
     const selected = await v.window.showQuickPick(
-      (['codex', 'claude'] as const).map((provider) => ({
+      (Object.keys(providerNames) as AI['provider'][]).map((provider) => ({
         provider,
-        label: provider === 'codex' ? 'Codex CLI' : 'Claude Code CLI',
+        label: provider === 'claude' ? 'Claude Code CLI' : providerNames[provider],
         description: provider === old?.provider ? '当前选择 · ' + displayModel(old) : undefined,
       })),
       { title: '设置项目 AI 与模型 · ' + p.root, placeHolder: '请先在仓库所在机器安装并登录 CLI' },
