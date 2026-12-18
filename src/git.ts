@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { check, hash, uid, now, relativePath, Snapshot, Entry } from './model'
@@ -24,7 +25,7 @@ function gitEnv() {
     delete env[key]
   return env
 }
-function git(root: string, args: string[], input?: string) {
+function git(root: string, args: string[], input?: string | Buffer): Buffer {
   const env = gitEnv()
   try {
     return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
@@ -37,15 +38,18 @@ function git(root: string, args: string[], input?: string) {
       windowsHide: true,
     })
   } catch (e: any) {
-    throw Error(
-      'Git ' +
-        args[0] +
-        ' failed (' +
-        (e.code || e.status) +
-        '). ' +
-        String(e.stderr || '')
-          .split('\n')[0]
-          .slice(0, 180),
+    throw Object.assign(
+      Error(
+        'Git ' +
+          args[0] +
+          ' failed (' +
+          (e.code || e.status) +
+          '). ' +
+          String(e.stderr || '')
+            .split('\n')[0]
+            .slice(0, 180),
+      ),
+      { status: e.status },
     )
   }
 }
@@ -79,6 +83,37 @@ export function resolveOid(root: string, ref: string) {
 }
 export function mergeBase(root: string, a: string, b: string) {
   return line(root, 'merge-base', a, b)
+}
+type Comparison = { base: string; target: string }
+
+function ancestor(root: string, a: string, b: string) {
+  if (a === b) return true
+  try {
+    git(root, ['merge-base', '--is-ancestor', a, b])
+    return true
+  } catch (e: any) {
+    if (e.status === 1) return false
+    throw e
+  }
+}
+// Order ranges by ancestry, never by timestamps. Preserve the
+// user's order for independent branches and for a range and its inverse.
+export function orderComparisons<T extends Comparison>(root: string, pairs: T[]) {
+  const ordered: T[] = []
+  for (const pair of pairs) {
+    if (ordered.some((p) => p.base === pair.base && p.target === pair.target)) continue
+    const before = ordered.findIndex((p) => {
+      if (p.target === pair.base) return false
+      if (pair.target === p.base) return true
+      return (
+        pair.base !== p.base &&
+        ancestor(root, pair.base, p.base) &&
+        (ancestor(root, pair.target, p.base) || ancestor(root, p.base, pair.target))
+      )
+    })
+    ordered.splice(before < 0 ? ordered.length : before, 0, pair)
+  }
+  return ordered
 }
 function currentHead(root: string) {
   try {
@@ -185,6 +220,92 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
   }
   flush()
   return snap
+}
+// An empty disposable repository borrows only the source object database.
+// read-tree/apply/write-tree never operate on the user's index or worktree.
+export function combinedTree(root: string, pairs: Comparison[], put: Put) {
+  // Collapse adjacent and overlapping forward ranges only if the entire
+  // interval was selected. A gap always requires an independent patch.
+  const ranges: Comparison[] = []
+  for (const pair of pairs) {
+    const prior = ranges.at(-1)
+    if (prior && prior.target === pair.base) {
+      prior.target = pair.target
+      continue
+    }
+    if (
+      prior &&
+      ancestor(root, pair.base, prior.target) &&
+      ancestor(root, prior.base, pair.base) &&
+      ancestor(root, pair.base, pair.target)
+    ) {
+      if (ancestor(root, pair.target, prior.target)) continue
+      if (ancestor(root, prior.target, pair.target)) {
+        prior.target = pair.target
+        continue
+      }
+    }
+    ranges.push({ ...pair })
+  }
+  if (ranges.length === 1) return tree(root, ranges[0].target, put)
+  const objects = path.resolve(root, line(root, 'rev-parse', '--git-path', 'objects'))
+  check(!/[\r\n]/.test(objects), '不支持路径含换行符的 Git 对象目录。')
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'reviewhub-merge-'))
+  try {
+    const format = pairs[0].target.length === 64 ? 'sha256' : 'sha1'
+    git(temp, ['init', '--quiet', '--template=', '--object-format=' + format])
+    fs.writeFileSync(
+      path.join(temp, '.git', 'objects', 'info', 'alternates'),
+      objects.split(path.sep).join('/') + '\n',
+    )
+    const run = (args: string[], input?: Buffer) =>
+      git(temp, ['-c', 'core.hooksPath=.git/hooks', '-c', 'apply.ignoreWhitespace=no', ...args], input)
+    run(['read-tree', ranges[0].target])
+    for (const { base, target } of ranges.slice(1)) {
+      const patch = run([
+        'diff',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--binary',
+        '--full-index',
+        '--find-renames',
+        '--src-prefix=a/',
+        '--dst-prefix=b/',
+        base,
+        target,
+        '--',
+      ])
+      if (!patch.length) continue
+      try {
+        run(['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], patch)
+      } catch (e) {
+        const unmerged = list(temp, ['ls-files', '--unmerged', '-z']).map((row) =>
+          row.slice(row.indexOf('\t') + 1),
+        )
+        const files = unmerged.length
+          ? [...new Set(unmerged)]
+          : list(temp, ['diff', '--name-only', '-z', base, target, '--'])
+        const label = base.slice(0, 8) + ' → ' + target.slice(0, 8)
+        throw Error(
+          '无法合并 ' +
+            label +
+            '。' +
+            (unmerged.length ? '冲突文件' : '涉及文件') +
+            ' ' +
+            files.slice(0, 5).join('、') +
+            '。请检查是否缺少依赖提交或调整对比范围。' +
+            (unmerged.length ? '' : String(e)),
+        )
+      }
+    }
+    const snapshot = tree(temp, run(['write-tree']).toString().trim(), put)
+    snapshot.head = null
+    snapshot.reason = 'combined'
+    return snapshot
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
 }
 export function committed(root: string, put: Put) {
   return tree(root, currentHead(root), put)

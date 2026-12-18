@@ -113,8 +113,48 @@ header {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.actions,
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#basket {
+  max-height: 90px;
+  overflow: auto;
+}
+.pair {
+  font-size: 11px;
+  margin-bottom: 3px;
+  padding-left: 5px;
+  border-left: 2px solid var(--base);
+}
+.pair span {
+  flex: 1;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pair button,
+.pair code,
+#add {
+  flex: none;
+}
+#add {
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  padding: 6px 9px;
+}
+#add:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+#hint.error {
+  color: var(--vscode-errorForeground);
+  overflow-wrap: anywhere;
+}
 #confirm {
-  width: 100%;
+  flex: 1;
   padding: 6px;
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);

@@ -9,7 +9,9 @@ type Pick = {
   id: string
   load: Load
   readRefs: ReadRefs
-  resolve: (pair?: Pair) => void
+  create: (pairs: Pair[]) => Promise<boolean>
+  resolve: () => void
+  creating?: boolean
   rows: Revision[]
   known: Map<string, Revision>
   tip: string
@@ -34,17 +36,18 @@ export class CommitPicker implements v.WebviewViewProvider, v.Disposable {
     this.registration.dispose()
     void v.commands.executeCommand('setContext', 'reviewhub.choosingCommits', false)
   }
-  async choose(load: Load, readRefs: ReadRefs): Promise<Pair | undefined> {
+  async choose(load: Load, readRefs: ReadRefs, create: Pick['create']) {
     if (this.current) {
       this.view?.show(false)
       return
     }
     let pick!: Pick
-    const result = new Promise<Pair | undefined>((resolve) => {
+    const result = new Promise<void>((resolve) => {
       pick = {
         id: randomBytes(12).toString('hex'),
         load,
         readRefs,
+        create,
         resolve,
         rows: [],
         known: new Map(),
@@ -85,7 +88,7 @@ export class CommitPicker implements v.WebviewViewProvider, v.Disposable {
         return
       }
       const p = this.current
-      if (!p || msg.id !== p.id) return
+      if (!p || msg.id !== p.id || p.creating) return
       if (msg.type === 'cancel') {
         p.resolve()
         return
@@ -121,21 +124,39 @@ export class CommitPicker implements v.WebviewViewProvider, v.Disposable {
           if (ref?.trim() && this.current === p) await this.fetch(p, ref.trim(), ref.trim())
         }
         if (msg.type === 'confirm') {
-          const target = p.known.get(msg.target)
-          const base = p.known.get(msg.base)
-          if (
-            typeof msg.base !== 'string' ||
-            !target ||
-            msg.base === target.oid ||
-            (!base && target.parents[0] !== msg.base)
-          )
-            return
-          p.resolve({
-            base: msg.base,
-            target: target.oid,
-            title:
-              msg.base.slice(0, 8) + ' → ' + target.oid.slice(0, 8) + ' · ' + target.subject.slice(0, 72),
-          })
+          if (!Array.isArray(msg.pairs) || !msg.pairs.length) return
+          const pairs: Pair[] = []
+          for (const item of msg.pairs) {
+            const target = p.known.get(item?.target)
+            const base = item?.base
+            if (
+              !target ||
+              typeof base !== 'string' ||
+              base === target.oid ||
+              (!p.known.has(base) && target.parents[0] !== base)
+            )
+              return
+            if (pairs.some((pair) => pair.base === base && pair.target === target.oid)) continue
+            pairs.push({
+              base,
+              target: target.oid,
+              title:
+                base.slice(0, 8) + ' → ' + target.oid.slice(0, 8) + ' · ' + target.subject.slice(0, 72),
+            })
+          }
+          p.creating = true
+          void web.postMessage({ type: 'busy', creating: true })
+          let error: string | undefined
+          try {
+            if (await p.create(pairs)) {
+              p.resolve()
+              return
+            }
+          } catch (e) {
+            error = e instanceof Error ? e.message : '创建失败，请调整对比范围。'
+          }
+          p.creating = false
+          if (this.current === p) this.render(error, true)
         }
       } catch (e) {
         if (this.current === p)
@@ -160,7 +181,8 @@ export class CommitPicker implements v.WebviewViewProvider, v.Disposable {
         <button id="base"><b>基准</b><span>默认第一父提交</span></button>
         <button id="swap" aria-label="交换目标和基准" title="交换目标和基准">⇅</button>
       </div>
-      <button id="confirm" disabled>选择提交</button>
+      <div id="basket" aria-label="已加入的对比"></div>
+      <div class="actions"><button id="add" disabled title="加入这组对比，继续选择其他提交">＋ 加入</button><button id="confirm" disabled>选择提交</button></div>
       <div class="search"><input type="search" placeholder="查找说明、作者或哈希" aria-label="查找已加载的提交"><span id="count"></span><button id="prev" aria-label="上一条匹配">↑</button><button id="next" aria-label="下一条匹配">↓</button></div>
       <div id="hint" role="status"></div>
     </header>

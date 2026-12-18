@@ -95,15 +95,26 @@ export class Reviews extends Store {
     const special = scopes.find((s) => ['staged', 'commit', 'branch'].includes(s.kind))
     let base: Snapshot, target: Snapshot
     if (special && special.kind !== 'staged') {
-      check(scopes.length === 1, 'Historical diff requires a separate review')
-      let a = git.resolveOid(root, special.base!),
-        b = git.resolveOid(root, special.target!)
-      if (special.mergeBase) a = git.mergeBase(root, a, b)
-      special.base = a
-      special.target = b
-      base = git.tree(root, a, this.put)
-      target = git.tree(root, b, this.put)
+      check(
+        scopes.every((s) => s.kind === 'commit' || s.kind === 'branch'),
+        '只能合并提交或分支对比。',
+      )
+      const pairs = git.orderComparisons(
+        root,
+        scopes.map((s) => {
+          const a = git.resolveOid(root, s.base!)
+          const target = git.resolveOid(root, s.target!)
+          return { ...s, base: s.mergeBase ? git.mergeBase(root, a, target) : a, target }
+        }),
+      )
+      scopes = pairs
+      target =
+        pairs.length > 1
+          ? git.combinedTree(root, pairs, this.put)
+          : git.tree(root, pairs[0].target, this.put)
+      base = git.tree(root, pairs[0].base, this.put)
     } else {
+      check(!special || scopes.length === 1, '暂存区需要单独审查。')
       base = git.committed(root, this.put)
       target = special
         ? git.tree(root, base.head, this.put, true)

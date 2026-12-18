@@ -6,10 +6,12 @@ const main = document.querySelector('main'),
   search = document.querySelector('input')
 const known = new Map()
 let rows = [],
+  staged = [],
   selected = { slot: 'target' },
   matches = [],
   cursor = -1,
   busy = true,
+  creating = false,
   error = ''
 const short = (id) => id?.slice(0, 8)
 function svgNode(name, attrs) {
@@ -80,7 +82,30 @@ function render() {
   el('rows').replaceChildren(nodes)
   update()
 }
+function comparisons() {
+  const { base, target } = selected
+  if (!base || !target || base === target || staged.some((p) => p.base === base && p.target === target))
+    return staged
+  return [...staged, { base, target }]
+}
 function update() {
+  el('basket').replaceChildren(
+    ...staged.map(({ base, target }, i) => {
+      const row = text('div', 'pair', '')
+      const label = short(base) + ' → ' + short(target)
+      row.title = label + ' · ' + known.get(target).subject
+      const remove = text('button', '', '×')
+      remove.setAttribute('aria-label', '移除 ' + label)
+      remove.disabled = busy
+      remove.onclick = () => {
+        staged.splice(i, 1)
+        error = ''
+        update()
+      }
+      row.append(text('code', '', label), text('span', '', known.get(target).subject), remove)
+      return row
+    }),
+  )
   for (const key of ['base', 'target']) {
     const oid = selected[key],
       entry = known.get(oid),
@@ -96,12 +121,30 @@ function update() {
   }
   const valid = selected.target && selected.base && selected.target !== selected.base
   const single = valid && known.get(selected.target)?.parents[0] === selected.base
-  el('confirm').disabled = busy || !valid
+  const count = comparisons().length
+  el('cancel').disabled = creating
+  el('add').disabled = busy || count === staged.length
+  el('confirm').disabled = busy || !count || (!!(selected.target || selected.base) && !valid)
   el('swap').disabled = busy || !valid || !known.has(selected.base)
-  el('confirm').textContent = single ? '审查这次提交' : valid ? '对比所选提交' : '请选择两个版本'
-  el('hint').textContent = busy
-    ? '正在读取提交…'
-    : error || (selected.slot === 'target' ? '选目标，自动配对第一父提交' : '点另一条提交更换基准')
+  el('confirm').textContent =
+    count > 1
+      ? '合并审查 · ' + count + ' 组'
+      : single
+        ? '审查这次提交'
+        : count
+          ? '对比所选提交'
+          : '请选择两个版本'
+  el('hint').classList.toggle('error', !!error && !busy)
+  el('hint').textContent = creating
+    ? '正在创建审查…'
+    : busy
+      ? '正在读取提交…'
+      : error ||
+        (staged.length && !selected.target
+          ? '继续选目标提交，合并后只显示净变化'
+          : selected.slot === 'target'
+            ? '选目标，自动配对第一父提交'
+            : '点另一条提交更换基准')
   rows.forEach((r, i) => {
     const node = el('rows').children[i]
     const target = r.oid === selected.target,
@@ -144,7 +187,14 @@ el('swap').onclick = () => {
   selected = { base: selected.target, target: selected.base, slot: 'base' }
   update()
 }
-el('confirm').onclick = () => post('confirm', selected)
+el('add').onclick = () => {
+  staged = comparisons()
+  selected = { slot: 'target' }
+  error = ''
+  update()
+  el('basket').scrollTop = el('basket').scrollHeight
+}
+el('confirm').onclick = () => post('confirm', { pairs: comparisons() })
 for (const key of ['cancel', 'more', 'ref', 'locate']) el(key).onclick = () => post(key)
 el('prev').onclick = () => locate(-1)
 el('next').onclick = () => locate(1)
@@ -161,6 +211,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'busy') {
     busy = true
+    creating = !!m.creating
     update()
     return
   }
@@ -168,13 +219,16 @@ window.addEventListener('message', ({ data: m }) => {
   if (sessionId !== m.id) {
     sessionId = m.id
     known.clear()
+    staged = []
     selected = { slot: 'target' }
   }
   busy = m.busy
+  creating = false
   error = m.error || ''
   rows = m.rows
   for (const row of rows) known.set(row.oid, row)
-  if (!selected.target && rows.length) selected = { ...selectRevision(selected, rows[0]), slot: 'target' }
+  if (!staged.length && !selected.target && rows.length)
+    selected = { ...selectRevision(selected, rows[0]), slot: 'target' }
   if (!m.append) {
     main.scrollTop = 0
     search.value = ''

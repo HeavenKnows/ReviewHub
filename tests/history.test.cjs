@@ -57,6 +57,88 @@ test('Commit graph shows a merge and both lanes and compares real snapshots with
   assert.equal(git('status', '--porcelain'), '')
 })
 
+test('Disjoint comparisons produce one frozen net diff without intervening changes or index writes', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { git, write, rpc } = f
+  const lines = Array.from({ length: 30 }, (_, i) => 'line ' + i + '\n')
+  const save = (name) => {
+    write('main.ts', lines.join(''))
+    git('add', '.')
+    git('commit', '-qm', name)
+    return git('rev-parse', 'HEAD')
+  }
+  const start = save('start')
+  const original = lines.join('')
+  lines[0] = 'included A\n'
+  write('cancel.ts', 'temporary\n')
+  const a = save('A')
+  lines[14] = 'excluded B\n'
+  write('skipped.ts', 'not selected\n')
+  const b = save('B')
+  lines[29] = 'included C\n'
+  git('rm', '-q', 'cancel.ts')
+  const c = save('C')
+  const expected = lines.join('').replace('excluded B', 'line 14')
+  write('main.ts', 'staged')
+  git('add', 'main.ts')
+  write('main.ts', 'dirty')
+  const state = () => [
+    git('rev-parse', 'HEAD'),
+    git('write-tree'),
+    git('status', '--porcelain'),
+    git('diff'),
+    git('diff', '--cached'),
+  ]
+  const prior = state()
+  const first = { kind: 'commit', base: start, target: a }
+  const last = { kind: 'commit', base: b, target: c }
+  const review = f.create([last, first, first])
+  assert.equal(review.readOnly, true)
+  assert.deepEqual(review.scopes, [first, last])
+  assert.deepEqual(
+    review.files.map((file) => file.path),
+    ['main.ts'],
+  )
+  assert.deepEqual(review.files[0].size, { added: 2, removed: 2 })
+  rpc('refresh', review.id)
+  const diff = rpc('compare', review.id, { path: 'main.ts' })
+  assert.equal(diff.before, original)
+  assert.equal(diff.after, expected)
+  const plan = rpc('ai.plan', review.id)
+  assert.equal(plan.revision, 'combined:' + start)
+  assert.equal(plan.files[0].text, expected)
+  assert.deepEqual(state(), prior)
+  const empty = f.create([first, { kind: 'commit', base: a, target: start }])
+  assert.deepEqual(empty.files, [])
+})
+
+test('Skipped prerequisite that conflicts stops creation and names the file', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { git, write } = f
+  const start = git('rev-parse', 'HEAD')
+  const commit = (s) => {
+    write('main.ts', s + '\n')
+    git('commit', '-qam', s)
+    return git('rev-parse', 'HEAD')
+  }
+  const a = commit('A'),
+    b = commit('B'),
+    c = commit('C')
+  assert.throws(
+    () =>
+      f.create([
+        { kind: 'commit', base: start, target: a },
+        { kind: 'commit', base: b, target: c },
+      ]),
+    (e) => /无法合并/.test(e.stderr) && /main\.ts/.test(e.stderr),
+  )
+  assert.deepEqual(f.rpc('list', null, { repo: f.repo }), [])
+  assert.equal(git('status', '--porcelain'), '')
+  assert.equal(git('rev-parse', 'HEAD'), c)
+})
+
 test('Commit selection accepts known revisions only and returns to the review after picking or cancelling', async (t) => {
   const f = fixture()
   t.after(f.cleanup)
@@ -95,23 +177,41 @@ test('Commit selection accepts known revisions only and returns to the review af
     },
   })
   const rows = [{ oid: 'abcdef', subject: 'subject', parents: ['abc'] }]
+  const calls = []
   const choose = () =>
     history.choose(
       async () => ({ rows, tip: 'abcdef', more: false }),
       async () => [],
+      async (pairs) => {
+        calls.push(pairs)
+        if (calls.length === 1) throw Error('冲突文件 main.ts')
+        return true
+      },
     )
   await receive({ type: 'ready' })
   const first = choose()
   await new Promise((resolve) => setImmediate(resolve))
   const { id } = messages.at(-1)
-  await receive({ type: 'confirm', id, target: 'abcdef', base: 'outside' })
-  await receive({ type: 'confirm', id, target: 'abcdef', base: 'abc' })
-  assert.equal((await first).base, 'abc')
+  await receive({
+    type: 'confirm',
+    id,
+    pairs: [
+      { target: 'abcdef', base: 'abc' },
+      { target: 'abcdef', base: 'outside' },
+    ],
+  })
+  await receive({ type: 'confirm', id, pairs: [{ target: 'abcdef', base: 'abc' }] })
+  assert.equal(calls.length, 1)
+  assert.equal(messages.at(-1).error, '冲突文件 main.ts')
+  assert.equal(messages.at(-1).id, id)
+  await receive({ type: 'confirm', id, pairs: [{ target: 'abcdef', base: 'abc' }] })
+  await first
+  assert.equal(calls[1][0].base, 'abc')
   const second = choose()
   await new Promise((resolve) => setImmediate(resolve))
   const next = messages.at(-1).id
   assert.notEqual(next, id)
-  await receive({ type: 'confirm', id, target: 'abcdef', base: 'abc' })
+  await receive({ type: 'confirm', id, pairs: [{ target: 'abcdef', base: 'abc' }] })
   await receive({ type: 'cancel', id: next })
   assert.equal(await second, undefined)
   history.dispose()
@@ -141,14 +241,25 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux' && fs.existsSync(
     elements[2].click()
     document.getElementById('swap').click()
     document.getElementById('confirm').click()
-    check(sent.at(-1).target==='left' && sent.at(-1).base==='right')
+    check(sent.at(-1).pairs[0].target==='left' && sent.at(-1).pairs[0].base==='right')
     const input=document.querySelector('input')
     input.value='first'
     input.oninput()
     check(elements[3].classList.contains('current'))
     show('b')
     document.getElementById('confirm').click()
-    check(sent.at(-1).id==='b' && sent.at(-1).target==='merge')
+    check(sent.at(-1).id==='b' && sent.at(-1).pairs[0].target==='merge')
+    document.getElementById('add').click()
+    show('b')
+    document.querySelectorAll('.row')[1].click()
+    document.getElementById('confirm').click()
+    check(sent.at(-1).pairs.length===2 && sent.at(-1).pairs[1].target==='right')
+    document.getElementById('add').click()
+    document.querySelector('.pair button').click()
+    document.getElementById('confirm').click()
+    check(sent.at(-1).pairs.length===1 && sent.at(-1).pairs[0].target==='right')
+    show('c')
+    check(!document.querySelector('.pair'))
     document.documentElement.dataset.test='pass'
     </script></body></html>`,
     )

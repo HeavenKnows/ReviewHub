@@ -862,10 +862,16 @@ export function activate(context: v.ExtensionContext) {
         'target',
         {
           children: r.scopes.map((s, index) =>
-            item('scope', s.path || zh(s.kind), s.kind === 'file' ? 'file' : 'folder', {
-              index,
-              detail: s.path ? zh(s.kind) : undefined,
-            }),
+            item(
+              'scope',
+              s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
+              s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
+              {
+                viewKind: r?.readOnly ? 'group' : 'scope',
+                index,
+                detail: s.path ? zh(s.kind) : undefined,
+              },
+            ),
           ),
         },
       ),
@@ -983,7 +989,17 @@ export function activate(context: v.ExtensionContext) {
       return
     }
     const scopes: Scope[] = []
-    let comparisonTitle: string | undefined
+    const create = async (ranges: Scope[], value: string) => {
+      const title = await win.showInputBox({ prompt: '审查名称', value })
+      if (title?.trim())
+        return rpc('create', { title: title.trim(), scopes: ranges, includeSources: true }, base.fsPath)
+    }
+    const openCreated = async (data: any) => {
+      if (!data) return
+      const created = data.review
+      await activateReview(created, base, data)
+      if (r?.id === created.id && standards.linked(created)) await runInspection()
+    }
     if (kind === 'new') {
       const choice = await win.showQuickPick(
         [
@@ -993,7 +1009,7 @@ export function activate(context: v.ExtensionContext) {
           { label: '工作树改动 + 模块', value: 'combined' },
           { label: '整个仓库', value: 'repository' },
           { label: '暂存区', value: 'staged' },
-          { label: '对比两次提交', description: '从提交图选择，默认对比父提交', value: 'commit' },
+          { label: '对比两次提交', description: '在提交图中选择一组或合并多组 Diff', value: 'commit' },
           { label: '从分支共同祖先对比', value: 'branch' },
         ] as const,
         { title: '新建审查', placeHolder: '选择审查范围' },
@@ -1006,13 +1022,19 @@ export function activate(context: v.ExtensionContext) {
       } else if (choice.value === 'repository' || choice.value === 'staged') {
         scopes.push({ kind: choice.value })
       } else if (choice.value === 'commit') {
-        const pair = await commits.choose(
+        let data
+        await commits.choose(
           (ref, offset) => rpc('history', { ref, offset }, base.fsPath),
           () => rpc('history.refs', {}, base.fsPath),
+          async (pairs) => {
+            data = await create(
+              pairs.map(({ base, target }) => ({ kind: 'commit', base, target })),
+              pairs.length === 1 ? pairs[0].title : '合并审查 · ' + pairs.length + ' 组对比',
+            )
+            return !!data
+          },
         )
-        if (!pair) return
-        scopes.push({ kind: 'commit', base: pair.base, target: pair.target })
-        comparisonTitle = pair.title
+        return openCreated(data)
       } else if (choice.value === 'branch') {
         const a = await win.showInputBox({ prompt: '基准分支或提交' })
         if (!a) return
@@ -1071,21 +1093,12 @@ export function activate(context: v.ExtensionContext) {
       await reload()
       return
     }
-    const title = await win.showInputBox({
-      prompt: '审查名称',
-      value:
-        comparisonTitle ??
-        scopes
-          .slice(0, 3)
-          .map((x) => x.path || zh(x.kind))
-          .join(' + ') + (scopes.length > 3 ? ' 等 ' + scopes.length + ' 项' : ''),
-    })
-    if (title) {
-      const data = await rpc('create', { title, scopes, includeSources: true }, base.fsPath)
-      const created = data.review
-      await activateReview(created, base, data)
-      if (r?.id === created.id && standards.linked(created)) await runInspection()
-    }
+    const name =
+      scopes
+        .slice(0, 3)
+        .map((x) => x.path || zh(x.kind))
+        .join(' + ') + (scopes.length > 3 ? ' 等 ' + scopes.length + ' 项' : '')
+    await openCreated(await create(scopes, name))
   }
   async function selectComment(x?: any) {
     const id = threads.get(x) || x?.id

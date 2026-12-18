@@ -29,7 +29,9 @@ export function reviewPlan(core: Reviews, id: string): Plan {
     revision: r.readOnly
       ? r.scopes.some((s) => s.kind === 'staged')
         ? 'index'
-        : (target.head ?? undefined)
+        : target.reason === 'combined'
+          ? 'combined:' + base.head
+          : (target.head ?? undefined)
       : undefined,
     token: hash(JSON.stringify([r.id, r.scopes, r.base, target.id])),
     files,
