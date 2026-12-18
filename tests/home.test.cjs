@@ -68,6 +68,7 @@ test('Home shows saved project settings, updates them, and a linked skill never 
     window: Object.assign(Object.create(events), {
       activeTextEditor: undefined,
       visibleTextEditors: [],
+      registerWebviewViewProvider: () => ({ dispose: noop }),
       createOutputChannel: () => events,
       createStatusBarItem: () => Object.create(events),
       createTreeView: (id, options) => {
@@ -90,7 +91,7 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   const bundled = path.join(f.dir, 'extension.js')
   fs.copyFileSync(path.resolve('dist/extension.js'), bundled)
   t.after(() => {
-    for (const d of subscriptions) d?.dispose?.()
+    for (const d of subscriptions.reverse()) d?.dispose?.()
   })
   require(bundled).activate({
     extension: { packageJSON: require('../package.json') },
