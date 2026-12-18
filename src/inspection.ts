@@ -58,6 +58,7 @@ export function inspectionPrompt(guide: Guidance, parts: Part[]) {
               '，不能用当前工作树代替。无法确认目标版本时不要标注。',
           ]
         : []),
+    '已提供的 Git 子模块源码也属于审查范围，按包含子模块目录的项目相对路径标注。历史或暂存区审查时以提供的片段为准，不能用当前检出的子模块替代。',
     '只报告已核实的问题，输出 JSON schema 规定的 findings。每项给出项目相对路径 path（用 / 分隔）、从 1 开始的起止行号、规范条款或判断依据 rule、严重级别 severity 和中文 body（问题、影响、修改建议）。没有问题返回空数组。',
     '片段起始行是 startLine，deleted 表示删除前的内容。每条问题定位到实际出错的文件和行，避免重复。',
     JSON.stringify({ files: parts }),

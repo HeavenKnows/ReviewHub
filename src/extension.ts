@@ -32,6 +32,7 @@ type Item = {
   label: string
   detail?: string
   viewKind?: string
+  folder?: string
   icon: string
   id?: string
   path?: string
@@ -765,11 +766,62 @@ export function activate(context: v.ExtensionContext) {
     if (index >= 0) chat.update(r, tasks)
     syncThreads()
   }
+  function projectSettings(project: Pick<Review, 'root' | 'repositoryId'>, folder?: string) {
+    const ai = projectAI.get(project)
+    const linked = standards.linked(project)
+    return [
+      item('ai', ai ? displayAI(ai) : '设置项目 AI 与模型', 'settings-gear', {
+        action: 'configureAI',
+        folder,
+      }),
+      item(
+        'standard',
+        linked
+          ? (standards.skills(project) ? 'Skill · ' : '审查规范 · ') + linked
+          : '设置审查 Skill 或规范',
+        'book',
+        { action: 'standard', folder },
+      ),
+    ]
+  }
+  let homeRequest = 0
+  async function showHome() {
+    if (r || !tree.visible || !ws.isTrusted) return
+    const request = ++homeRequest
+    const folders = ws.workspaceFolders ?? []
+    const rows = await Promise.all(
+      folders.map(async (folder) => {
+        try {
+          const project = await rpc('identity', {}, folder.uri.fsPath)
+          const settings = projectSettings(project, folder.uri.toString())
+          return folders.length > 1
+            ? [item('group', folder.name, 'repo', { children: settings, detail: project.root })]
+            : settings
+        } catch {
+          return [
+            item('unavailable', folder.name, 'warning', {
+              detail: '无法读取 Git 项目，请检查 Git 和 Node.js',
+            }),
+          ]
+        }
+      }),
+    )
+    if (r || homeRequest !== request) return
+    items = [
+      item('new', '新建审查', 'add', { action: 'new' }),
+      item('switch', '切换审查', 'history', { action: 'switch' }),
+      ...rows.flat(),
+    ]
+    change.fire()
+  }
+  function settingsFolder(x?: Item) {
+    return root ?? ws.workspaceFolders?.find((f) => f.uri.toString() === x?.folder)?.uri ?? chooseRoot()
+  }
   async function reload(
     refresh = false,
     supplied?: { review: Review; sources: Iterable<string>; tasks: Task[] },
   ) {
-    if (!r) return
+    if (!r) return showHome()
     const id = r.id
     const data =
       supplied ??
@@ -816,9 +868,12 @@ export function activate(context: v.ExtensionContext) {
     status.show()
     tree.title = r.title + ' · ' + zh(r.status)
     const pendingAI = r.comments.filter((c) => c.ai?.pending)
-    const linked = standards.linked(r)
     const counts = new Map<string, number>()
     const overrides = r.overrides ?? []
+    const modules = (r.submodules ?? []).filter(
+      (m) =>
+        m.note || m.combined || m.from !== m.to || r?.files.some((f) => f.path.startsWith(m.path + '/')),
+    )
     const overrideCounts = new Map<string, number>()
     for (const mark of overrides) overrideCounts.set(mark.path, (overrideCounts.get(mark.path) || 0) + 1)
     for (const c of r.comments) {
@@ -832,11 +887,8 @@ export function activate(context: v.ExtensionContext) {
     )
     if (queue.size) commentsGroup.detail = queue.size + ' 条待核对'
     if (r.status === 'active' && !r.readOnly) commentsGroup.viewKind = 'commentsGroup'
-    const profile = projectAI.get(r)
     items = [
-      item('ai', profile ? displayAI(profile) : '设置项目 AI 与模型', 'settings-gear', {
-        action: 'configureAI',
-      }),
+      ...projectSettings(r),
       ...(!r.readOnly && r.status === 'active'
         ? [item('ask', '问答详情', 'comment-discussion', { action: 'questionHistory' })]
         : []),
@@ -850,14 +902,6 @@ export function activate(context: v.ExtensionContext) {
               ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
               : undefined,
       }),
-      item(
-        'standard',
-        linked ? (standards.skills(r) ? 'Skill · ' : '审查规范 · ') + linked : '设置审查 Skill 或规范',
-        'book',
-        {
-          action: 'standard',
-        },
-      ),
       ...(pendingAI.length ? [group('AI 初审 · 待确认', 'sparkle', pendingAI.map(commentItem))] : []),
       item(
         r.status === 'active' && !r.readOnly ? 'scopeGroup' : 'group',
@@ -878,6 +922,27 @@ export function activate(context: v.ExtensionContext) {
           ),
         },
       ),
+      ...(modules.length
+        ? [
+            group(
+              'Git 子模块',
+              'repo',
+              modules.map((m) =>
+                item('submodule', m.path, m.note ? 'warning' : 'repo', {
+                  detail: [
+                    m.note,
+                    m.combined ? '合并对比' : m.from === m.to ? '工作树' : undefined,
+                    m.from === m.to
+                      ? m.from?.slice(0, 8)
+                      : (m.from?.slice(0, 8) ?? '新增') + ' → ' + (m.to?.slice(0, 8) ?? '删除'),
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                }),
+              ),
+            ),
+          ]
+        : []),
       ...(overrides.length
         ? [
             group(
@@ -1034,7 +1099,6 @@ export function activate(context: v.ExtensionContext) {
             created.overrides.length +
             ' 处冲突采用了后一组代码。请在侧栏「合并覆盖」中核对，工作区未改动。',
         )
-      if (r?.id === created.id && standards.linked(created)) await runInspection()
     }
     if (kind === 'new') {
       const choice = await win.showQuickPick(
@@ -1665,6 +1729,7 @@ export function activate(context: v.ExtensionContext) {
     await context.workspaceState.update('review', undefined)
     await cmd.executeCommand('setContext', 'reviewhub.hasReview', false)
     await cmd.executeCommand('setContext', 'reviewhub.canAdd', false)
+    await showHome()
   }
   async function acceptAction(k: string, c: Comment) {
     const current = review(),
@@ -1802,7 +1867,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function command(k: string, x?: any, multi?: any[] | string): Promise<any> {
     if (k === 'configureAI' || k === 'deleteReview') {
-      const folder = root ?? (await chooseRoot())
+      const folder = await settingsFolder(x)
       if (k === 'configureAI') {
         const project = r ?? (await rpc('identity', {}, folder.fsPath))
         if (await projectAI.configure(project)) {
@@ -1847,7 +1912,7 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'report') return generateReport(review(), projectAI.get(review()) ?? defaultAI)
 
     if (k === 'standard') {
-      const folder = root ?? (await chooseRoot())
+      const folder = await settingsFolder(x)
       const project = r ?? (await rpc('identity', {}, folder.fsPath))
       await standards.configure(project, folder.with({ path: v.Uri.file(project.root).path }))
       await reload()
@@ -1859,8 +1924,8 @@ export function activate(context: v.ExtensionContext) {
 
     if (['new', 'working', 'module', 'files', 'add', 'switch'].includes(k))
       return start(k, x, Array.isArray(multi) ? multi : undefined)
-    const current = review()
     if (k === 'refresh') return reload(true)
+    const current = review()
     if (k === 'findFile') return findFile()
     if (k === 'browse') return browse(x)
     if (k === 'includeFile') {
@@ -2186,7 +2251,13 @@ export function activate(context: v.ExtensionContext) {
     watcher.onDidChange((u) => {
       // Changes to ignored logs and build outputs must not queue full repository scans.
       const file = relative(u)
-      if (file && (sources.has(file) || included.has(file) || path.posix.basename(file) === '.gitignore'))
+      if (
+        file &&
+        (sources.has(file) ||
+          included.has(file) ||
+          path.posix.basename(file) === '.gitignore' ||
+          r?.submodules?.some((m) => file.startsWith(m.path + '/')))
+      )
         schedule(u)
     }),
     watcher.onDidCreate(schedule),
@@ -2248,6 +2319,13 @@ export function activate(context: v.ExtensionContext) {
       clearInterval(poll)
     },
   })
+  context.subscriptions.push(
+    tree.onDidChangeVisibility(({ visible }) => {
+      if (visible) void showHome()
+    }),
+    ws.onDidChangeWorkspaceFolders(() => void showHome()),
+    ws.onDidGrantWorkspaceTrust(() => void showHome()),
+  )
   const saved = context.workspaceState.get<{ id: string; folder: string }>('review')
   const folder = ws.workspaceFolders?.find((f) => f.uri.toString() === saved?.folder)
   if (saved && folder)
@@ -2263,5 +2341,7 @@ export function activate(context: v.ExtensionContext) {
           void context.workspaceState.update('review', undefined)
         else fail(error)
       })
+      .finally(() => showHome())
+  else void showHome()
   log.appendLine('Workspace host ' + process.platform + ' · ' + (v.env.remoteName || 'local'))
 }

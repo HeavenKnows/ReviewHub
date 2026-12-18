@@ -157,6 +157,7 @@ export type MergeOverride = {
   afterHash: string
 }
 export type Review = {
+  submodules?: import('./submodules').Submodule[]
   overrides?: MergeOverride[]
   id: string
   title: string

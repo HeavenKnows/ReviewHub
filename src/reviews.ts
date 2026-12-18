@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { fillSizes } from './size'
 import { Store } from './store'
 import * as git from './git'
+import { expandSubmodules } from './submodules'
 import {
   Review,
   MergeOverride,
@@ -23,6 +24,12 @@ import {
 } from './model'
 import { anchor, relocate } from './anchors'
 
+function inProject(r: Review, p: string) {
+  const sub = r.submodules?.find((m) => p.startsWith(m.path + '/'))
+  if (!sub) return git.isSource(r.root, p)
+  const dir = git.submoduleRoot(r.root, sub.path)
+  return !!dir && git.isSource(dir, p.slice(sub.path.length + 1))
+}
 function explicit(r: Review) {
   return r.scopes.filter((s) => s.kind === 'file').map((s) => s.path!)
 }
@@ -88,6 +95,11 @@ export class Reviews extends Store {
     this.verify(r)
     const s = git.disk(r.root, reason, this.put, explicit(r))
     check(s.complete, 'Incomplete snapshot. Files changed during capture. Retry.')
+    if (!r.submodules && !Object.values(s.files).some((e) => e.mode === '160000')) return s
+    const base = this.snap(r.base)
+    const { modules, grew } = expandSubmodules(r.root, base, s, r.scopes, true, this.put)
+    r.submodules = modules
+    if (grew) r.base = this.saveSnapshot({ ...base, id: uid() })
     return s
   }
   create(repo: string, title: string, scopes: Scope[]) {
@@ -97,6 +109,7 @@ export class Reviews extends Store {
     validate(root, scopes)
     const special = scopes.find((s) => ['staged', 'commit', 'branch'].includes(s.kind))
     const overrides: MergeOverride[] = []
+    const links = new Map<string, git.Comparison[]>()
     let base: Snapshot, target: Snapshot
     if (special && special.kind !== 'staged') {
       check(
@@ -114,7 +127,7 @@ export class Reviews extends Store {
       scopes = pairs
       target =
         pairs.length > 1
-          ? git.combinedTree(root, pairs, this.put, overrides)
+          ? git.combinedTree(root, pairs, this.put, overrides, links)
           : git.tree(root, pairs[0].target, this.put)
       base = git.tree(root, pairs[0].base, this.put)
     } else {
@@ -130,8 +143,10 @@ export class Reviews extends Store {
           )
     }
     check(target.complete, 'Incomplete snapshot. Retry.')
+    const { modules } = expandSubmodules(root, base, target, scopes, !special, this.put, overrides, links)
     const r: Review = {
       ...identity,
+      ...(modules ? { submodules: modules } : {}),
       ...(overrides.length ? { overrides } : {}),
       id: uid(),
       createdAt: now(),
@@ -159,7 +174,9 @@ export class Reviews extends Store {
     const paths = new Set([...Object.keys(s.files), ...changes.keys()])
     const sizes = new Map(r.files.map((f) => [f.path, f.size]))
     r.files = []
+    const modulePaths = new Set(r.submodules?.map((m) => m.path))
     for (const path of paths) {
+      if (modulePaths.has(path)) continue
       const f = s.files[path] || base.files[path],
         change = changes.get(path)
       const requested = r.scopes.some(
@@ -321,7 +338,7 @@ export class Reviews extends Store {
         !entry ||
         entry.hash !== args.hash ||
         entry.skip ||
-        !git.isSource(r.root, p) ||
+        !inProject(r, p) ||
         !git.stillMatches(r.root, p, entry)
       ) {
         s = this.refresh(r)

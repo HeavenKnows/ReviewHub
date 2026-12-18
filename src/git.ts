@@ -85,7 +85,7 @@ export function resolveOid(root: string, ref: string) {
 export function mergeBase(root: string, a: string, b: string) {
   return line(root, 'merge-base', a, b)
 }
-type Comparison = { base: string; target: string }
+export type Comparison = { base: string; target: string }
 
 function ancestor(root: string, a: string, b: string) {
   if (a === b) return true
@@ -141,12 +141,71 @@ function list(root: string, args: string[]) {
   check(Buffer.from(s).equals(bytes), 'Non UTF-8 Git path')
   return s.split('\0').filter(Boolean)
 }
-// Enumerate paths on the workspace host without reading or snapshotting file contents.
-export function scopePaths(root: string) {
-  const paths = list(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
-  return [...new Set(paths)].filter((p) => !excluded.test(p) && relativePath.safeParse(p).success)
+// Only enter an initialized checkout at a recorded gitlink. Never let Git
+// discover the parent repository through an empty submodule directory.
+export function submoduleRoot(root: string, name: string) {
+  const dir = safePath(root, name)
+  const dot = path.join(dir, '.git')
+  const st = fs.lstatSync(dot, { throwIfNoEntry: false })
+  if (!st || st.isSymbolicLink()) return
+  if (st.isFile()) {
+    if (st.size > 8192) return
+    const link = /^gitdir: (.+)$/.exec(fs.readFileSync(dot, 'utf8').trim())
+    if (!link) return
+    const destination = fs.realpathSync(path.resolve(dir, link[1]))
+    const allowed = line(root, 'rev-parse', '--git-dir', '--git-common-dir')
+      .split(/\r?\n/)
+      .some((base) => {
+        const relative = path.relative(
+          path.join(fs.realpathSync(path.resolve(root, base)), 'modules'),
+          destination,
+        )
+        return (
+          !!relative &&
+          !path.isAbsolute(relative) &&
+          relative !== '..' &&
+          !relative.startsWith('..' + path.sep)
+        )
+      })
+    if (!allowed) return
+  } else if (!st.isDirectory()) return
+  if (fs.realpathSync(line(dir, 'rev-parse', '--show-toplevel')) === dir) return dir
 }
-type Put = (h: string, text: string) => void
+export function changedPaths(root: string, base: string, target?: string) {
+  const paths = list(root, [
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--name-only',
+    '--no-renames',
+    '-z',
+    base,
+    ...(target ? [target] : []),
+    '--',
+  ])
+  if (!target)
+    for (const p of list(root, ['ls-files', '--others', '--exclude-standard', '-z'])) paths.push(p)
+  return paths.filter((p) => relativePath.safeParse(p).success)
+}
+// The module picker lists names only, including one level of initialized modules.
+export function scopePaths(root: string, includeModules = true) {
+  const names = (cwd: string) => list(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+  const paths = new Set(names(root))
+  if (includeModules)
+    for (const row of list(root, ['ls-files', '--stage', '-z'])) {
+      if (!row.startsWith('160000 ')) continue
+      const name = row.slice(row.indexOf('\t') + 1)
+      paths.delete(name)
+      try {
+        const sub = submoduleRoot(root, name)
+        if (sub) for (const p of names(sub)) if (!excluded.test(p)) paths.add(name + '/' + p)
+      } catch {
+        /* Unavailable modules are identified in the review. */
+      }
+    }
+  return [...paths].filter((p) => !excluded.test(p) && relativePath.safeParse(p).success)
+}
+export type Put = (h: string, text: string) => void
 function entry(buf: Buffer, mode: string, put: Put): Entry {
   const h = hash(buf),
     text = buf.toString()
@@ -163,10 +222,18 @@ function entry(buf: Buffer, mode: string, put: Put): Entry {
 function blank(reason: string, head: string | null): Snapshot {
   return { id: uid(), at: now(), reason, head, files: Object.create(null), complete: true }
 }
-export function tree(root: string, ref: string | null, put: Put, index = false) {
+function pathFilter(only?: Set<string>) {
+  return only && only.size <= 128 && [...only].join('').length < 6000 ? [...only] : []
+}
+export function tree(root: string, ref: string | null, put: Put, index = false, only?: Set<string>) {
   const snap = blank(index ? 'index' : 'base', ref)
-  if (!ref && !index) return snap
-  const rows = list(root, index ? ['ls-files', '--stage', '-z'] : ['ls-tree', '-r', '-l', '-z', ref!])
+  if ((!ref && !index) || only?.size === 0) return snap
+  const rows = list(
+    root,
+    index
+      ? ['ls-files', '--stage', '-z']
+      : ['--literal-pathspecs', 'ls-tree', '-r', '-l', '-z', ref!, '--', ...pathFilter(only)],
+  )
   // Index entries omit sizes. Query metadata before requesting any blob contents.
   const sizes = new Map<string, number>()
   if (index && rows.length) {
@@ -205,6 +272,7 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
       parts = row.slice(0, pos).split(/ +/)
     const mode = parts[0],
       oid = parts[index ? 1 : 2]
+    if (only && !only.has(p)) continue
     if (index) check(parts[2] === '0', 'Resolve index conflicts first')
     const skip = !mode.startsWith('100')
       ? 'link/submodule'
@@ -288,7 +356,14 @@ function resolveTextConflict(
 }
 // An empty disposable repository borrows only the source object database.
 // read-tree/apply/write-tree never operate on the user's index or worktree.
-export function combinedTree(root: string, pairs: Comparison[], put: Put, overrides: MergeOverride[]) {
+export function combinedTree(
+  root: string,
+  pairs: Comparison[],
+  put: Put,
+  overrides: MergeOverride[],
+  links?: Map<string, Comparison[]>,
+  only?: Set<string>,
+) {
   // Collapse adjacent and overlapping forward ranges only if the entire
   // interval was selected. A gap always requires an independent patch.
   const ranges: Comparison[] = []
@@ -312,7 +387,31 @@ export function combinedTree(root: string, pairs: Comparison[], put: Put, overri
     }
     ranges.push({ ...pair })
   }
-  if (ranges.length === 1) return tree(root, ranges[0].target, put)
+  if (ranges.length === 1) return tree(root, ranges[0].target, put, false, only)
+  // Git cannot replay gitlinks as source patches. Retain the exact selected
+  // child ranges; comparing just the first and last SHA would include gaps.
+  if (links)
+    for (const { base, target } of ranges) {
+      const rows = list(root, [
+        'diff',
+        '--raw',
+        '--no-renames',
+        '--no-abbrev',
+        '--ignore-submodules=none',
+        '-z',
+        base,
+        target,
+        '--',
+      ])
+      for (let i = 0; i < rows.length; i += 2) {
+        const [oldMode, newMode, from, to] = rows[i].split(' ')
+        if (oldMode !== ':160000' || newMode !== '160000') continue
+        const name = relativePath.parse(rows[i + 1])
+        const selected = links.get(name) ?? []
+        selected.push({ base: from, target: to })
+        links.set(name, selected)
+      }
+    }
   const objects = path.resolve(root, line(root, 'rev-parse', '--git-path', 'objects'))
   check(!/[\r\n]/.test(objects), '不支持路径含换行符的 Git 对象目录。')
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'reviewhub-merge-'))
@@ -340,6 +439,7 @@ export function combinedTree(root: string, pairs: Comparison[], put: Put, overri
         base,
         target,
         '--',
+        ...Array.from(links?.keys() ?? [], (name) => ':(exclude,literal)' + name),
       ])
       if (!patch.length) continue
       try {
@@ -375,7 +475,11 @@ export function combinedTree(root: string, pairs: Comparison[], put: Put, overri
         }
       }
     }
-    const snapshot = tree(temp, run(['write-tree']).toString().trim(), put)
+    if (links)
+      for (const [name, changes] of links) {
+        run(['update-index', '--add', '--cacheinfo', '160000,' + changes.at(-1)!.target + ',' + name])
+      }
+    const snapshot = tree(temp, run(['write-tree']).toString().trim(), put, false, only)
     snapshot.head = null
     snapshot.reason = 'combined'
     return snapshot
@@ -411,16 +515,44 @@ export function stillMatches(root: string, p: string, expected?: Entry) {
     fs.closeSync(fd)
   }
 }
-export function disk(root: string, reason: string, put: Put, explicit: string[] = []) {
+export function disk(root: string, reason: string, put: Put, explicit: string[] = [], only?: Set<string>) {
   function capture() {
     const snap = blank(reason, currentHead(root))
-    const tracked = list(root, ['ls-files', '--cached', '--stage', '-z'])
+    if (only?.size === 0) return snap
+    const filter = pathFilter(only)
+    const tracked = list(root, [
+      '--literal-pathspecs',
+      'ls-files',
+      '--cached',
+      '--stage',
+      '-z',
+      '--',
+      ...filter,
+    ])
     const paths = new Map<string, string>()
-    for (const row of tracked) paths.set(row.slice(row.indexOf('\t') + 1), row.slice(0, 6))
-    for (const p of list(root, ['ls-files', '--others', '--exclude-standard', '-z']))
-      if (!paths.has(p)) paths.set(p, '')
+    const links = new Map<string, string>()
+    for (const row of tracked) {
+      const p = row.slice(row.indexOf('\t') + 1)
+      if (only && !only.has(p)) continue
+      paths.set(p, row.slice(0, 6))
+      if (row.startsWith('160000 ')) links.set(p, row.split(' ', 2)[1])
+    }
+    for (const p of list(root, [
+      '--literal-pathspecs',
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+      '-z',
+      '--',
+      ...filter,
+    ]))
+      if (!paths.has(p) && !p.endsWith('/') && (!only || only.has(p))) paths.set(p, '')
     for (const [p, mode] of paths) {
       relativePath.parse(p)
+      if (mode === '160000') {
+        snap.files[p] = { mode, hash: links.get(p)!, skip: 'link/submodule' }
+        continue
+      }
       const file = path.join(root, ...p.split('/'))
       if (p.includes('/')) {
         try {

@@ -220,7 +220,7 @@ p.contributes = {
     {
       view: 'reviewhub.session',
       contents:
-        '审查工作树改动，或跨目录选择文件和文件夹组成模块。\n[设置项目 AI 与模型](command:reviewhub.configureAI)\n[设置审查 Skill 或规范](command:reviewhub.standard)\n[新建审查](command:reviewhub.new)\n[切换审查](command:reviewhub.switch)',
+        '审查工作树改动，或跨目录选择文件和文件夹组成模块。\n[新建审查](command:reviewhub.new)\n[切换审查](command:reviewhub.switch)',
     },
   ],
   menus: {
