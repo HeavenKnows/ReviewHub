@@ -5,6 +5,7 @@ import { Store } from './store'
 import * as git from './git'
 import {
   Review,
+  MergeOverride,
   Scope,
   Snapshot,
   Comment,
@@ -65,6 +66,8 @@ export class Reviews extends Store {
     }
     this.db.exec(`DELETE FROM blobs WHERE hash NOT IN (
       SELECT json_extract(f.value,'$.hash') FROM snapshots s,json_each(s.data,'$.files') f
+      UNION ALL SELECT json_extract(o.value,'$.beforeHash') FROM reviews r,json_each(r.data,'$.overrides') o
+      UNION ALL SELECT json_extract(o.value,'$.afterHash') FROM reviews r,json_each(r.data,'$.overrides') o
     )`)
     const leftovers: string[] = []
     for (const task of tasks) {
@@ -93,6 +96,7 @@ export class Reviews extends Store {
     check(scopes.length, 'Choose a scope')
     validate(root, scopes)
     const special = scopes.find((s) => ['staged', 'commit', 'branch'].includes(s.kind))
+    const overrides: MergeOverride[] = []
     let base: Snapshot, target: Snapshot
     if (special && special.kind !== 'staged') {
       check(
@@ -110,7 +114,7 @@ export class Reviews extends Store {
       scopes = pairs
       target =
         pairs.length > 1
-          ? git.combinedTree(root, pairs, this.put)
+          ? git.combinedTree(root, pairs, this.put, overrides)
           : git.tree(root, pairs[0].target, this.put)
       base = git.tree(root, pairs[0].base, this.put)
     } else {
@@ -128,6 +132,7 @@ export class Reviews extends Store {
     check(target.complete, 'Incomplete snapshot. Retry.')
     const r: Review = {
       ...identity,
+      ...(overrides.length ? { overrides } : {}),
       id: uid(),
       createdAt: now(),
       updatedAt: now(),

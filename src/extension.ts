@@ -818,6 +818,9 @@ export function activate(context: v.ExtensionContext) {
     const pendingAI = r.comments.filter((c) => c.ai?.pending)
     const linked = standards.linked(r)
     const counts = new Map<string, number>()
+    const overrides = r.overrides ?? []
+    const overrideCounts = new Map<string, number>()
+    for (const mark of overrides) overrideCounts.set(mark.path, (overrideCounts.get(mark.path) || 0) + 1)
     for (const c of r.comments) {
       const p = latest(c).path
       counts.set(p, (counts.get(p) || 0) + 1)
@@ -875,6 +878,31 @@ export function activate(context: v.ExtensionContext) {
           ),
         },
       ),
+      ...(overrides.length
+        ? [
+            group(
+              '合并覆盖 · 采用后一组',
+              'warning',
+              overrides.map((mark, index) => {
+                const location =
+                  'L' +
+                  mark.line +
+                  (mark.lines > 1
+                    ? '–' + (mark.line + mark.lines - 1)
+                    : mark.lines === 0
+                      ? ' 附近删除'
+                      : '')
+                return item('override', path.posix.basename(mark.path) + ' · ' + location, 'diff', {
+                  id: r?.id,
+                  index,
+                  path: mark.path,
+                  action: 'source',
+                  detail: mark.target.slice(0, 8) + ' 合入时 · ' + mark.path,
+                })
+              }),
+            ),
+          ]
+        : []),
       group(
         '审查文件 · ' + r.files.filter((f) => f.progress === 'reviewed').length + ' 个已审',
         'files',
@@ -891,7 +919,9 @@ export function activate(context: v.ExtensionContext) {
                   : 'file-code',
             {
               path: f.path,
-              detail: fileDescription(f, counts.get(f.path)),
+              detail:
+                fileDescription(f, counts.get(f.path)) +
+                (overrideCounts.has(f.path) ? ' · ' + overrideCounts.get(f.path) + ' 处覆盖' : ''),
               viewKind:
                 r?.status !== 'active' || f.skip
                   ? 'frozenFile'
@@ -998,6 +1028,12 @@ export function activate(context: v.ExtensionContext) {
       if (!data) return
       const created = data.review
       await activateReview(created, base, data)
+      if (r?.id === created.id && created.overrides?.length)
+        void win.showWarningMessage(
+          '有 ' +
+            created.overrides.length +
+            ' 处冲突采用了后一组代码。请在侧栏「合并覆盖」中核对，工作区未改动。',
+        )
       if (r?.id === created.id && standards.linked(created)) await runInspection()
     }
     if (kind === 'new') {
@@ -1899,6 +1935,26 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'askRange') {
       ensure(x?.thread, '请在圈选的代码范围内提问。')
       return askSelection(x)
+    }
+    if (k === 'source' && x?.kind === 'override') {
+      const mark = current.overrides?.[x.index]
+      ensure(mark && x.id === current.id, '审查已切换，请重新选择。')
+      const preview = await rpc('merge.preview', { index: x.index })
+      ensure(current.id === r?.id, '审查已切换。')
+      return cmd.executeCommand(
+        'vscode.diff',
+        virtual(mark.path, preview.before),
+        virtual(mark.path, preview.after),
+        '覆盖前 ↔ 采用 ' +
+          mark.base.slice(0, 8) +
+          ' → ' +
+          mark.target.slice(0, 8) +
+          ' · ' +
+          mark.path +
+          ' · 合入时 L' +
+          mark.line,
+        { viewColumn: codeColumn(), preview: true },
+      )
     }
     if (['source', 'diff', 'reviewed', 'unreviewed'].includes(k)) {
       const p =

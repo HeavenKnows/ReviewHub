@@ -113,30 +113,108 @@ test('Disjoint comparisons produce one frozen net diff without intervening chang
   assert.deepEqual(empty.files, [])
 })
 
-test('Skipped prerequisite that conflicts stops creation and names the file', (t) => {
+function mergeExample(t, before, first, skipped, last) {
   const f = fixture()
   t.after(f.cleanup)
   const { git, write } = f
-  const start = git('rev-parse', 'HEAD')
-  const commit = (s) => {
-    write('main.ts', s + '\n')
-    git('commit', '-qam', s)
+  const file = 'src/中文.ts'
+  const commit = (text, title) => {
+    write(file, text)
+    git('commit', '-qam', title)
     return git('rev-parse', 'HEAD')
   }
-  const a = commit('A'),
-    b = commit('B'),
-    c = commit('C')
-  assert.throws(
-    () =>
-      f.create([
-        { kind: 'commit', base: start, target: a },
-        { kind: 'commit', base: b, target: c },
-      ]),
-    (e) => /无法合并/.test(e.stderr) && /main\.ts/.test(e.stderr),
+  const start = commit(before, 'start')
+  const a = commit(first, 'A'),
+    b = commit(skipped, 'B'),
+    c = commit(last, 'C')
+  write(file, 'staged')
+  git('add', file)
+  write(file, 'unstaged')
+  const index = git('write-tree')
+  const create = () =>
+    f.create([
+      { kind: 'commit', base: b, target: c },
+      { kind: 'commit', base: start, target: a },
+    ])
+  const unchanged = () => {
+    assert.equal(git('rev-parse', 'HEAD'), c)
+    assert.equal(git('write-tree'), index)
+    assert.equal(fs.readFileSync(path.join(f.repo, file), 'utf8'), 'unstaged')
+  }
+  return { f, file, b, c, create, unchanged }
+}
+
+test('Only the overlapping fragment uses the later selection and its preview survives refresh and cleanup', (t) => {
+  const { f, file, b, c, create, unchanged } = mergeExample(
+    t,
+    'old\nline\nkeep\nnext\nend\n',
+    'A\nline\nkeep\nnext\nend\n',
+    'A\nB\nskipped\nnext\nend\n',
+    'A\nC\nskipped\nnext\nC-end\n',
   )
+  const r = create()
+  assert.equal(r.overrides.length, 1)
+  const [change] = r.overrides
+  assert.equal(change.base, b)
+  assert.equal(change.target, c)
+  assert.equal(change.path, file)
+  assert.equal(change.line, 2)
+  assert.equal(change.lines, 1)
+  assert.equal(f.rpc('compare', r.id, { path: file }).after, 'A\nC\nkeep\nnext\nC-end\n')
+  assert.deepEqual(f.rpc('refresh', r.id).overrides, r.overrides)
+  const other = f.create([{ kind: 'commit', base: b, target: c }])
+  f.rpc('deleteReview', other.id, { human: true })
+  assert.deepEqual(f.rpc('merge.preview', r.id, { index: 0 }), {
+    before: 'A\nline\nkeep\nnext\nC-end\n',
+    after: 'A\nC\nkeep\nnext\nC-end\n',
+  })
+  assert.throws(() => f.rpc('merge.preview', r.id, { index: 1 }))
+  unchanged()
+})
+
+test('Adjacent edits merge without an override, preserving CRLF and missing final newline', (t) => {
+  const { f, file, create, unchanged } = mergeExample(
+    t,
+    'start\r\nline\r\nnext',
+    'A\r\nline\r\nnext',
+    'A\r\nB\r\nnext',
+    'A\r\nB\r\nC',
+  )
+  const r = create()
+  assert.equal(r.overrides, undefined)
+  assert.equal(f.rpc('compare', r.id, { path: file }).after, 'A\r\nline\r\nC')
+  unchanged()
+})
+
+test('A later replacement and deletion are marked even when the net diff is empty', (t) => {
+  const { f, create, unchanged } = mergeExample(
+    t,
+    'old\nkeep\n',
+    'first\nkeep\nextra\n',
+    'skip\nkeep\nother\n',
+    'old\nkeep\n',
+  )
+  const r = create()
+  assert.deepEqual(r.files, [])
+  assert.deepEqual(
+    r.overrides.map((x) => [x.line, x.lines]),
+    [
+      [1, 1],
+      [3, 0],
+    ],
+  )
+  assert.deepEqual(f.rpc('merge.preview', r.id, { index: 1 }), {
+    before: 'old\nkeep\nextra\n',
+    after: 'old\nkeep\n',
+  })
+  unchanged()
+})
+
+test('Conflicting binary changes never get a silent text resolution', (t) => {
+  const { f, create, unchanged } = mergeExample(t, '\0start', '\0first', '\0middle', '\0last')
+  assert.throws(create, (e) => /无法合并/.test(e.stderr))
   assert.deepEqual(f.rpc('list', null, { repo: f.repo }), [])
-  assert.equal(git('status', '--porcelain'), '')
-  assert.equal(git('rev-parse', 'HEAD'), c)
+  unchanged()
 })
 
 test('Commit selection accepts known revisions only and returns to the review after picking or cancelling', async (t) => {

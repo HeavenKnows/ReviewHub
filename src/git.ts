@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { check, hash, uid, now, relativePath, Snapshot, Entry } from './model'
+import { check, hash, uid, now, relativePath, Snapshot, Entry, MergeOverride } from './model'
+import { mergeEdits } from './mergeEdits'
 
 const maxSize = 2 * 1024 * 1024
 const excluded = /(^|\/)(node_modules|vendor|dist|build|coverage|\.venv|\.next)(\/|$)/
@@ -221,9 +222,73 @@ export function tree(root: string, ref: string | null, put: Put, index = false) 
   flush()
   return snap
 }
+type Stage = { mode: string; oid: string }
+function resolveTextConflict(
+  run: (args: string[], input?: Buffer) => Buffer,
+  file: string,
+  stages: Map<number, Stage>,
+  pair: Comparison,
+  put: Put,
+  overrides: MergeOverride[],
+) {
+  const base = stages.get(1),
+    ours = stages.get(2),
+    theirs = stages.get(3)
+  check(
+    ours && theirs && [...stages.values()].every((s) => /^100(644|755)$/.test(s.mode)),
+    '文件类型或删除冲突。',
+  )
+  const read = (stage: Stage) => {
+    check(Number(run(['cat-file', '-s', stage.oid])) <= maxSize, '文件超过 2 MiB。')
+    const data = run(['cat-file', 'blob', stage.oid])
+    const text = data.toString()
+    check(
+      !data.includes(0) &&
+        Buffer.from(text).equals(data) &&
+        !text.startsWith('version https://git-lfs.github.com/spec/'),
+      '仅支持 UTF-8 源码。',
+    )
+    return text
+  }
+  const previous = read(ours),
+    incoming = read(theirs)
+  const patch = (from: Stage, to: Stage) =>
+    run([
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-color',
+      '--no-indent-heuristic',
+      '--diff-algorithm=myers',
+      '--unified=0',
+      '--inter-hunk-context=0',
+      from.oid,
+      to.oid,
+    ]).toString()
+  const merged = base
+    ? mergeEdits(read(base), previous, incoming, patch(base, ours), patch(base, theirs))
+    : {
+        text: incoming,
+        overrides:
+          previous === incoming
+            ? []
+            : [{ line: 1, lines: lineCount(incoming), before: previous, after: incoming }],
+      }
+  check(Buffer.byteLength(merged.text) <= maxSize, '合并后文件超过 2 MiB。')
+  const mode = theirs.mode === base?.mode ? ours.mode : theirs.mode
+  const oid = run(['hash-object', '-w', '--stdin'], Buffer.from(merged.text)).toString().trim()
+  run(['update-index', '--add', '--cacheinfo', mode + ',' + oid + ',' + file])
+  for (const { line, lines, before, after } of merged.overrides) {
+    const beforeHash = hash(before),
+      afterHash = hash(after)
+    put(beforeHash, before)
+    put(afterHash, after)
+    overrides.push({ path: file, base: pair.base, target: pair.target, line, lines, beforeHash, afterHash })
+  }
+}
 // An empty disposable repository borrows only the source object database.
 // read-tree/apply/write-tree never operate on the user's index or worktree.
-export function combinedTree(root: string, pairs: Comparison[], put: Put) {
+export function combinedTree(root: string, pairs: Comparison[], put: Put, overrides: MergeOverride[]) {
   // Collapse adjacent and overlapping forward ranges only if the entire
   // interval was selected. A gap always requires an independent patch.
   const ranges: Comparison[] = []
@@ -280,23 +345,34 @@ export function combinedTree(root: string, pairs: Comparison[], put: Put) {
       try {
         run(['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], patch)
       } catch (e) {
-        const unmerged = list(temp, ['ls-files', '--unmerged', '-z']).map((row) =>
-          row.slice(row.indexOf('\t') + 1),
-        )
-        const files = unmerged.length
-          ? [...new Set(unmerged)]
-          : list(temp, ['diff', '--name-only', '-z', base, target, '--'])
         const label = base.slice(0, 8) + ' → ' + target.slice(0, 8)
-        throw Error(
-          '无法合并 ' +
-            label +
-            '。' +
-            (unmerged.length ? '冲突文件' : '涉及文件') +
-            ' ' +
-            files.slice(0, 5).join('、') +
-            '。请检查是否缺少依赖提交或调整对比范围。' +
-            (unmerged.length ? '' : String(e)),
-        )
+        const conflicts = new Map<string, Map<number, Stage>>()
+        for (const row of list(temp, ['ls-files', '--unmerged', '-z'])) {
+          const tab = row.indexOf('\t')
+          const file = relativePath.parse(row.slice(tab + 1))
+          const [mode, oid, stage] = row.slice(0, tab).split(' ')
+          const stages = conflicts.get(file) ?? new Map<number, Stage>()
+          stages.set(Number(stage), { mode, oid })
+          conflicts.set(file, stages)
+        }
+        if (!conflicts.size || (e as { status?: number }).status !== 1) {
+          const files = list(temp, ['diff', '--name-only', '-z', base, target, '--'])
+          throw Error(
+            '无法合并 ' +
+              label +
+              '。涉及文件 ' +
+              files.slice(0, 5).join('、') +
+              '。请检查是否缺少依赖提交。' +
+              String(e),
+          )
+        }
+        for (const [file, stages] of conflicts) {
+          try {
+            resolveTextConflict(run, file, stages, { base, target }, put, overrides)
+          } catch (error) {
+            throw Error('无法合并 ' + label + '。冲突文件 ' + file + '。' + String(error))
+          }
+        }
       }
     }
     const snapshot = tree(temp, run(['write-tree']).toString().trim(), put)

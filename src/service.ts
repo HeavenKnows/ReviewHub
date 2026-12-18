@@ -99,6 +99,11 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       case 'addScope':
       case 'removeScope':
         return core.change(id, q.op, q)
+      case 'merge.preview': {
+        const item = core.review(id).overrides?.[q.index]
+        check(Number.isInteger(q.index) && item, '没有找到对应的覆盖记录。')
+        return { before: core.blob(item.beforeHash), after: core.blob(item.afterHash) }
+      }
       case 'compare':
         return core.compare(id, q.path, q.taskId, q.sinceRepair === true)
       case 'add': {

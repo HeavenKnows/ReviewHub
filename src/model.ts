@@ -147,7 +147,17 @@ export type Comment = {
   createdAt: string
   updatedAt: string
 }
+export type MergeOverride = {
+  path: string
+  base: string
+  target: string
+  line: number
+  lines: number
+  beforeHash: string
+  afterHash: string
+}
 export type Review = {
+  overrides?: MergeOverride[]
   id: string
   title: string
   root: string
