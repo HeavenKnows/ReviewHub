@@ -231,7 +231,7 @@ test('Question panel can clear a selection before the first message and detach w
   assert.equal(element('#turns').childElementCount, 0)
 })
 
-test('CodeBuddy uses the configured model and restricts tools for questions, reports and prechecks', async (t) => {
+test('CodeBuddy keeps question and report permissions separate from project inspection', async (t) => {
   const f = fixture()
   t.after(f.cleanup)
   const { ask } = loadAsk(f)
@@ -242,10 +242,11 @@ test('CodeBuddy uses the configured model and restricts tools for questions, rep
 const assert=require('node:assert/strict')
 const args=process.argv.slice(2)
 const input=require('node:fs').readFileSync(0,'utf8')
-assert.equal(args[args.indexOf('--permission-mode')+1],'dontAsk')
+assert.equal(args[args.indexOf('--permission-mode')+1],input==='precheck'?'default':'dontAsk')
 assert.equal(args[args.indexOf('--model')+1],'fixture')
 assert.equal(args[args.indexOf('--output-format')+1],'stream-json')
-assert.equal(args[args.indexOf('--tools')+1],input==='question'?'Read,Glob,Grep':'')
+if(input==='precheck') assert.ok(!args.includes('--tools'))
+else assert.equal(args[args.indexOf('--tools')+1],input==='question'?'Read,Glob,Grep':'')
 assert.ok(args.includes('--strict-mcp-config') && args.includes('--no-session-persistence'))
 assert.ok(!args.includes('--effort') && !args.includes('--dangerously-skip-permissions'))
 if(input==='precheck')assert.ok(JSON.parse(args[args.indexOf('--json-schema')+1]).properties)
@@ -253,7 +254,7 @@ console.log(JSON.stringify({type:'assistant',message:{content:[{type:'thinking',
 console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,...(input==='precheck'?{structured_output:{findings:[]}}:{result:input+' OK'})}))
 `,
   )
-  const call = (input, isolated = false, schema) =>
+  const call = (input, access = 'ask', schema) =>
     ask(
       bin,
       f.repo,
@@ -262,9 +263,11 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,...(i
       () => {},
       schema,
       { provider: 'codebuddy', model: 'fixture' },
-      isolated,
+      access,
     )
   assert.equal(await call('question'), 'question OK')
-  assert.equal(await call('report', true), 'report OK')
-  assert.deepEqual(JSON.parse(await call('precheck', true, 'schemas/precheck.v1.json')), { findings: [] })
+  assert.equal(await call('report', 'isolated'), 'report OK')
+  assert.deepEqual(JSON.parse(await call('precheck', 'inspect', 'schemas/precheck.v1.json')), {
+    findings: [],
+  })
 })

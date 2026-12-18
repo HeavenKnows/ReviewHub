@@ -49,12 +49,12 @@ export async function ask(
   progress: (message: string) => void,
   schema?: string,
   ai: AI = defaultAI,
-  isolated = !!schema,
+  access: 'ask' | 'isolated' | 'inspect' = 'ask',
 ) {
   signal.throwIfAborted()
   const flags = [
     ...modelArgs(ai),
-    ...(isolated ? ['--skip-git-repo-check', '--disable', 'shell_tool'] : []),
+    ...(access === 'isolated' ? ['--skip-git-repo-check', '--disable', 'shell_tool'] : []),
     ...(schema ? ['--output-schema', schema] : []),
   ]
   const name = providerNames[ai.provider]
@@ -62,8 +62,16 @@ export async function ask(
   const child = spawn(
     command,
     ai.provider !== 'codex'
-      ? [...prefix, ...streamArgs(ai, isolated ? 'isolated' : 'ask', schema)]
-      : ['exec', '--ephemeral', '--sandbox', 'read-only', '--json', ...flags, '-'],
+      ? [...prefix, ...streamArgs(ai, access, schema)]
+      : [
+          'exec',
+          '--ephemeral',
+          '--sandbox',
+          access === 'inspect' ? 'workspace-write' : 'read-only',
+          '--json',
+          ...flags,
+          '-',
+        ],
     {
       cwd: root,
       stdio: ['pipe', 'pipe', 'ignore'],

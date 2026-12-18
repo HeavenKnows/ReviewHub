@@ -1,11 +1,11 @@
 import type { Reviews } from './reviews'
-import { aiReport, check, frozen, hash, now, uid, type Comment } from './model'
+import { aiReport, check, frozen, hash, last, now, relativePath, uid, type Comment } from './model'
 import { anchor } from './anchors'
 import type { z } from 'zod'
 
 export type Finding = z.infer<typeof aiReport>['findings'][number]
 export type ReviewFile = { path: string; status: string; text: string; historical: boolean }
-export type Plan = { token: string; files: ReviewFile[]; skipped: number }
+export type Plan = { token: string; files: ReviewFile[]; skipped: number; revision?: string }
 
 // Only export text already admitted by the review snapshot. Deleted files use the base.
 export function reviewPlan(core: Reviews, id: string): Plan {
@@ -26,6 +26,11 @@ export function reviewPlan(core: Reviews, id: string): Plan {
     files.push({ path: f.path, status: f.status, text, historical })
   }
   return {
+    revision: r.readOnly
+      ? r.scopes.some((s) => s.kind === 'staged')
+        ? 'index'
+        : (target.head ?? undefined)
+      : undefined,
     token: hash(JSON.stringify([r.id, r.scopes, r.base, target.id])),
     files,
     skipped: r.files.length - files.length,
@@ -53,8 +58,18 @@ export function importFindings(
   let added = 0
   for (const finding of findings) {
     const { path, startLine, endLine, severity } = finding
-    const file = paths.get(path)
-    check(file, 'AI 返回了审查范围外的路径。')
+    relativePath.parse(path)
+    let file = paths.get(path)
+    if (!file) {
+      // The token covers the complete worktree (or frozen target). Never
+      // resolve a model-supplied path against the host filesystem.
+      const entry = Object.hasOwn(target.files, path) ? target.files[path] : undefined
+      check(entry && !entry.skip, 'AI 返回了项目快照中不可评论的文件 · ' + path)
+      const text = core.blob(entry.hash)
+      check(text.trim(), 'AI 返回了空文件 · ' + path)
+      file = { path, text, historical: false, status: 'unchanged' }
+      paths.set(path, file)
+    }
     const lines = file.text.replace(/\r\n/g, '\n').split('\n')
     check(startLine >= 1 && endLine >= startLine && endLine <= lines.length, 'AI 返回的行号无效。')
     const a = anchor(file.historical ? base : target, path, file.text, {
@@ -106,6 +121,14 @@ export function moderateFinding(core: Reviews, id: string, action: string, revis
     c.ai.pending = false
     c.revision++
     c.updatedAt = now()
+    const a = last(c)
+    if (!r.files.some((f) => f.path === a.path) && a.status !== 'historical') {
+      const target = core.snap(r.current)
+      check(target.files[a.path]?.hash === a.contentHash, '关联文件已变化，请刷新审查。')
+      r.scopes.push({ kind: 'file', path: a.path })
+      core.update(r, target)
+      return
+    }
   }
   core.save(r)
 }

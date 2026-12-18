@@ -191,6 +191,7 @@ export type Task = {
   reviewId: string
   key: string
   mode: 'manual' | AI['provider']
+  skills?: string
   model?: string
   effort?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'needs_attention'

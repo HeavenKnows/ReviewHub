@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 export const providerNames = { codex: 'Codex CLI', claude: 'Claude Code', codebuddy: 'CodeBuddy CLI' }
-export type AI = { provider: keyof typeof providerNames; model: string; effort?: string }
+export type AI = { provider: keyof typeof providerNames; model: string; effort?: string; skills?: string }
 export function isProvider(value: unknown): value is AI['provider'] {
   return typeof value === 'string' && Object.hasOwn(providerNames, value)
 }
@@ -38,8 +38,13 @@ export function modelArgs({ provider, model, effort }: AI) {
   }
   return args
 }
-export function streamArgs(ai: AI, access: 'fix' | 'ask' | 'isolated', schema?: string) {
-  const tools = access === 'fix' ? 'Read,Edit,Write,Glob,Grep' : access === 'ask' ? 'Read,Glob,Grep' : ''
+export function streamArgs(ai: AI, access: 'fix' | 'ask' | 'isolated' | 'inspect', schema?: string) {
+  const tools =
+    access === 'fix'
+      ? 'Read,Edit,Write,Glob,Grep' + (ai.skills ? ',Skill' : '')
+      : access === 'ask'
+        ? 'Read,Glob,Grep'
+        : ''
   return [
     '-p',
     '--output-format',
@@ -47,12 +52,11 @@ export function streamArgs(ai: AI, access: 'fix' | 'ask' | 'isolated', schema?: 
     '--verbose',
     '--no-session-persistence',
     ...(ai.provider === 'codebuddy' ? ['--strict-mcp-config'] : []),
-    '--tools',
-    tools,
+    ...(access === 'inspect' ? [] : ['--tools', tools]),
     '--disallowedTools',
     'mcp__*',
     '--permission-mode',
-    access === 'fix' ? 'acceptEdits' : 'dontAsk',
+    access === 'inspect' ? 'default' : access === 'fix' ? 'acceptEdits' : 'dontAsk',
     ...modelArgs(ai),
     ...(schema ? ['--json-schema', readFileSync(schema, 'utf8')] : []),
   ]

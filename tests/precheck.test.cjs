@@ -51,7 +51,10 @@ test('Reject invalid or stale reports atomically and keep existing comments unto
   const { r, submit, state, rpc, comment, write } = sample(t)
   const manual = comment(r)
   for (const bad of [
-    { path: 'main.ts' },
+    { path: 'not-in-snapshot.ts' },
+    { path: '.git/config' },
+    { path: 'main.ts', endLine: 42 },
+    { path: '/absolute.ts' },
     { path: '../escape' },
     { startLine: 0 },
     { endLine: 8 },
@@ -95,7 +98,7 @@ test('AI annotations on staged and deleted files use the frozen source', (t) => 
   assert.equal(c.anchors[0].status, 'historical')
   assert.match(c.anchors[0].selectedText, /😀中文/)
 })
-test('Scoped batches preserve line positions and reject cross-batch annotations', (t) => {
+test('Batches preserve line positions and allow project references beyond a fragment', (t) => {
   const { dir } = sample(t)
   const outfile = path.join(dir, 'inspection.cjs')
   require('esbuild').buildSync({
@@ -112,10 +115,13 @@ test('Scoped batches preserve line positions and reject cross-batch annotations'
   assert.equal(pieces.length, 2)
   assert.equal(pieces[1][0].startLine, 2)
   const answer = JSON.stringify({ findings: [{ ...finding, startLine: 2 }] })
-  assert.equal(parseBatch(answer, pieces[1]).length, 1)
-  assert.throws(() => parseBatch(answer, pieces[0]))
+  assert.equal(parseBatch(answer).length, 1)
+  assert.throws(() => parseBatch(JSON.stringify({ findings: [{ ...finding, path: '../other/file.ts' }] })))
+  assert.throws(() => parseBatch(JSON.stringify({ findings: [{ ...finding, startLine: 0 }] })))
   assert.throws(() => parseBatch('bad', pieces[1]))
-  assert.match(inspectionPrompt('规范条款', pieces[1]), /规范条款/)
+  assert.match(inspectionPrompt({ document: 'docs/rules.md' }, pieces[1]), /docs\/rules.md/)
+  assert.match(inspectionPrompt({ revision: 'index' }, pieces[1]), /git show :/)
+  assert.throws(() => inspectionPrompt({ skills: '../not-a-skill' }, pieces[1]))
 })
 test('Keyboard commands stay scoped to ReviewHub and immediate fix is separate from saving', () => {
   const { contributes } = require('../package.json')
@@ -168,4 +174,110 @@ test('Keyboard commands stay scoped to ReviewHub and immediate fix is separate f
   const context = contributes.menus['editor/context'].map((x) => x.command)
   for (const name of ['comment', 'compose', 'ask', 'askRange'])
     assert.ok(!context.includes('reviewhub.' + name))
+})
+
+test('Pending findings on related files only expand the review on acceptance and carry Skill names to repairs', (t) => {
+  const { r, plan, submit, state, rpc } = sample(t)
+  const other = { ...finding, path: 'main.ts', endLine: 1 }
+  assert.deepEqual(
+    plan.files.map((f) => f.path),
+    [file],
+  )
+  assert.deepEqual(submit([other, other]), { added: 1, duplicates: 1 })
+  assert.deepEqual(
+    state().files.map((f) => f.path),
+    [file],
+  )
+  const pending = state().comments[0]
+  assert.match(pending.anchors[0].selectedText, /import/)
+  assert.throws(() => rpc('enqueue', r.id, { ids: [pending.id] }))
+  rpc('comment.delete', pending.id, { human: true, revision: 1 })
+  assert.deepEqual(state().scopes, r.scopes)
+  submit([other, { ...other, body: 'another' }])
+  for (const c of state().comments) rpc('comment.accept', c.id, { human: true, revision: 1 })
+  assert.equal(state().scopes.filter((s) => s.path === 'main.ts').length, 1)
+  assert.equal(state().files.find((f) => f.path === 'main.ts').progress, 'unreviewed')
+  const ai = { provider: 'codex', model: '', skills: 'cpp-standard, api-review' }
+  const task = rpc('enqueue', r.id, { mode: ai.provider, ai })
+  assert.equal(task.skills, ai.skills)
+  assert.match(rpc('task.export', task.id, { format: 'markdown' }), /cpp-standard, api-review/)
+})
+
+test('Project findings reject ignored, binary, linked, external and stale sources atomically', (t) => {
+  const { repo, write, r, rpc, state, dir } = sample(t)
+  write('ignored', 'not in repository')
+  write('binary', Buffer.from([0, 42]))
+  fs.writeFileSync(path.join(dir, 'outside'), 'outside')
+  if (process.platform !== 'win32') fs.symlinkSync(path.join(dir, 'outside'), path.join(repo, 'link'))
+  const { token } = rpc('ai.plan', r.id)
+  const submit = (p) =>
+    rpc('ai.import', r.id, {
+      report: { token, document: 'test', findings: [finding, { ...finding, path: p, endLine: 1 }] },
+    })
+  for (const p of ['ignored', 'binary', 'link', '../outside', 'C:/outside', '__proto__'])
+    assert.throws(() => submit(p))
+  write('main.ts', 'changed during review')
+  assert.throws(() => submit('main.ts'))
+  assert.equal(state().comments.length, 0)
+  assert.deepEqual(state().scopes, r.scopes)
+})
+
+test('Out-of-scope staged findings use the reviewed index and never read the current working file', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  f.write(file, 'stage change')
+  f.git('add', file)
+  const r = f.create([{ kind: 'staged' }])
+  const plan = f.rpc('ai.plan', r.id)
+  assert.equal(plan.revision, 'index')
+  f.write('main.ts', 'local worktree')
+  f.rpc('ai.import', r.id, {
+    report: {
+      token: plan.token,
+      document: 'test',
+      findings: [{ ...finding, path: 'main.ts', endLine: 1 }],
+    },
+  })
+  const c = f.rpc('state', r.id).review.comments[0]
+  assert.match(f.rpc('comment.source', c.id), /import/)
+  f.rpc('comment.accept', c.id, { human: true, revision: 1 })
+  assert.match(f.rpc('compare', r.id, { path: 'main.ts' }).after, /import/)
+})
+
+test('Inspection invokes the CLI at project root and delegates skill discovery by name', async (t) => {
+  const { dir, repo, plan, submit, state } = sample(t)
+  const outfile = path.join(dir, 'inspect.cjs')
+  require('esbuild').buildSync({
+    entryPoints: ['src/inspection.ts'],
+    outfile,
+    bundle: true,
+    platform: 'node',
+  })
+  const { inspect, batches } = require(outfile)
+  const bin = path.join(dir, 'fixture.cjs')
+  fs.writeFileSync(
+    bin,
+    `
+const fs=require('node:fs'),assert=require('node:assert/strict')
+const input=fs.readFileSync(0,'utf8')
+assert.equal(fs.realpathSync('.'),fs.realpathSync(${JSON.stringify(repo)}))
+assert.match(input,/cpp-standard, project-review/)
+assert.ok(!input.includes('console.log(answer)'))
+assert.ok(fs.readFileSync('main.ts','utf8').includes('console.log(answer)'))
+assert.ok(!process.argv.includes('--tools') && !process.argv.includes('--dangerously-skip-permissions'))
+console.log(JSON.stringify({type:'result',structured_output:{findings:[${JSON.stringify({ ...finding, path: 'main.ts', endLine: 1 })}]}}))
+`,
+  )
+  const findings = await inspect(
+    bin,
+    'schemas/precheck.v1.json',
+    repo,
+    { skills: 'cpp-standard，project-review' },
+    batches(plan.files),
+    AbortSignal.timeout(10000),
+    () => {},
+    { provider: 'codebuddy', model: '' },
+  )
+  assert.equal(submit(findings).added, 1)
+  assert.equal(state().comments[0].anchors[0].path, 'main.ts')
 })

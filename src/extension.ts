@@ -21,6 +21,7 @@ import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
 import { FixChat } from './chat'
+import { CommitPicker } from './commitPicker'
 import { Standards } from './standards'
 import { ThreadTabs } from './threadTabs'
 import { QuestionPanel } from './questions'
@@ -60,6 +61,8 @@ export function activate(context: v.ExtensionContext) {
     status = win.createStatusBarItem(v.StatusBarAlignment.Left, 5)
   const controller = v.comments.createCommentController('reviewhub', 'ReviewHub')
   const standards = new Standards(context)
+  const commits = new CommitPicker(context)
+  context.subscriptions.push(commits)
   const projectAI = new ProjectAI(context)
   const worker = new RepairWorker()
   context.subscriptions.push(worker)
@@ -704,7 +707,7 @@ export function activate(context: v.ExtensionContext) {
         detail: c.ai
           ? [
               zh(c.severity),
-              c.ai.pending ? '待确认' : status,
+              c.ai.pending ? (included.has(a.path) ? '待确认' : '范围外 · 待确认') : status,
               a.path + ' · L' + (a.range.startLine + 1),
               c.ai.rule,
             ].join(' · ')
@@ -844,10 +847,14 @@ export function activate(context: v.ExtensionContext) {
               ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
               : undefined,
       }),
-      item('standard', linked ? '审查规范 · ' + path.basename(linked.fsPath) : '关联审查规范', 'book', {
-        action: 'standard',
-        detail: linked?.fsPath,
-      }),
+      item(
+        'standard',
+        linked ? (standards.skills(r) ? 'Skill · ' : '审查规范 · ') + linked : '设置审查 Skill 或规范',
+        'book',
+        {
+          action: 'standard',
+        },
+      ),
       ...(pendingAI.length ? [group('AI 初审 · 待确认', 'sparkle', pendingAI.map(commentItem))] : []),
       item(
         r.status === 'active' && !r.readOnly ? 'scopeGroup' : 'group',
@@ -976,6 +983,7 @@ export function activate(context: v.ExtensionContext) {
       return
     }
     const scopes: Scope[] = []
+    let comparisonTitle: string | undefined
     if (kind === 'new') {
       const choice = await win.showQuickPick(
         [
@@ -985,7 +993,7 @@ export function activate(context: v.ExtensionContext) {
           { label: '工作树改动 + 模块', value: 'combined' },
           { label: '整个仓库', value: 'repository' },
           { label: '暂存区', value: 'staged' },
-          { label: '对比两次提交', value: 'commit' },
+          { label: '对比两次提交', description: '从提交图选择，默认对比父提交', value: 'commit' },
           { label: '从分支共同祖先对比', value: 'branch' },
         ] as const,
         { title: '新建审查', placeHolder: '选择审查范围' },
@@ -997,7 +1005,15 @@ export function activate(context: v.ExtensionContext) {
         kind = 'module'
       } else if (choice.value === 'repository' || choice.value === 'staged') {
         scopes.push({ kind: choice.value })
-      } else if (choice.value === 'commit' || choice.value === 'branch') {
+      } else if (choice.value === 'commit') {
+        const pair = await commits.choose(
+          (ref, offset) => rpc('history', { ref, offset }, base.fsPath),
+          () => rpc('history.refs', {}, base.fsPath),
+        )
+        if (!pair) return
+        scopes.push({ kind: 'commit', base: pair.base, target: pair.target })
+        comparisonTitle = pair.title
+      } else if (choice.value === 'branch') {
         const a = await win.showInputBox({ prompt: '基准分支或提交' })
         if (!a) return
         const b = await win.showInputBox({ prompt: '目标分支或提交' })
@@ -1058,6 +1074,7 @@ export function activate(context: v.ExtensionContext) {
     const title = await win.showInputBox({
       prompt: '审查名称',
       value:
+        comparisonTitle ??
         scopes
           .slice(0, 3)
           .map((x) => x.path || zh(x.kind))
@@ -1313,7 +1330,7 @@ export function activate(context: v.ExtensionContext) {
             hash: latest(c).contentHash,
           })),
           mode: ai?.provider ?? 'manual',
-          ai,
+          ai: ai && { ...ai, skills: standards.skills(target) },
           key: randomUUID(),
         }),
     )
@@ -1943,11 +1960,9 @@ export function activate(context: v.ExtensionContext) {
           editor = await showCode(u)
           syncThreads()
         } else if (current.readOnly || a.status === 'historical') {
-          const f = current.files.find((f) => f.path === a.path || f.from === a.path)
-          ensure(f, '请先把原文件加入审查范围。')
-          const compare = await rpc('compare', { path: f.path })
           const historical = a.status === 'historical'
-          const u = virtual(a.path, historical ? compare.before : compare.after)
+          // Pending findings can point to frozen files outside the initial diff.
+          const u = virtual(a.path, await rpc('comment.source', { id: c.id }))
           virtualSources.set(u.toString(), { id: current.id, path: a.path, historical })
           editor = await showCode(u)
           syncThreads()

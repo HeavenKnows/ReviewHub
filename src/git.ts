@@ -377,3 +377,81 @@ export function diffStats(pairs: { before: string; after: string }[], blob: (has
   }
   return result
 }
+
+// Resolve mutable refs once. Page from that immutable commit even if HEAD moves.
+export type Revision = {
+  oid: string
+  parents: string[]
+  author: string
+  date: string
+  subject: string
+  refs: string
+}
+export type HistoryPage = { tip: string; rows: Revision[]; more: boolean }
+
+function logRows(root: string, args: string[]) {
+  const fields = git(root, [
+    'log',
+    '--no-color',
+    '--no-show-signature',
+    '--no-notes',
+    '--topo-order',
+    '--decorate=short',
+    '-z',
+    '--format=%H%x00%P%x00%an%x00%as%x00%s%x00%D',
+    ...args,
+    '--',
+  ])
+    .toString()
+    .split('\0')
+  const rows: Revision[] = []
+  for (let i = 0; i + 5 < fields.length; i += 6) {
+    const [oid, parents, author, date, subject, refs] = fields.slice(i, i + 6)
+    rows.push({
+      oid,
+      parents: parents.split(' ').filter(Boolean),
+      author,
+      date,
+      subject: subject || '（无提交说明）',
+      refs,
+    })
+  }
+  return rows
+}
+
+export function historyPage(root: string, ref: string, offset = 0): HistoryPage {
+  check(
+    typeof ref === 'string' && ref.trim() && !ref.includes('\0') && ref.length <= 1024,
+    '请输入有效的 Git 版本。',
+  )
+  check(Number.isSafeInteger(offset) && offset >= 0, '无效的提交页。')
+  let tip: string
+  try {
+    tip = resolveOid(root, ref)
+  } catch {
+    throw Error(ref === 'HEAD' ? '当前分支还没有提交。' : '未找到该提交，请检查分支名或提交 ID。')
+  }
+  check(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip), '请输入单个提交。')
+  const rows = logRows(root, ['--max-count=101', '--skip=' + offset, tip])
+  return {
+    tip,
+    rows: rows.slice(0, 100),
+    more: rows.length > 100,
+  }
+}
+
+export function historyRefs(root: string) {
+  return line(
+    root,
+    'for-each-ref',
+    '--sort=-committerdate',
+    '--format=%(refname)%00%(symref)',
+    'refs/heads',
+    'refs/remotes',
+    'refs/tags',
+  )
+    .split('\n')
+    .map((row) => row.split('\0'))
+    .filter(([name, sym]) => name && !sym)
+    .map(([name]) => name)
+}

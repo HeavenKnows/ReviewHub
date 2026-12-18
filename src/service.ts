@@ -3,13 +3,18 @@ import type { CodexSession } from './codexSession'
 import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, followUpSchema } from './model'
-import { identify, safePath, scopePaths } from './git'
+import { historyPage, historyRefs, identify, safePath, scopePaths } from './git'
 import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
 export function execute(core: Tasks, q: Request, root?: string, session?: CodexSession) {
   const id = q.id!
   const worktree = root ? identify(root, core.host) : undefined
+  // History navigation never locks the review database or reads file snapshots.
+  if (q.op === 'history' || q.op === 'history.refs') {
+    const dir = worktree?.root ?? identify(q.repo!, core.host).root
+    return q.op === 'history.refs' ? historyRefs(dir) : historyPage(dir, q.ref, q.offset)
+  }
   // add validates the same identity inside its write transaction.
   if (root && worktree && q.op !== 'add') {
     const wt = worktree.worktreeId

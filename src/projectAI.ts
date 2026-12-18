@@ -208,7 +208,7 @@ export async function generateReport(review: Review, ai: AI) {
             () => {},
             undefined,
             ai,
-            true,
+            'isolated',
           )
         } finally {
           sub.dispose()

@@ -38,8 +38,8 @@ const titles = {
   toggleThread: '展开或折叠当前行评论',
   collapseThreads: '折叠文件内所有评论',
   expandThreads: '展开文件内所有评论',
-  standard: '关联项目审查规范',
-  inspect: '按规范进行 AI 初审',
+  standard: '设置审查 Skill 或规范',
+  inspect: 'AI 初审',
   accept: '采纳 AI 问题',
   delete: '删除 AI 问题',
   ask: '问 AI',
@@ -194,11 +194,23 @@ p.contributes = {
   viewsContainers: { activitybar: [{ id: 'reviewhub', title: 'ReviewHub', icon: 'media/review.svg' }] },
   views: {
     reviewhub: [
-      { id: 'reviewhub.session', name: '代码审查', canToggleVisibility: false },
+      {
+        id: 'reviewhub.history',
+        type: 'webview',
+        name: '对比提交',
+        when: 'reviewhub.choosingCommits',
+        canToggleVisibility: false,
+      },
+      {
+        id: 'reviewhub.session',
+        name: '代码审查',
+        when: '!reviewhub.choosingCommits',
+        canToggleVisibility: false,
+      },
       {
         id: 'reviewhub.repository',
         name: '仓库文件',
-        when: 'reviewhub.hasReview',
+        when: 'reviewhub.hasReview && !reviewhub.choosingCommits',
         collapsed: true,
         canToggleVisibility: false,
       },
@@ -208,7 +220,7 @@ p.contributes = {
     {
       view: 'reviewhub.session',
       contents:
-        '审查工作树改动，或跨目录选择文件和文件夹组成模块。\n[设置项目 AI 与模型](command:reviewhub.configureAI)\n[关联项目审查规范](command:reviewhub.standard)\n[新建审查](command:reviewhub.new)\n[切换审查](command:reviewhub.switch)',
+        '审查工作树改动，或跨目录选择文件和文件夹组成模块。\n[设置项目 AI 与模型](command:reviewhub.configureAI)\n[设置审查 Skill 或规范](command:reviewhub.standard)\n[新建审查](command:reviewhub.new)\n[切换审查](command:reviewhub.switch)',
     },
   ],
   menus: {

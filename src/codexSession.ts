@@ -53,7 +53,15 @@ export class CodexSession {
   }
   async prepare(executable: string, t: Task) {
     const cwd = t.payload.repositoryRoot
-    const key = JSON.stringify([executable, cwd, t.payload.worktreeId, t.reviewId, t.model, t.effort])
+    const key = JSON.stringify([
+      executable,
+      cwd,
+      t.payload.worktreeId,
+      t.reviewId,
+      t.model,
+      t.effort,
+      t.skills,
+    ])
     if (this.child && key === this.key && this.thread) return 'continued'
     this.dispose()
     const child = (this.child = start(executable, cwd))

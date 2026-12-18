@@ -42,6 +42,8 @@ async function serve(core: Tasks, mcp: boolean) {
         check(
           ![
             'deleteReview',
+            'history',
+            'history.refs',
             'comment.source',
             'task.source',
             'task.context',

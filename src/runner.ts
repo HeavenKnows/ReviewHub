@@ -107,7 +107,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
         JSON.stringify(prior) +
         '\n'
       : ''
-    const ai = { provider: queued.mode, model: t.model ?? '', effort: t.effort }
+    const ai = { provider: queued.mode, model: t.model ?? '', effort: t.effort, skills: t.skills }
     let count = 0,
       structured: unknown
     const publish = (text: string) => {
