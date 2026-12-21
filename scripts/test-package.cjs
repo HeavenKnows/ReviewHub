@@ -6,7 +6,13 @@ const fixture = require('../tests/fixture.cjs')()
 const { env, dir, repo } = fixture
 try {
   if (process.platform === 'linux') {
-    for (const asset of ['media/reviewDiff.js', 'media/reviewDiff.css', 'dist/extension.js']) {
+    for (const asset of [
+      'media/reviewDiff.js',
+      'media/reviewDiff.css',
+      'dist/extension.js',
+      'dist/diffSyntax.js',
+      'dist/highlight-LICENSE.txt',
+    ]) {
       const packaged = execFileSync('unzip', ['-p', 'reviewhub.vsix', 'extension/' + asset], {
         maxBuffer: 8 * 1024 * 1024,
       })

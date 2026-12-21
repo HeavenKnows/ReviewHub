@@ -11,6 +11,16 @@ esbuild.buildSync({
   target: 'es2022',
 })
 fs.copyFileSync('node_modules/markdown-it/LICENSE', 'dist/markdown-it-LICENSE.txt')
+esbuild.buildSync({
+  entryPoints: ['src/diffSyntax.js'],
+  outfile: 'dist/diffSyntax.js',
+  platform: 'browser',
+  bundle: true,
+  globalName: 'reviewSyntax',
+  minify: true,
+  target: 'es2022',
+})
+fs.copyFileSync('node_modules/highlight.js/LICENSE', 'dist/highlight-LICENSE.txt')
 for (const name of ['cli', 'extension', 'model']) {
   if (!fs.existsSync('src/' + name + '.ts')) continue
   esbuild.buildSync({

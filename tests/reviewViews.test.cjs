@@ -78,7 +78,7 @@ test('Nested file navigation, pending findings and acceptance labels survive inc
   assert.equal(tree.parent(tree.comments.children[1]), tree.comments)
 })
 
-test('Renamed files use original paths for historical comments, questions and definitions', () => {
+test('Renamed files retain old threads but restrict selection and navigation to the target', () => {
   const r = review()
   const page = new DiffPage(r, file, source, false)
   const before = { first: 0, last: 1, side: 'before', column: 0, body: ' why? ' }
@@ -87,10 +87,11 @@ test('Renamed files use original paths for historical comments, questions and de
     ['before', 'after'],
   )
   const act = (type, fields = {}) => page.action({ ...before, type, ...fields }, r)
-  assert.equal(act('open').path, file)
-  assert.equal(act('definition').path, source.originalPath)
-  assert.deepEqual(act('ask').source, { path: source.originalPath, line: 1, end: 2, text: 'old\nnext' })
-  assert.equal(act('comment').comment.path, source.originalPath)
+  for (const kind of ['open', 'definition', 'ask', 'comment']) {
+    assert.throws(() => act(kind), /目标侧/)
+    const after = act(kind, { side: 'after', last: 0 })
+    assert.equal(after.path ?? after.source?.path ?? after.comment?.path, file)
+  }
   assert.equal(act('reply', { commentId: 'old' }).id, 'old')
   assert.throws(() => act('reply', { commentId: 'new' }), /讨论位置已变化/)
   r.comments[0].anchors[0].contentHash = 'outdated'
@@ -101,15 +102,15 @@ test('Renamed files use original paths for historical comments, questions and de
   assert.throws(() => act('reply', { commentId: 'old' }), /讨论位置已变化/)
 })
 
-test('Read-only snapshots allow notes but repair and merge comparisons only allow navigation', () => {
+test('Frozen targets can request worktree fixes while repair and merge previews stay read-only', () => {
   const r = review()
   r.readOnly = true
   const msg = { type: 'comment', first: 0, last: 0, side: 'after', body: 'note' }
   const snapshot = new DiffPage(r, file, source, false)
   assert.equal(snapshot.details(r).writable, true)
-  assert.equal(snapshot.details(r).fix, false)
+  assert.equal(snapshot.details(r).fix, true)
   assert.equal(snapshot.action(msg, r).comment.body, 'note')
-  assert.throws(() => snapshot.action({ ...msg, fix: true }, r), /仅支持保存评论/)
+  assert.equal(snapshot.action({ ...msg, fix: true }, r).fix, true)
   const comparison = new DiffPage(r, file, source, true)
   assert.deepEqual(comparison.details(r).comments, [])
   assert.equal(comparison.details(r).writable, false)

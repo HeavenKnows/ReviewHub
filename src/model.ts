@@ -206,6 +206,7 @@ export type Evidence = {
   tests: number[]
   warning?: string
   stale?: string[]
+  observed?: { path: string; fingerprint: string }[]
 }
 export type Task = {
   id: string

@@ -3,7 +3,7 @@ import { canContinue, latestRepairs } from './followUp'
 
 export function acceptanceQueue(review: Review, tasks: Task[]) {
   const queue = new Map<string, { task: Task; index: number; label: string }>()
-  if (review.status !== 'active' || review.readOnly) return queue
+  if (review.status !== 'active') return queue
   const latest = latestRepairs(review, tasks)
   for (const c of review.comments) {
     const found = latest.get(c.id)

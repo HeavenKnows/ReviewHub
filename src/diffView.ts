@@ -6,6 +6,8 @@ import type { DiffPage, DiffMessage } from './diffPage'
 
 type Page = {
   id: string
+  title: string
+  external?: boolean
   diff: DiffPage
   review: Review
   line?: number
@@ -16,6 +18,7 @@ type Page = {
 export class DiffView {
   private panel?: v.WebviewPanel
   private page?: Page
+  private history: Page[] = []
   private ready = false
   constructor(
     private context: v.ExtensionContext,
@@ -25,7 +28,20 @@ export class DiffView {
     return !!this.panel?.active
   }
   get path() {
-    return this.page?.diff.file
+    return this.page?.external ? undefined : this.page?.diff.file
+  }
+  get column() {
+    return this.panel?.viewColumn
+  }
+  current(diff: DiffPage) {
+    return this.page?.diff === diff
+  }
+  back(review: Review) {
+    const page = this.history.pop()
+    if (!page || !this.panel || page.diff.reviewId !== review.id) return
+    this.page = { ...page, review }
+    this.panel.title = page.title
+    this.send()
   }
   dispose() {
     this.panel?.dispose()
@@ -44,16 +60,23 @@ export class DiffView {
       type: 'diff',
       id,
       file: diff.file,
+      source: diff.source,
+      external: this.page.external,
       line,
       historical,
       task: diff.comparisonOnly,
       ...diff.data,
       ...diff.details(review),
     })
-    this.reveal(diff.file)
+    if (this.path) this.reveal(this.path)
   }
-  show(column: v.ViewColumn, title: string, page: Omit<Page, 'id'>) {
-    this.page = { id: randomUUID(), ...page }
+  show(column: v.ViewColumn, title: string, page: Omit<Page, 'id' | 'title'>) {
+    if (page.diff.source && this.page) {
+      this.history.push(this.page)
+      // Always keep the original comparison.
+      if (this.history.length > 10) this.history.splice(1, 1)
+    } else this.history = []
+    this.page = { id: randomUUID(), title, ...page }
     if (this.panel) {
       this.panel.title = title
       this.panel.reveal(this.panel.viewColumn)
@@ -61,15 +84,16 @@ export class DiffView {
       return
     }
     const assets = v.Uri.joinPath(this.context.extensionUri, 'media')
+    const dist = v.Uri.joinPath(this.context.extensionUri, 'dist')
     const panel = (this.panel = v.window.createWebviewPanel('reviewhub.diff', title, column, {
       enableScripts: true,
       enableFindWidget: true,
       retainContextWhenHidden: true,
-      localResourceRoots: [assets],
+      localResourceRoots: [assets, dist],
     }))
     const web = panel.webview
     const visible = panel.onDidChangeViewState(() => {
-      if (panel.active && this.page) this.reveal(this.page.diff.file)
+      if (panel.active && this.path) this.reveal(this.path)
     })
     const listener = web.onDidReceiveMessage(async (m) => {
       if (!m || this.panel !== panel) return
@@ -97,6 +121,7 @@ export class DiffView {
       visible.dispose()
       this.panel = undefined
       this.page = undefined
+      this.history = []
       this.ready = false
     })
     const asset = (name: string) => web.asWebviewUri(v.Uri.joinPath(assets, name))
@@ -105,7 +130,7 @@ export class DiffView {
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
     <link rel="stylesheet" href="${asset('reviewDiff.css')}"></head><body>
     <header hidden>
-      <div class="files"><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button><span id="file"></span></div>
+      <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button><span id="file"></span></div>
       <div class="tools">
         <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
         <button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><button id="mark"></button>
@@ -114,6 +139,7 @@ export class DiffView {
     <div id="loading" role="status"><span>正在加载差异…</span><button id="retry" hidden>重试</button></div>
     <div id="notice" role="status" hidden></div>
     <main tabindex="0"><div id="columns"></div><div id="rows"></div></main>
+    <script nonce="${nonce}" src="${web.asWebviewUri(v.Uri.joinPath(dist, 'diffSyntax.js'))}"></script>
     <script nonce="${nonce}" src="${asset('reviewDiff.js')}"></script></body></html>`
   }
 }

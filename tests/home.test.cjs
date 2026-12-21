@@ -154,6 +154,7 @@ function activate(t) {
   })
   return {
     f,
+    api,
     commands,
     tree,
     threads,
@@ -214,8 +215,15 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   const second = eventsFromHost.at(-1)
   assert.equal(second.file, 'src/中文.ts')
   assert.deepEqual(reveals.at(-1), ['src/中文.ts', 'src'])
-  await receive({ type: 'comment', id: second.id, first: 0, last: 1, side: 'before', body: 'base comment' })
-  assert.equal(f.rpc('comments', r.id)[0].anchors[0].status, 'historical')
+  await receive({
+    type: 'comment',
+    id: second.id,
+    first: 0,
+    side: 'after',
+    last: 0,
+    body: 'target comment',
+  })
+  assert.equal(f.rpc('comments', r.id)[0].anchors[0].status, 'exact')
   assert.equal(eventsFromHost.at(-1).type, 'done', eventsFromHost.at(-1).message)
   assert.deepEqual(messages, [])
 })
@@ -240,7 +248,7 @@ test('Diff comments preserve tree rows until a concurrent change requires a full
     [{ last: 99 }, '代码范围无效。'],
     [{ type: 'definition', column: 1 }, '列号无效。'],
     [{ body: ' ' }, '请先输入内容。'],
-    [{ side: 'before', fix: true }, '当前快照仅支持保存评论。'],
+    [{ side: 'before', fix: true }, '请在目标侧圈选或跳转。'],
     [{ type: 'reply', commentId: 'missing' }, '讨论位置已变化。'],
   ]) {
     await receive({ ...add, ...args })
@@ -287,4 +295,56 @@ test('Diff comments preserve tree rows until a concurrent change requires a full
   await receive(add)
   assert.equal(eventsFromHost.at(-1).message, '审查已变化，请刷新。')
   assert.deepEqual(messages, [])
+})
+
+test('Diff uses the same panel by default, returns to the original and honors the beside setting', async (t) => {
+  const { api, f, commands, tree, eventsFromHost, receive } = activate(t)
+  f.write('main.ts', 'int target();')
+  await commands.get('reviewhub.working')()
+  const row = tree.getChildren().find((x) => x.icon === 'files').children[0]
+  await commands.get('reviewhub.diff')(row)
+  await receive({ type: 'ready' })
+  const initial = eventsFromHost.at(-1)
+  api.Position = class {
+    constructor(line, character) {
+      this.line = line
+      this.character = character
+    }
+  }
+  api.ViewColumn = { Beside: -2 }
+  let shown
+  api.window.showTextDocument = async (u, opt) => {
+    shown = opt.viewColumn
+  }
+  const u = new api.Uri(path.join(f.repo, 'main.ts'))
+  let text = 'int target();'
+  api.workspace.openTextDocument = async () => ({
+    uri: u,
+    lineCount: 1,
+    lineAt: () => ({ text }),
+    getText: () => text,
+    validatePosition: (p) => p,
+  })
+  api.commands.executeCommand = async (name) =>
+    name === 'vscode.executeDefinitionProvider'
+      ? [{ uri: u, range: { start: { line: 0, character: 4 } } }]
+      : undefined
+  const jump = { id: initial.id, type: 'definition', side: 'after', first: 0, last: 0, column: 5 }
+  await receive(jump)
+  const source = eventsFromHost.at(-1)
+  assert.equal(source.source, true, source.message)
+  assert.equal(source.after, text)
+  assert.equal(shown, undefined)
+  await receive({ id: source.id, type: 'back' })
+  assert.equal(eventsFromHost.at(-1).id, initial.id)
+  text = 'removed'
+  await receive(jump)
+  assert.match(eventsFromHost.at(-1).message, /无法跳转/)
+  text = 'int target();'
+  const old = api.workspace.getConfiguration
+  api.workspace.getConfiguration = () => ({
+    get: (k, d) => (k === 'diffJumpTarget' ? 'beside' : old().get(k, d)),
+  })
+  await receive(jump)
+  assert.equal(shown, -2)
 })

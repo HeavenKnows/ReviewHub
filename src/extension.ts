@@ -731,7 +731,11 @@ export function activate(context: v.ExtensionContext) {
         ? data.comment
         : data.review.comments.find((c) => c.id === (write.op === 'add' ? data.commentId : write.id))
     ensure(saved, '评论已变化，请重新打开讨论。')
-    await dispatch([saved])
+    try {
+      await dispatch([saved])
+    } catch (e) {
+      void win.showWarningMessage('评论已保存。' + (e instanceof Error ? zh(e.message) : '未能派发修复。'))
+    }
   }
 
   async function applyComment(data: CommentUpdate) {
@@ -1063,6 +1067,8 @@ export function activate(context: v.ExtensionContext) {
   context.subscriptions.push(diffView)
   let diffRequest = 0
   async function jumpFromDiff(
+    page: DiffPage,
+    sourceUri: v.Uri | undefined,
     p: string,
     lines: string[],
     row: number,
@@ -1070,35 +1076,20 @@ export function activate(context: v.ExtensionContext) {
     definition: boolean,
   ) {
     const id = review().id
-    await rpc('validate', { path: p })
+    if (!sourceUri) await rpc('validate', { path: p })
     ensure(r?.id === id, '审查已切换。')
-    const doc = await ws.openTextDocument(uri(p))
+    const doc = await ws.openTextDocument(sourceUri ?? uri(p))
     const requested = lines[row]
     let line = Math.min(row, doc.lineCount - 1)
     if (doc.lineAt(line).text !== requested) {
       const live = doc.getText().split(/\r?\n/)
       const same = live.indexOf(requested)
       if (same >= 0 && same === live.lastIndexOf(requested)) line = same
-      else if (definition) {
-        const symbol =
-          (requested.slice(0, column).match(/[\w$]*$/)?.[0] ?? '') +
-          (requested.slice(column).match(/^[\w$]*/)?.[0] ?? '')
-        ensure(symbol, '该行在工作树中已变化，请选择符号。')
-        const matches =
-          (
-            await cmd.executeCommand<v.SymbolInformation[]>('vscode.executeWorkspaceSymbolProvider', symbol)
-          )?.filter((x) => x.name === symbol) ?? []
-        ensure(matches.length, '工作树的代码版本不同，未找到该符号。')
-        return showDefinitions(matches.map((x) => x.location))
-      } else void win.showInformationMessage('工作树内容与审查版本不同，已打开附近行。')
+      else if (definition) throw Error('当前工作树中没有唯一对应的代码行，无法跳转定义。')
+      else void win.showInformationMessage('工作树内容与审查版本不同，已打开附近行。')
     }
     const position = doc.validatePosition(new v.Position(line, column))
-    if (!definition) {
-      const editor = await showCode(doc.uri)
-      editor.selection = new v.Selection(position, position)
-      editor.revealRange(editor.selection, v.TextEditorRevealType.InCenter)
-      return
-    }
+    if (!definition) return showJump(page, doc.uri, new v.Range(position, position), !!sourceUri)
     const locations = await cmd.executeCommand<(v.Location | v.LocationLink)[]>(
       'vscode.executeDefinitionProvider',
       doc.uri,
@@ -1106,6 +1097,7 @@ export function activate(context: v.ExtensionContext) {
     )
     ensure(locations?.length, '未找到定义。请检查仓库所在机器的语言服务与索引。')
     return showDefinitions(
+      page,
       locations.map((loc) =>
         'targetUri' in loc
           ? new v.Location(loc.targetUri, loc.targetSelectionRange ?? loc.targetRange)
@@ -1113,7 +1105,7 @@ export function activate(context: v.ExtensionContext) {
       ),
     )
   }
-  async function showDefinitions(locations: v.Location[]) {
+  async function showDefinitions(page: DiffPage, locations: v.Location[]) {
     const target =
       locations.length === 1
         ? locations[0]
@@ -1127,14 +1119,35 @@ export function activate(context: v.ExtensionContext) {
               { title: '选择定义' },
             )
           )?.loc
-    if (target)
-      await win.showTextDocument(target.uri, {
-        viewColumn: codeColumn(),
+    if (target) await showJump(page, target.uri, target.range)
+  }
+  async function showJump(page: DiffPage, u: v.Uri, selection: v.Range, editor = false) {
+    if (!diffView.current(page)) return
+    const beside = ws.getConfiguration('reviewhub').get<string>('diffJumpTarget', 'inline') === 'beside'
+    if (editor || beside) {
+      await win.showTextDocument(u, {
+        viewColumn: beside ? v.ViewColumn.Beside : diffView.column,
         preview: true,
-        selection: target.range,
+        selection,
       })
+      return
+    }
+    const doc = await ws.openTextDocument(u)
+    if (!diffView.current(page)) return
+    const projectPath = relative(u)
+    const p = projectPath || ws.asRelativePath(u)
+    const text = doc.getText()
+    ensure(text.length <= 2 * 1024 * 1024, '文件过大，无法在差异页预览。')
+    let writable = !!projectPath && sources.has(p) && !doc.isDirty && !page.comparisonOnly
+    if (writable && review().readOnly) writable = (await rpc('snapshotSource', { path: p })) === text
+    if (!diffView.current(page)) return
+    await diff(p, {
+      line: selection.start.line + 1,
+      source: { uri: u, text, external: !projectPath, writable },
+    })
   }
   type DiffOptions = {
+    source?: { uri: v.Uri; text: string; external: boolean; writable: boolean }
     task?: Task
     line?: number
     sinceRepair?: boolean
@@ -1142,21 +1155,32 @@ export function activate(context: v.ExtensionContext) {
     override?: number
   }
   async function diff(p: string, options: DiffOptions = {}): Promise<void> {
-    const { task, line, sinceRepair = false, historical = false, override } = options
+    const { task, line, sinceRepair = false, historical = false, override, source } = options
     const current = review(),
       request = ++diffRequest
     const mark = override === undefined ? undefined : current.overrides?.[override]
-    const data: Comparison = mark
-      ? await rpc('merge.preview', { index: override, withHunks: true })
-      : await rpc('compare', { path: p, taskId: task?.id, sinceRepair })
+    const data: Comparison = source
+      ? { before: '', after: source.text, originalPath: p, hunks: [] }
+      : mark
+        ? await rpc('merge.preview', { index: override, withHunks: true })
+        : await rpc('compare', { path: p, taskId: task?.id, sinceRepair })
     if (request !== diffRequest || r?.id !== current.id) return
     const title =
-      (mark ? '覆盖 · ' + mark.target.slice(0, 8) : sinceRepair ? '修复后至当前' : task ? '修复' : '审查') +
+      (source
+        ? '源码'
+        : mark
+          ? '覆盖 · ' + mark.target.slice(0, 8)
+          : sinceRepair
+            ? '修复后至当前'
+            : task
+              ? '修复'
+              : '审查') +
       ' · ' +
       path.posix.basename(p)
-    const page = new DiffPage(current, p, data, !!task || !!mark)
+    const page = new DiffPage(current, p, data, source ? !source.writable : !!task || !!mark, !!source)
     diffView.show(codeColumn(), title, {
       diff: page,
+      external: source?.external,
       review: current,
       line,
       historical,
@@ -1164,9 +1188,12 @@ export function activate(context: v.ExtensionContext) {
         ensure(r?.id === page.reviewId, '审查已切换。')
         const action = page.action(message, r)
         switch (action.type) {
+          case 'back':
+            return diffView.back(r)
           case 'locate':
             return revealPath(p, true)
           case 'refresh':
+            if (source) return diffView.back(r)
             return diff(p, options)
           case 'file': {
             const target = nextFile(task?.changes ?? r.files, p, action.direction)
@@ -1179,7 +1206,15 @@ export function activate(context: v.ExtensionContext) {
             return command(reviewed ? 'unreviewed' : 'reviewed', { path: p })
           }
           case 'jump':
-            return jumpFromDiff(action.path, action.lines, action.first, action.column, action.definition)
+            return jumpFromDiff(
+              page,
+              source?.uri,
+              action.path,
+              action.lines,
+              action.first,
+              action.column,
+              action.definition,
+            )
           case 'ask':
             return questions.show(
               r.root,
@@ -1189,8 +1224,26 @@ export function activate(context: v.ExtensionContext) {
               action.body,
               Promise.resolve(action.preview),
             )
+          case 'thread':
+            await command(action.command, { id: action.id })
+            return
+          case 'edit':
+            return writeComment(
+              { op: 'comment.edit', id: action.id, body: action.body, revision: action.revision },
+              action.fix,
+            )
           case 'reply':
-            return writeComment({ op: 'comment.reply', id: action.id, body: action.body })
+            if (action.fix)
+              return dispatch([r.comments.find((c) => c.id === action.id)!], false, {
+                kind: 'thread',
+                text: action.body,
+              })
+            return writeComment({
+              op: 'comment.reply',
+              id: action.id,
+              body: action.body,
+              revision: action.revision,
+            })
           case 'comment': {
             const { comment } = action
             ensure(
@@ -1373,7 +1426,13 @@ export function activate(context: v.ExtensionContext) {
   async function dispatch(comments: Comment[], manual = false, followUp?: FollowUp) {
     ensure(comments.length, '没有待修复的草稿。')
     const target = review()
-    ensure(target.status === 'active' && !target.readOnly, '只有进行中的工作树审查可以修复。')
+    ensure(target.status === 'active', '审查已结束。')
+    ensure(!target.readOnly || !manual, '历史对比请使用 AI 修复工作树。')
+    const paths = new Set(comments.map((c) => latest(c).path))
+    ensure(
+      !ws.textDocuments.some((d) => d.isDirty && paths.has(relative(d.uri) ?? '')),
+      '存在未保存的修改，请先保存目标文件。',
+    )
     const ai = manual ? undefined : (projectAI.get(target) ?? (await projectAI.configure(target)))
     if (!manual && !ai) {
       ensure(!followUp, '未设置项目 AI，未发送补充意见。')
@@ -1389,6 +1448,7 @@ export function activate(context: v.ExtensionContext) {
         rpc('enqueue', {
           id: target.id,
           ids: comments.map((c) => c.id),
+          ...(target.readOnly ? { human: true, worktreeRepair: true } : {}),
           ...(followUp ? { human: true, followUp } : {}),
           expected: comments.map((c) => ({
             id: c.id,
@@ -1778,6 +1838,7 @@ export function activate(context: v.ExtensionContext) {
         revision: c.revision,
         taskId: task.id,
         snapshot: current.current,
+        observed: proof?.observed,
         confirmed,
       })
       await reload()

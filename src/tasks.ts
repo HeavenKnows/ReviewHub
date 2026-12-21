@@ -2,10 +2,12 @@ import { AI, isProvider, validModel, validEffort } from './providers'
 import { skillNames, skillPrompt } from './reviewSkills'
 import { buildEvidence } from './evidence'
 import { Reviews } from './reviews'
-import { safePath, stillMatches } from './git'
+import { safePath, stillMatches, workingEntry } from './git'
+import { relocate } from './anchors'
 import { canContinue, followTargets } from './followUp'
 import {
   Task,
+  Snapshot,
   FollowUp,
   active,
   taskSchema,
@@ -98,9 +100,15 @@ export class Tasks extends Reviews {
     expected?: { id: string; revision: number; path: string; hash: string }[],
     ai?: AI,
     followUp?: FollowUp,
+    worktreeRepair = false,
   ) {
     const r = this.review(id)
-    check(r.status === 'active' && !r.readOnly, 'Only active live reviews can dispatch')
+    check(r.status === 'active', '审查已结束。')
+    if (r.readOnly)
+      check(
+        worktreeRepair && ids?.length && expected?.length && mode !== 'manual',
+        '历史审查仅支持明确派发到当前工作树。',
+      )
     check(mode === 'manual' || isProvider(mode), 'Unknown mode')
     check(
       ai === undefined ||
@@ -120,11 +128,12 @@ export class Tasks extends Reviews {
     // Validate the target files here without scanning the entire repository twice.
     const cached = mode !== 'manual' && ids?.length && expected?.length ? this.snap(r.current) : undefined
     if (cached) this.verify(r)
-    const s =
-      cached &&
-      [...new Set(expected!.map((e) => e.path))].every(
-        (p) => cached.files[p] && !cached.files[p].skip && stillMatches(r.root, p, cached.files[p]),
-      )
+    const s: Snapshot = r.readOnly
+      ? { ...cached!, id: uid(), reason: 'repair targets', files: Object.create(null) }
+      : cached &&
+          [...new Set(expected!.map((e) => e.path))].every(
+            (p) => cached.files[p] && !cached.files[p].skip && stillMatches(r.root, p, cached.files[p]),
+          )
         ? cached
         : this.refresh(r)
     const selected = r.comments.filter(
@@ -191,7 +200,23 @@ export class Tasks extends Reviews {
       }
     let verified: typeof s | undefined
     const comments = selected.map((c) => {
-      const a = last(c)
+      let a = last(c)
+      if (r.readOnly) {
+        check(
+          a.status !== 'historical' && cached?.files[a.path]?.hash === a.contentHash,
+          '请从目标侧选择代码。',
+        )
+        if (!s.files[a.path]) {
+          const file = workingEntry(r.root, a.path, this.put, cached.files[a.path].mode)
+          check(file && !file.skip, '当前工作树中没有可修复的文件 · ' + a.path)
+          s.files[a.path] = file
+        }
+        if (s.files[a.path].hash !== a.contentHash) {
+          const moved = relocate(a, s, this.blob, cached)
+          check(followUp || moved.status === 'mapped', '选区已改变或存在多处匹配，未启动修复 · ' + a.path)
+          a = moved
+        }
+      }
       const file = s.files[a.path]
       const stale = ['outdated', 'ambiguous'].includes(a.status)
       if (stale && followUp) {
@@ -243,6 +268,7 @@ export class Tasks extends Reviews {
       }
     })
     const allowedPaths = [...new Set([...comments.map((c) => c.path), ...extra])]
+    if (r.readOnly) this.saveSnapshot(s)
     for (const p of allowedPaths) safePath(r.root, p)
     const taskId = uid()
     const payload = taskSchema.parse({
@@ -393,7 +419,8 @@ export class Tasks extends Reviews {
       unsafe = t.warnings.length > 0
       t.warnings.push('Unverified attribution. May include concurrent edits. Tests are agent-reported.')
       if (report) t.evidence = buildEvidence(t, report, before, after, this.blob)
-      this.update(r, after)
+      if (r.readOnly) this.saveSnapshot(after)
+      else this.update(r, after)
     }
     let attention = unsafe
     for (const item of t.payload.comments) {

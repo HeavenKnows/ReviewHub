@@ -5,7 +5,30 @@
   --accent: var(--vscode-textLink-foreground, #58a6ff);
   --hover: var(--vscode-toolbar-hoverBackground, #85858528);
   --bg: var(--vscode-editor-background, #202124);
-  --mono: var(--vscode-editor-font-family, monospace);
+  --mono: var(--vscode-editor-font-family, Consolas, monospace);
+  --keyword: #74baff;
+  --type: #59d5bb;
+  --func: #e6d99a;
+  --literal: #b5cea8;
+  --str: #e3a682;
+  --comment: #82af6c;
+  --meta: #cf99db;
+  --ident: #9cdcfe;
+  --green: #74c991;
+  --red: #f28b82;
+}
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --keyword: #003fba;
+  --type: #16716c;
+  --func: #755814;
+  --literal: #116542;
+  --str: #a31515;
+  --comment: #397337;
+  --meta: #85369e;
+  --ident: #12518f;
+  --green: #19753c;
+  --red: #ba2636;
 }
 * {
   box-sizing: border-box;
@@ -76,6 +99,7 @@ header {
   overflow: hidden;
 }
 #file {
+  margin-left: 7px;
   font-weight: 550;
   direction: rtl;
   text-align: left;
@@ -98,8 +122,7 @@ small,
 }
 #mark,
 .primary,
-#prevFile,
-#nextFile {
+#back {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 11%, transparent);
 }
@@ -140,7 +163,36 @@ main {
   border-bottom: 1px solid var(--border);
 }
 #columns span {
-  padding: 7px 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--dim) 5%, var(--bg));
+  white-space: pre;
+}
+#columns .origin {
+  color: var(--red);
+}
+#columns .target {
+  color: var(--green);
+}
+#number {
+  min-width: 4ch;
+  text-align: center;
+}
+.line {
+  color: var(--vscode-editorLineNumber-foreground, var(--dim));
+}
+.cell:hover .line {
+  color: var(--vscode-editorLineNumber-activeForeground, currentColor);
+}
+.cell .plus[hidden] + .line {
+  margin-left: 20px;
+}
+.cell .sign {
+  font-weight: 600;
+}
+.cell code::selection,
+.cell code span::selection {
+  background: var(--vscode-editor-selectionBackground, #264f78);
 }
 #columns span + span,
 .row > .cell + .cell {
@@ -153,16 +205,21 @@ main {
 .cell {
   display: flex;
   align-items: flex-start;
-  line-height: 22px;
+  line-height: max(20px, 1.55em);
   min-width: 0;
   font-family: var(--mono);
   font-size: var(--vscode-editor-font-size, 13px);
 }
 .cell code {
   font: inherit;
+  background: transparent !important;
+  color: inherit;
+  padding: 0 8px 0 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  padding-right: 8px;
   tab-size: 4;
   flex: 1;
   min-width: 0;
@@ -171,14 +228,19 @@ main {
   box-shadow: inset 0 0 0 100vmax #8881;
 }
 .cell.empty {
-  background: var(--vscode-diffEditor-diagonalFill, #8882);
-  opacity: 0.16;
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 4px,
+    color-mix(in srgb, var(--dim) 10%, transparent) 4px 5px
+  );
 }
 .before.changed {
   background: var(--vscode-diffEditor-removedLineBackground, #f8514925);
+  box-shadow: inset 2px 0 var(--red);
 }
 .after.changed {
   background: var(--vscode-diffEditor-insertedLineBackground, #3fb95025);
+  box-shadow: inset 2px 0 var(--green);
 }
 .hunk.current {
   box-shadow: inset 2px 0 var(--accent);
@@ -187,8 +249,7 @@ main {
 .plus,
 .sign {
   font-size: 12px;
-  line-height: 22px;
-  min-height: 22px;
+  line-height: max(20px, calc(var(--vscode-editor-font-size, 13px) * 1.55));
   padding: 0;
   text-align: center;
   user-select: none;
@@ -237,17 +298,41 @@ main {
   border-radius: 0;
   margin: 3px 0;
 }
-.keyword {
-  color: var(--vscode-symbolIcon-keywordForeground, #c586c0);
+.tok-keyword,
+.tok-built_in,
+.tok-literal,
+.tok-selector-tag {
+  color: var(--keyword);
 }
-.string {
-  color: var(--vscode-debugTokenExpression-string, #ce9178);
+.tok-type,
+.tok-class,
+.tok-name {
+  color: var(--type);
 }
-.number {
-  color: var(--vscode-debugTokenExpression-number, #b5cea8);
+.tok-title,
+.tok-section {
+  color: var(--func);
 }
-.fn {
-  color: var(--vscode-symbolIcon-functionForeground, #dcdcaa);
+.tok-meta,
+.tok-tag {
+  color: var(--meta);
+}
+.tok-comment,
+.tok-quote {
+  color: var(--comment);
+}
+.tok-string,
+.tok-regexp {
+  color: var(--str);
+}
+.tok-number {
+  color: var(--literal);
+}
+.tok-params,
+.tok-variable,
+.tok-property,
+.tok-attr {
+  color: var(--ident);
 }
 .discussion {
   max-width: 850px;
@@ -307,4 +392,96 @@ textarea {
   .actions small {
     display: none;
   }
+}
+
+/* Keep the same quiet blue thread marker in split, unified and source views. */
+.cell.commented {
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.cell.commented:not(.changed):not(.selected) {
+  background-color: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.cell .bubble {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  position: relative;
+}
+.bubble::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  clip-path: polygon(0 7%, 100% 7%, 100% 76%, 49% 76%, 21% 100%, 21% 76%, 0 76%);
+}
+.bubble::after {
+  position: absolute;
+  content: '';
+  background: var(--bg);
+  width: 8px;
+  height: 1px;
+  top: 36%;
+  box-shadow: 0 3px var(--bg);
+}
+.cell.resolved .bubble {
+  color: var(--dim);
+}
+.cell:hover .bubble {
+  background: var(--hover);
+  color: var(--accent);
+}
+.discussion {
+  width: min(860px, calc(100% - 24px));
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--vscode-editorWidget-border, var(--border));
+  border-top: 2px solid var(--vscode-focusBorder, var(--accent));
+}
+.discussion .bar {
+  padding: 4px 12px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.discussion .bar strong {
+  font-weight: 500;
+}
+.discussion .entry {
+  padding: 8px 16px;
+  border: 0;
+  margin: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+}
+.entry strong {
+  display: block;
+  color: var(--vscode-editor-foreground, inherit);
+  font-weight: 600;
+}
+.entry button {
+  font-size: 12px;
+  color: var(--accent);
+  padding: 3px 8px 3px 0;
+}
+.discussion .tabs {
+  padding: 0 12px 6px;
+}
+.discussion .tabs button {
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.discussion .tabs .on {
+  border-color: var(--accent);
+  background: transparent;
+}
+.discussion textarea {
+  display: block;
+  width: calc(100% - 24px);
+  margin: 0 12px;
+  min-height: 56px;
+  line-height: 1.5;
+  border-color: var(--vscode-input-border, var(--border));
+}
+.discussion .actions {
+  padding: 9px 12px;
 }

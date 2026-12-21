@@ -126,7 +126,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       case 'comment.get':
       case 'comment.reply': {
         if (q.op === 'comment.resolve' && q.taskId && q.human === true)
-          core.verifyAcceptance(id, q.reviewId, q.taskId, q.snapshot, q.confirmed === true)
+          core.verifyAcceptance(id, q.reviewId, q.taskId, q.snapshot, q.confirmed === true, q.observed)
         const { comment, review, previousUpdatedAt } = core.comment(
           id,
           q.op.slice(8),
@@ -157,6 +157,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
           q.expected,
           q.ai,
           q.followUp === undefined ? undefined : followUpSchema.parse(q.followUp),
+          q.human === true && q.worktreeRepair === true,
         )
       case 'tasks':
         return core.tasks(id)

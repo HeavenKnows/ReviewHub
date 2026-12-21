@@ -14,7 +14,8 @@ function button(label, handler, title = label) {
 }
 const main = document.querySelector('main'),
   rows = el('rows')
-let page,
+let painters,
+  page,
   texts,
   hunk = 0,
   unified = false,
@@ -23,6 +24,7 @@ let page,
   box,
   sending = false,
   cursor
+const positions = new Map()
 const drafts = new Map()
 const post = (type, extra = {}) => {
   if (page) api.postMessage({ id: page.id, type, ...extra })
@@ -50,7 +52,7 @@ function notice(text) {
 }
 function state() {
   const mark = el('mark')
-  mark.hidden = page.task || (!page.stale && !page.writable)
+  mark.hidden = (page.source && !page.stale) || page.task || (!page.stale && !page.writable)
   mark.textContent = page.stale ? '刷新差异' : page.reviewed ? '✓ 已审' : '标记已审'
   mark.title = page.stale ? '内容已变化，重新打开' : page.reviewed ? '改回未审' : '标记为已审'
   mark.onclick = () => post(page.stale ? 'refresh' : 'mark')
@@ -66,7 +68,10 @@ function decorate(cell) {
   const comments = matching(cell.dataset.side, +cell.dataset.line)
   cell.classList.toggle('commented', !!comments.length)
   const b = cell.firstChild
-  b.textContent = comments.length ? '●' : '+'
+  b.hidden = !comments.length && (!page.writable || cell.dataset.side === 'before')
+  b.classList.toggle('bubble', !!comments.length)
+  b.textContent = comments.length ? '' : '+'
+  cell.classList.toggle('resolved', !!comments.length && comments.every((c) => c.resolved))
   b.title = comments.length ? '查看 ' + comments.length + ' 条评论' : '点击添加评论，拖动选择多行'
 }
 function closeBox() {
@@ -112,36 +117,63 @@ function discuss(cell) {
     const entry = node('div', 'entry')
     entry.append(node('strong', '', c.author + ' · ' + c.status), node('div', 'body', c.body))
     for (const r of c.replies) entry.append(node('strong', '', r.author), node('div', 'body', r.body))
-    if (page.writable)
+    if (page.writable && side === 'after') {
+      const switchTo = (kind) => {
+        reply = c
+        mode(kind)
+      }
+      if (!c.pending) {
+        entry.append(button('编辑', () => switchTo('edit')))
+        const thread = (type) => post(type, { commentId: c.id, revision: c.revision })
+        if (c.replies.some((x) => x.author === 'AI'))
+          entry.append(button('修复差异', () => thread('linkedDiff')))
+        entry.append(
+          button(c.resolved ? '重新打开' : '标记已解决', () => thread(c.resolved ? 'reopen' : 'resolve')),
+        )
+      }
       entry.append(
         button('回复', () => {
-          reply = c.id
+          reply = c
           mode('reply')
           field.focus()
         }),
       )
+    }
     card.append(entry)
   }
   const anchor = cell.closest('.row')
   anchor.after(card)
-  if (!page.writable) return
+  if (!page.writable || side === 'before') return
   const tabs = node('div', 'tabs'),
     actions = node('div', 'actions')
   let kind, key
   const save = button('', () => submit(false))
-  const fix = button('立即修复', () => submit(true), '保存并交给 AI 修复 (Ctrl+Enter)')
+  const fix = button(
+    page.frozen ? '立即修复工作树' : '立即修复',
+    () => submit(true),
+    '保存并交给 AI 修复 (Ctrl+Enter)',
+  )
   const comment = button('评论', () => mode('comment')),
     ask = button('问 AI', () => mode('ask'))
   function mode(value) {
     kind = value
-    key = JSON.stringify([page.file, side, first, last, kind, kind === 'reply' ? reply : null])
-    field.value = drafts.get(key) || ''
+    key = JSON.stringify([
+      page.file,
+      side,
+      first,
+      last,
+      kind,
+      ['reply', 'edit'].includes(kind) ? [reply.id, reply.revision] : null,
+    ])
+    field.value = drafts.get(key) ?? (kind === 'edit' ? reply.body : '')
     field.placeholder =
       kind === 'ask' ? '输入问题，在问答详情查看回复' : kind === 'reply' ? '回复这条评论' : '写下审查意见…'
-    save.textContent = kind === 'ask' ? '发送问题' : kind === 'reply' ? '回复' : '保存评论'
-    comment.classList.toggle('on', kind === 'comment')
+    save.textContent =
+      kind === 'edit' ? '保存修改' : kind === 'ask' ? '发送问题' : kind === 'reply' ? '回复' : '保存评论'
+    comment.classList.toggle('on', kind !== 'ask')
     ask.classList.toggle('on', kind === 'ask')
-    fix.hidden = kind !== 'comment' || !page.fix || side === 'before'
+    fix.hidden = kind === 'ask' || !page.fix || (kind !== 'comment' && !reply.continuable)
+    fix.textContent = (kind === 'reply' ? '回复并修复' : '立即修复') + (page.frozen ? '工作树' : '')
     field.focus({ preventScroll: true })
   }
   function submit(immediate) {
@@ -149,7 +181,15 @@ function discuss(cell) {
     sending = true
     field.disabled = true
     box.sent = key
-    post(kind, { side, first, last, body: field.value, fix: immediate, commentId: reply })
+    post(kind, {
+      side,
+      first,
+      last,
+      body: field.value,
+      fix: immediate,
+      commentId: reply?.id,
+      revision: reply?.revision,
+    })
   }
   field.rows = 3
   field.oninput = () => drafts.set(key, field.value)
@@ -161,29 +201,18 @@ function discuss(cell) {
   }
   tabs.append(comment, ask)
   save.className = 'primary'
-  actions.append(node('small', '', 'Enter 发送 · Shift+Enter 换行'), fix, save)
+  actions.append(
+    node('small', '', 'Enter 保存 · Shift+Enter 换行 · Ctrl+Enter 修复'),
+    button('取消', closeBox),
+    fix,
+    save,
+  )
   card.append(tabs, field, actions)
-  mode('comment')
+  if (comments.length === 1 && first === last) {
+    reply = comments[0]
+    mode('reply')
+  } else mode('comment')
   card.scrollIntoView({ block: 'nearest' })
-}
-function codeLine(text) {
-  const code = node('code', '')
-  const rx =
-    /(\/\/.*|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|(\b(?:if|else|def|class|struct|namespace|void|int|var|bool|char|auto|function|return|static|public|private|protected|const|let|local|for|while|switch|case|enum|true|false|async|await|try|catch|new|delete|nil|null|this|import|from|export|fn|end|then|do|break|continue|in|not|or|and|type|interface|using|include|throw|virtual|override|template|typename|unsigned|long|float|double|size_t)\b)|(\b\d+(?:\.\d+)?\b)|(\b\w+(?=\s*\())/g
-  if (text.length > 2000) {
-    code.textContent = text
-    return code
-  }
-  let at = 0
-  for (const m of text.matchAll(rx)) {
-    code.append(
-      text.slice(at, m.index),
-      node('span', m[1] ? 'muted' : m[2] ? 'string' : m[3] ? 'keyword' : m[4] ? 'number' : 'fn', m[0]),
-    )
-    at = m.index + m[0].length
-  }
-  code.append(text.slice(at))
-  return code
 }
 function cell(side, n, changed) {
   const c = node('div', 'cell ' + side)
@@ -194,10 +223,11 @@ function cell(side, n, changed) {
   c.dataset.side = side
   c.dataset.line = n
   if (changed) c.classList.add('changed')
+  const old = side === 'before'
   const add = button('+', () => {})
   add.className = 'plus'
   add.onclick = (e) => {
-    if (!e.detail && !sending) {
+    if ((!e.detail || old || !page.writable) && !sending && !add.hidden) {
       closeBox()
       selected = { side, first: n, last: n }
       paint()
@@ -205,23 +235,29 @@ function cell(side, n, changed) {
     }
   }
   add.onpointerdown = (e) => {
-    if (e.button !== 0 || sending) return
+    if (old || !page.writable || e.button !== 0 || sending) return
     e.preventDefault()
     closeBox()
     drag = { side, from: n }
     select(c)
   }
   c.onpointerenter = () => select(c)
-  const num = button(
-    String(n + 1),
-    () => post('open', { side, first: n, last: n, column: 0 }),
-    '打开工作树对应行',
-  )
+  const num =
+    old || page.source
+      ? node('span', 'line', String(n + 1))
+      : button(
+          String(n + 1),
+          () => post('open', { side, first: n, last: n, column: 0 }),
+          '打开工作树对应行',
+        )
   num.className = 'line'
-  const code = codeLine(texts[side][n] ?? '')
+  const code = node('code', '')
+  if (painters[side]) painters[side](code, n)
+  else code.textContent = texts[side][n] ?? ''
   code.onclick = (e) => {
     if (sending) return
     closeBox()
+    if (old) return
     cursor = { side, first: n, last: n, column: 0 }
     const group = c.closest('[data-hunk]')
     if (group) highlight(+group.dataset.hunk, false)
@@ -249,8 +285,8 @@ window.addEventListener('pointercancel', () => {
 })
 function row(a, b, changed) {
   const r = node('div', 'row')
-  if (!unified || b === null) r.append(cell('before', a, changed))
-  if (!unified || b !== null) r.append(cell('after', b, changed))
+  if ((!unified && !page.source) || b === null) r.append(cell('before', a, changed))
+  if ((!unified && !page.source) || b !== null) r.append(cell('after', b, changed))
   return r
 }
 function segment(parent, a, b, count, oldCount, changed) {
@@ -308,7 +344,7 @@ function highlight(i, scroll = true) {
   target.classList.add('current')
   el('number').textContent = hunk + 1 + ' / ' + groups.length
   if (scroll) {
-    const anchor = target.querySelector('.after[data-line]') || target.querySelector('[data-line]')
+    const anchor = target.querySelector('.after[data-line]')
     if (anchor)
       cursor = {
         side: anchor.dataset.side,
@@ -322,12 +358,22 @@ function highlight(i, scroll = true) {
 function render() {
   closeBox()
   const fragment = document.createDocumentFragment()
-  main.classList.toggle('unified', unified)
+  main.classList.toggle('unified', unified || !!page.source)
   el('layout').textContent = unified ? '双栏' : '单栏'
+  const removed = page.hunks.reduce((sum, h) => sum + h.oldCount, 0)
+  const added = page.hunks.reduce((sum, h) => sum + h.count, 0)
+  const left = node(
+    'span',
+    'origin',
+    '原始  −' + removed + (page.originalPath !== page.file ? '   ' + page.originalPath : ''),
+  )
+  const right = node('span', 'target', '目标  +' + added)
   el('columns').replaceChildren(
-    ...(unified
-      ? [node('span', '', '原始 −  /  目标 +')]
-      : [node('span', '', '原始 · ' + page.originalPath), node('span', '', '目标 · ' + page.file)]),
+    ...(page.source
+      ? [node('span', '', '工作树源码 · ' + (page.writable ? '可评论' : '只读'))]
+      : unified
+        ? [node('span', '', '原始  −' + removed + '    目标  +' + added)]
+        : [left, right]),
   )
   let a = 0,
     b = 0
@@ -352,7 +398,8 @@ function render() {
     if (c) {
       const group = c.closest('[data-hunk]')
       if (group) highlight(+group.dataset.hunk, false)
-      cursor = { side: c.dataset.side, first: page.line - 1, last: page.line - 1, column: 0 }
+      if (c.dataset.side === 'after')
+        cursor = { side: c.dataset.side, first: page.line - 1, last: page.line - 1, column: 0 }
       c.scrollIntoView({ block: 'center' })
       c.classList.add('selected')
       if (matching(c.dataset.side, +c.dataset.line).length) {
@@ -362,6 +409,7 @@ function render() {
     }
   }
 }
+el('back').onclick = () => post('back')
 el('prev').onclick = () => highlight(hunk - 1)
 el('next').onclick = () => highlight(hunk + 1)
 el('layout').onclick = () => {
@@ -380,6 +428,13 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (e.target.tagName === 'TEXTAREA') return
+  if (page.source) {
+    if (e.altKey && e.key === 'ArrowLeft') {
+      e.preventDefault()
+      post('back')
+    }
+    return
+  }
   if (e.key === 'F7') {
     e.preventDefault()
     highlight(hunk + (e.shiftKey ? -1 : 1))
@@ -393,7 +448,19 @@ function display(m) {
   el('loading').hidden = true
   document.querySelector('header').hidden = false
   main.hidden = false
+  if (page && m.source) {
+    positions.set(page.id, { scroll: main.scrollTop, hunk, cursor })
+    if (positions.size > 12) positions.delete(positions.keys().next().value)
+  }
+  const saved = positions.get(m.id)
+  if (!m.source) positions.clear()
   page = m
+  for (const id of ['prevFile', 'nextFile', 'prev', 'next', 'number', 'layout'])
+    el(id).hidden = !!page.source
+  el('back').hidden = !page.source
+  el('open').textContent = page.source ? '在编辑器打开' : '源码'
+  el('open').disabled = !page.after
+  el('locate').hidden = !!page.external
   // Unchanged lines only have a target cell in unified mode.
   if (page.historical && page.line) unified = false
   hunk = 0
@@ -401,16 +468,26 @@ function display(m) {
   sending = false
   notice('')
   texts = {}
+  painters = {}
   for (const side of ['before', 'after']) {
     const text = m[side]
     texts[side] = text ? text.split(/\r?\n/) : []
     if (text.endsWith('\n')) texts[side].pop()
+    painters[side] = window.reviewSyntax?.paint(
+      side === 'before' ? page.originalPath : page.file,
+      texts[side],
+    )
   }
   cursor = { side: 'after', first: 0, last: 0, column: 0 }
   el('file').textContent = m.file
   el('file').title = m.file
   render()
   state()
+  if (saved) {
+    highlight(saved.hunk, false)
+    main.scrollTop = saved.scroll
+    cursor = saved.cursor
+  }
 }
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'diff') {
@@ -431,9 +508,10 @@ window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'error') {
     notice(m.message)
     sending = false
-    if (box) box.querySelector('textarea').disabled = false
+    const field = box?.querySelector('textarea')
+    if (field) field.disabled = false
   }
-  if (m.type === 'done' && ['comment', 'reply', 'ask'].includes(m.action)) {
+  if (m.type === 'done' && ['comment', 'reply', 'ask', 'edit', 'resolve', 'reopen'].includes(m.action)) {
     sending = false
     if (box?.sent) drafts.delete(box.sent)
     closeBox()

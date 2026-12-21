@@ -198,7 +198,7 @@ export class ReviewTree {
       r.comments.filter((c) => !c.ai?.pending).map((c) => this.commentItem(c)),
     )
     if (queue.size) this.comments.detail = queue.size + ' 条待核对'
-    if (r.status === 'active' && !r.readOnly) this.comments.viewKind = 'commentsGroup'
+    if (r.status === 'active') this.comments.viewKind = 'commentsGroup'
     this.rows = [
       ...settings,
       ...(!r.readOnly && r.status === 'active'
@@ -259,7 +259,7 @@ export class ReviewTree {
         action: 'comments',
         viewKind: c.ai?.pending
           ? 'aiPending'
-          : r.status === 'active' && !r.readOnly && dispatchable(c)
+          : r.status === 'active' && dispatchable(c)
             ? c.ai
               ? 'aiDraft'
               : 'draft'

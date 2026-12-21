@@ -511,6 +511,22 @@ export function isSource(root: string, p: string) {
     ':(literal)' + p,
   ]).includes(p)
 }
+// Read only the paths referenced by a frozen comparison's repair. Never
+// substitute the reviewed revision for the actual file on disk.
+export function workingEntry(root: string, p: string, put: Put, mode?: string) {
+  const file = safePath(root, p)
+  const st = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!st) return
+  check(st.isFile() && st.size <= maxSize, '无法读取工作树文件 · ' + p)
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+  try {
+    const currentMode =
+      process.platform === 'win32' ? mode || '100644' : st.mode & 0o111 ? '100755' : '100644'
+    return entry(fs.readFileSync(fd), currentMode, put)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
 export function stillMatches(root: string, p: string, expected?: Entry) {
   const file = safePath(root, p)
   const st = fs.lstatSync(file, { throwIfNoEntry: false })

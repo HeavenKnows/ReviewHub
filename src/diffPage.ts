@@ -1,11 +1,13 @@
 import { check, hash, last as latest, type Review } from './model'
 import { zh } from './labels'
 import { preview } from './sourcePreview'
+import { canContinue } from './followUp'
 
 type Part = { index: number; oldIndex: number; count: number; oldCount: number }
 export type Comparison = { before: string; after: string; originalPath: string; hunks: Part[] }
 type Selection = { side: 'before' | 'after'; first: number; last: number }
 export type DiffMessage =
+  | { type: 'back' }
   | { type: 'locate' }
   | { type: 'refresh' }
   | { type: 'mark' }
@@ -13,7 +15,14 @@ export type DiffMessage =
   | (Selection & { type: 'open'; column: number })
   | (Selection & { type: 'definition'; column: number })
   | (Selection & { type: 'ask'; body: string })
-  | (Selection & { type: 'reply'; body: string; commentId: string })
+  | (Selection & {
+      type: 'reply' | 'edit'
+      body: string
+      commentId: string
+      revision?: number
+      fix?: boolean
+    })
+  | { type: 'resolve' | 'reopen' | 'linkedDiff'; commentId: string; revision: number }
   | (Selection & { type: 'comment'; body: string; fix?: boolean })
 
 // A page remains tied to the exact pair of texts used to render it. Use the
@@ -28,6 +37,7 @@ export class DiffPage {
     readonly file: string,
     readonly data: Comparison,
     readonly comparisonOnly: boolean,
+    readonly source = false,
   ) {
     this.reviewId = review.id
     this.version = review.current
@@ -49,39 +59,64 @@ export class DiffPage {
           return [
             {
               id: c.id,
+              revision: c.revision,
+              resolved: c.status === 'resolved',
+              pending: !!c.ai?.pending,
+              continuable: canContinue(c),
               side,
               first: a.range.startLine,
-              last: a.range.endLine,
+              last: Math.max(a.range.startLine, a.range.endLine - Number(a.range.endColumn === 0)),
               author: c.ai ? 'AI 初审' : '我',
               body: c.body,
-              status: zh(c.status),
+              status: c.ai?.pending ? 'AI 待确认' : zh(c.status),
               replies: c.replies.map((reply) => ({
                 author: reply.author === 'human' ? '我' : 'AI',
-                body: reply.body,
+                body:
+                  reply.author === 'agent'
+                    ? reply.body.replace(
+                        /^(fixed|partial|blocked|not_addressed) · /,
+                        (_, key) => zh(key) + ' · ',
+                      )
+                    : reply.body,
               })),
             },
           ]
         })
-    const stale = !this.comparisonOnly && (r.current !== this.version || !file)
+    const stale = !this.comparisonOnly && (r.current !== this.version || (!file && !this.source))
     const writable = !stale && !this.comparisonOnly && r.status === 'active'
     return {
       comments,
       stale,
       writable,
-      fix: writable && !r.readOnly,
+      fix: writable,
+      frozen: r.readOnly,
       reviewed: file?.progress === 'reviewed',
     }
   }
 
   action(m: DiffMessage, r: Review) {
     const current = !this.comparisonOnly && r.current === this.version
-    if (m.type === 'locate' || m.type === 'refresh') return { type: m.type } as const
+    if (m.type === 'back' || m.type === 'locate' || m.type === 'refresh') return { type: m.type } as const
     if (m.type === 'file') return { type: m.type, direction: m.direction === -1 ? -1 : 1 } as const
     if (m.type === 'mark') {
       check(current, '审查已变化，请刷新。')
       return { type: m.type } as const
     }
+    if (!('side' in m)) {
+      const c = this.details(r).comments.find((x) => x.id === m.commentId && x.side === 'after')
+      check(
+        current &&
+          r.status === 'active' &&
+          c &&
+          !c.pending &&
+          c.revision === m.revision &&
+          ['resolve', 'reopen', 'linkedDiff'].includes(m.type),
+        '评论已变化，请刷新。',
+      )
+      return { type: 'thread', command: m.type, id: c.id } as const
+    }
     const side = m.side === 'before' ? 'before' : 'after'
+    if (side === 'before') check(m.type === 'reply', '请在目标侧圈选或跳转。')
     const file = this.path(side)
     const lines = this.data[side].split(/\r?\n/)
     const { first, last } = m
@@ -119,14 +154,22 @@ export class DiffPage {
       } as const
     }
     const digest = this.hashes[side]
-    if (m.type === 'reply') {
+    if (m.type === 'reply' || m.type === 'edit') {
       const comment = r.comments.find((c) => c.id === m.commentId)
       const anchor = comment && latest(comment)
-      check(comment && anchor?.path === file && anchor.contentHash === digest, '讨论位置已变化。')
-      return { type: 'reply', id: comment.id, body } as const
+      check(
+        comment &&
+          anchor?.path === file &&
+          anchor.contentHash === digest &&
+          (anchor.status === 'historical') === (side === 'before') &&
+          (m.revision === undefined || m.revision === comment.revision),
+        '讨论位置已变化。',
+      )
+      check(!m.fix || canContinue(comment), '当前评论无法继续修复。')
+      return { type: m.type, id: comment.id, body, revision: comment.revision, fix: m.fix } as const
     }
     const historical = side === 'before'
-    check(m.type === 'comment' && (!m.fix || (!historical && !r.readOnly)), '当前快照仅支持保存评论。')
+    check(m.type === 'comment' && (!m.fix || !historical), '原始侧仅支持查看历史评论。')
     // Selecting a blank line captures its newline, when present.
     const blank = !selected.length && last + 1 < lines.length
     return {

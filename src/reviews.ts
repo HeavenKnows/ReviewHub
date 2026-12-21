@@ -98,6 +98,7 @@ export class Reviews extends Store {
     if (!r.submodules && !Object.values(s.files).some((e) => e.mode === '160000')) return s
     const base = this.snap(r.base)
     const { modules, grew } = expandSubmodules(r.root, base, s, r.scopes, true, this.put)
+    if (r.readOnly) return s
     r.submodules = modules
     if (grew) r.base = this.saveSnapshot({ ...base, id: uid() })
     return s
@@ -273,10 +274,30 @@ export class Reviews extends Store {
     // Navigation can reach any supported repository source, even outside the review.
     const sources = includeSources ? Object.keys(files).filter((p) => !files[p].skip) : undefined
     const tasks = this.tasks(id)
+    const disk = new Map<string, string>()
+    function changedOnDisk(file: { path: string; fingerprint: string }) {
+      if (!disk.has(file.path)) {
+        try {
+          disk.set(
+            file.path,
+            fingerprint(git.workingEntry(r.root, file.path, () => {}, file.fingerprint.split(':')[0])),
+          )
+        } catch {
+          disk.set(file.path, 'unavailable')
+        }
+      }
+      return disk.get(file.path) !== file.fingerprint
+    }
     for (const task of tasks)
       for (const proof of Object.values(task.evidence ?? {})) {
-        const changed = proof.files.filter((f) => fingerprint(files[f.path]) !== f.fingerprint)
-        if (changed.length) proof.stale = changed.map((f) => f.path)
+        const changed = proof.files.filter((f) =>
+          r.readOnly ? changedOnDisk(f) : fingerprint(files[f.path]) !== f.fingerprint,
+        )
+        if (changed.length) {
+          proof.stale = changed.map((f) => f.path)
+          if (r.readOnly)
+            proof.observed = changed.map((f) => ({ path: f.path, fingerprint: disk.get(f.path)! }))
+        }
       }
     return { review: r, tasks, head, sources }
   }
@@ -422,7 +443,14 @@ export class Reviews extends Store {
     const r = this.review(String(row.id))
     return { r, c: r.comments.find((c) => c.id === id)! }
   }
-  verifyAcceptance(id: string, reviewId: string, taskId: string, snapshot: string, confirmed: boolean) {
+  verifyAcceptance(
+    id: string,
+    reviewId: string,
+    taskId: string,
+    snapshot: string,
+    confirmed: boolean,
+    observed?: { path: string; fingerprint: string }[],
+  ) {
     const { r, c } = this.owner(id, reviewId)
     check(
       r.current === snapshot && ['draft', 'ready_for_review'].includes(c.status),
@@ -436,7 +464,7 @@ export class Reviews extends Store {
         task.report?.comments.some((x) => x.commentId === id && x.revision === c.revision),
       '修复轮次已变化，请重新验收。',
     )
-    const current = this.snap(r.current),
+    const current = this.snap(r.readOnly && task.after ? task.after : r.current),
       proof = task.evidence?.[id]
     const files = proof?.files ?? [{ path: last(c).path, fingerprint: '' }]
     check(
@@ -449,7 +477,16 @@ export class Reviews extends Store {
     )
     for (const f of files)
       check(
-        git.stillMatches(r.root, f.path, current.files[f.path]),
+        git.stillMatches(r.root, f.path, current.files[f.path]) ||
+          (r.readOnly &&
+            confirmed &&
+            Array.isArray(observed) &&
+            observed.some(
+              (x) =>
+                x.path === f.path &&
+                x.fingerprint ===
+                  fingerprint(git.workingEntry(r.root, f.path, () => {}, current.files[f.path]?.mode)),
+            )),
         '文件已变化，请刷新快照后重新验收 · ' + f.path,
       )
   }
@@ -485,6 +522,11 @@ export class Reviews extends Store {
     )
     const a = this.snap(t ? (sinceRepair ? t.after! : t.payload.beforeSnapshotId) : r.base),
       b = this.snap(t && !sinceRepair ? t.after! : r.current)
+    if (sinceRepair && r.readOnly) {
+      const entry = git.workingEntry(r.root, p, this.put, a.files[p]?.mode)
+      if (entry) b.files[p] = entry
+      else delete b.files[p]
+    }
     const read = (s: Snapshot, p: string) => {
       const e = s.files[p]
       check(!e?.skip, 'Unsupported content')

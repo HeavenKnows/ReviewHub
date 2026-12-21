@@ -232,7 +232,7 @@ export class FixChat implements v.Disposable {
       return turn
     })
     for (const t of turns) if (t.end) this.live.delete(t.id)
-    const writable = r.status === 'active' && !r.readOnly
+    const writable = r.status === 'active'
     if (!this.focus && writable === this.writable && JSON.stringify(turns) === JSON.stringify(this.turns))
       return
     this.turns = turns

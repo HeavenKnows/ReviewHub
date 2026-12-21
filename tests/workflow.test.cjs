@@ -129,6 +129,44 @@ else{
         assert.doesNotMatch(JSON.stringify(done.events), /secret/)
       }
       assert.ok(f.rpc('state', r.id).review.comments.every((c) => c.status === 'ready_for_review'))
+      if (provider === 'codebuddy') {
+        // This fixture runs on all three systems and never calls an installed AI.
+        f.git('add', file)
+        const frozen = f.create([{ kind: 'staged' }])
+        const c = f.comment(frozen, 'repair from frozen comparison')
+        const original = f.rpc('compare', frozen.id, { path: file })
+        const hash = c.anchors[0].contentHash
+        const options = {
+          ids: [c.id],
+          mode: provider,
+          ai,
+          human: true,
+          worktreeRepair: true,
+          expected: [{ id: c.id, path: file, revision: c.revision, hash }],
+        }
+        assert.throws(() => f.rpc('enqueue', frozen.id, { ...options, worktreeRepair: false }))
+        f.write(file, 'interface removed\n')
+        assert.throws(() => f.rpc('enqueue', frozen.id, options))
+        f.write(file, '// inserted line\n' + original.after)
+        const task = f.rpc('enqueue', frozen.id, options)
+        assert.equal(task.payload.comments[0].range.startLine, 1)
+        const done = f.rpc('task.run', task.id)
+        assert.equal(done.state, 'succeeded', JSON.stringify(done.warnings))
+        assert.deepEqual(f.rpc('compare', frozen.id, { path: file }), original)
+        const state = f.rpc('state', frozen.id)
+        assert.equal(state.review.current, frozen.current)
+        assert.equal(state.review.comments[0].anchors[0].range.startLine, 0)
+        assert.equal(state.tasks[0].evidence[c.id].stale, undefined)
+        assert.match(f.rpc('compare', frozen.id, { taskId: task.id, path: 'main.ts' }).after, /test/)
+        f.rpc('comment.resolve', c.id, {
+          reviewId: frozen.id,
+          taskId: task.id,
+          revision: c.revision,
+          snapshot: frozen.current,
+          human: true,
+        })
+        assert.equal(f.rpc('comments', frozen.id)[0].status, 'resolved')
+      }
     },
   )
 test('Report prompt uses status and replies without attaching source text or workspace location', (t) => {

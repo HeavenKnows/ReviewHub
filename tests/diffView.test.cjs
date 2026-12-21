@@ -5,7 +5,7 @@ const path = require('node:path')
 const fixture = require('./fixture.cjs')
 const read = (p) => fs.readFileSync(p, 'utf8')
 if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
-  test('ReviewHub Diff opens from ready, displays real commit changes, navigates and accepts comments on both sides', (t) => {
+  test('ReviewHub Diff opens from ready, displays real commit changes, highlights syntax and limits actions to target lines', (t) => {
     const f = fixture()
     t.after(f.cleanup)
     const html = path.join(f.dir, 'test.html')
@@ -23,7 +23,7 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
     const initial = { type: 'diff', id: 'initial', comments: [], file, writable: true, ...comparison }
     fs.writeFileSync(
       html,
-      `<!doctype html><html><meta charset="utf-8"><style>${read('media/reviewDiff.css')}</style><body>${body}
+      `<!doctype html><html><meta charset="utf-8"><style>code{background:#444;padding:3px;color:white;border-radius:3px}${read('media/reviewDiff.css')}</style><body>${body}
   <script>
   const sent=[], errors=[]
   window.addEventListener('error',e=>{ errors.push(e.message);document.documentElement.dataset.error=e.message })
@@ -33,11 +33,17 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
     if(m.type==='ready')queueMicrotask(()=>send(${JSON.stringify(initial)}))
   }}}
   </script>
+  <script src="${require('node:url').pathToFileURL(path.resolve('dist/diffSyntax.js')).href}"></script>
   <script>${read('media/reviewDiff.js')}</script><script>
-  const check=value=>{if(!value)throw Error('check failed')}
+  let checkNumber=0; const check=value=>{checkNumber++;if(!value)throw Error('check failed '+checkNumber)}
   check(!errors.length && sent.length===1 && sent[0].type==='ready')
   check(el('loading').hidden && el('file').textContent==='src/event_api.hpp')
   check(document.querySelectorAll('.after.changed').length===3)
+  check(getComputedStyle(document.querySelector('.after code')).backgroundColor==='rgba(0, 0, 0, 0)')
+  check(document.querySelector('.tok-meta,.tok-keyword') && document.querySelector('.tok-title'))
+  check(document.querySelector('.before .plus').hidden && !document.querySelector('.before button.line'))
+  document.querySelector('.before .plus').click()
+  check(!document.querySelector('.discussion'))
   check(document.querySelector('.after.changed code').innerText==='int first();')
   check(document.querySelector('.after.changed').getBoundingClientRect().height>0)
   check(el('prev').innerText==='↑ 上一处' && el('next').innerText==='下一处 ↓')
@@ -57,11 +63,11 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
   field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))
   check(sent.at(-1).type==='comment' && sent.at(-1).first===0 && sent.at(-1).last===1 && sent.at(-1).side==='after')
   send({type:'done',id:'r',action:'comment'})
-  document.querySelector('.before .plus').click()
+  document.querySelector('.after .plus').click()
   document.querySelector('.tabs button:last-child').click()
   document.querySelector('textarea').value='why?'
   document.querySelector('.primary').click()
-  check(sent.at(-1).type==='ask' && sent.at(-1).side==='before')
+  check(sent.at(-1).type==='ask' && sent.at(-1).side==='after')
   send({type:'done',id:'r',action:'ask'})
   el('nextFile').click()
   check(sent.at(-1).type==='file' && sent.at(-1).direction===1)
@@ -76,6 +82,16 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
   check(sent.at(-1).side==='after' && sent.at(-1).first===300)
   send({...big,comments:[],historical:true})
   check(document.querySelector('.before.selected')?.dataset.line==='300')
+  send({type:'diff',id:'src',source:true,line:1,file:'demo.lua',originalPath:'demo.lua',before:'',after:'local x = 1 -- test',hunks:[],writable:true,comments:[],frozen:true,fix:true})
+  check(!el('back').hidden && el('next').hidden && document.querySelectorAll('.cell').length===1)
+  check(document.querySelector('.tok-comment')?.textContent==='-- test')
+  document.querySelector('.plus').click()
+  const input=document.querySelector('textarea')
+  input.value='fix'
+  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true}))
+  check(sent.at(-1).type==='comment' && sent.at(-1).fix)
+  el('back').click()
+  check(sent.at(-1).type==='back')
   check(!errors.length)
   document.documentElement.dataset.test='pass'
   </script></body></html>`,
