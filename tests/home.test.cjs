@@ -155,9 +155,22 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   session.selection = []
   await commands.get('reviewhub.diff')(files()[0])
   assert.deepEqual(messages, [])
-  await receive({ type: 'ready' })
+  // The webview must initiate the exchange without knowing a page ID.
+  assert.equal(eventsFromHost.length, 0)
+  const sent = []
+  const element = () => ({ firstElementChild: {} })
+  require('node:vm').runInNewContext(fs.readFileSync('media/reviewDiff.js', 'utf8'), {
+    acquireVsCodeApi: () => ({ postMessage: (message) => sent.push(message) }),
+    document: { querySelector: element, getElementById: element },
+    window: { addEventListener: noop },
+    setTimeout: noop,
+    clearTimeout: noop,
+  })
+  assert.deepEqual(structuredClone(sent), [{ type: 'ready' }])
+  await receive(sent[0])
   const first = eventsFromHost.at(-1)
   assert.equal(first.file, 'main.ts')
+  assert.equal(first.after, 'local change')
   await receive({ type: 'file', id: first.id, direction: 1 })
   const second = eventsFromHost.at(-1)
   assert.equal(second.file, 'src/中文.ts')

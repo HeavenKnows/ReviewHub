@@ -183,13 +183,14 @@ export class DiffView {
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
     <link rel="stylesheet" href="${asset('reviewDiff.css')}"></head><body>
-    <header>
-      <div class="files"><button id="prevFile" title="上一个文件 (Alt+↑)">‹</button><span id="file"></span><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
+    <header hidden>
+      <div class="files"><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button><span id="file"></span></div>
       <div class="tools">
-        <button id="prev" title="上一处改动 (Shift+F7)">↑</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
+        <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
         <button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><button id="mark"></button>
       </div>
     </header>
+    <div id="loading" role="status"><span>正在加载差异…</span><button id="retry" hidden>重试</button></div>
     <div id="notice" role="status" hidden></div>
     <main tabindex="0"><div id="columns"></div><div id="rows"></div></main>
     <script nonce="${nonce}" src="${asset('reviewDiff.js')}"></script></body></html>`

@@ -70,7 +70,8 @@ exports.run = async () => {
   assert.equal(v.window.activeTextEditor.selection.start.line, 1)
   await exec('reviewhub.linkedDiff', { id: process.env.RH_TEST_EXTRA })
   await pause(300)
-  assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputTextDiff)
+  assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputWebview)
+  await exec('workbench.action.closeActiveEditor')
   await exec('reviewhub.comments', { id: process.env.RH_TEST_EXTRA })
   await exec('reviewhub.resolveNext', { id: process.env.RH_TEST_EXTRA })
   const ed = v.window.activeTextEditor

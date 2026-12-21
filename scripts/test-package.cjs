@@ -5,6 +5,15 @@ const assert = require('node:assert/strict')
 const fixture = require('../tests/fixture.cjs')()
 const { env, dir, repo } = fixture
 try {
+  if (process.platform === 'linux') {
+    for (const asset of ['media/reviewDiff.js', 'media/reviewDiff.css', 'dist/extension.js']) {
+      const packaged = execFileSync('unzip', ['-p', 'reviewhub.vsix', 'extension/' + asset], {
+        maxBuffer: 8 * 1024 * 1024,
+      })
+      assert.ok(packaged.equals(readFileSync(asset)), 'VSIX asset mismatch: ' + asset)
+    }
+    console.log('VSIX contains the tested Diff scripts and styles')
+  }
   const archive = path.resolve('reviewhub-server-' + require('../package.json').version + '.tgz')
   // Let Node handle Unicode paths instead of passing them to Windows tar.
   execFileSync('tar', ['-xzf', '-'], { cwd: dir, input: readFileSync(archive) })

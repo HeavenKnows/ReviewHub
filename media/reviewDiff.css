@@ -10,6 +10,9 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
   padding: 0;
@@ -63,7 +66,8 @@ header {
 }
 .files {
   flex: 1;
-  min-width: min(220px, 100%);
+  min-width: min(340px, 100%);
+  overflow: auto;
 }
 #file,
 #columns span {
@@ -94,6 +98,7 @@ small,
 }
 #mark,
 .primary,
+#prevFile,
 #nextFile {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 11%, transparent);
@@ -103,8 +108,15 @@ small,
   background: var(--vscode-button-background, #2873bd);
   color: var(--vscode-button-foreground, white);
 }
+#loading,
 #notice {
   padding: 8px 14px;
+}
+#retry {
+  margin-left: 8px;
+  color: var(--accent);
+}
+#notice {
   color: var(--vscode-editorWarning-foreground, #efbd5e);
 }
 main {

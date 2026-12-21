@@ -24,7 +24,26 @@ let page,
   sending = false,
   cursor
 const drafts = new Map()
-const post = (type, extra = {}) => api.postMessage({ id: page.id, type, ...extra })
+const post = (type, extra = {}) => {
+  if (page) api.postMessage({ id: page.id, type, ...extra })
+}
+let loadingTimer
+function loadError(message) {
+  page = drag = undefined
+  document.querySelector('header').hidden = true
+  main.hidden = true
+  el('loading').hidden = false
+  el('loading').firstElementChild.textContent = message
+  el('retry').hidden = false
+}
+function requestDiff() {
+  el('loading').firstElementChild.textContent = '正在加载差异…'
+  el('retry').hidden = true
+  clearTimeout(loadingTimer)
+  loadingTimer = setTimeout(() => loadError('未收到差异数据，请重试。'), 10000)
+  // Only the host's first response supplies the page ID.
+  api.postMessage({ type: 'ready' })
+}
 function notice(text) {
   el('notice').hidden = !text
   el('notice').textContent = text || ''
@@ -354,6 +373,7 @@ el('nextFile').onclick = () => post('file', { direction: 1 })
 el('locate').onclick = () => post('locate')
 el('open').onclick = () => post('open', cursor)
 window.addEventListener('keydown', (e) => {
+  if (!page) return
   if (e.key === 'Escape' && !sending) {
     closeBox()
     main.focus()
@@ -369,29 +389,41 @@ window.addEventListener('keydown', (e) => {
     post('file', { direction: e.key === 'ArrowUp' ? -1 : 1 })
   }
 })
+function display(m) {
+  el('loading').hidden = true
+  document.querySelector('header').hidden = false
+  main.hidden = false
+  page = m
+  // Unchanged lines only have a target cell in unified mode.
+  if (page.historical && page.line) unified = false
+  hunk = 0
+  drag = undefined
+  sending = false
+  notice('')
+  texts = {}
+  for (const side of ['before', 'after']) {
+    const text = m[side]
+    texts[side] = text ? text.split(/\r?\n/) : []
+    if (text.endsWith('\n')) texts[side].pop()
+  }
+  cursor = { side: 'after', first: 0, last: 0, column: 0 }
+  el('file').textContent = m.file
+  el('file').title = m.file
+  render()
+  state()
+}
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'diff') {
-    page = m
-    // Unchanged lines only have a target cell in unified mode.
-    if (page.historical && page.line) unified = false
-    hunk = 0
-    drag = undefined
-    sending = false
-    notice('')
-    texts = {}
-    for (const side of ['before', 'after']) {
-      const text = m[side]
-      texts[side] = text ? text.split(/\r?\n/) : []
-      if (text.endsWith('\n')) texts[side].pop()
+    clearTimeout(loadingTimer)
+    try {
+      display(m)
+    } catch (error) {
+      console.error('ReviewHub Diff', error)
+      loadError('无法显示差异，请重试。')
     }
-    cursor = { side: 'after', first: 0, last: 0, column: 0 }
-    el('file').textContent = m.file
-    el('file').title = m.file
-    render()
-    state()
     return
   }
-  if (m.id !== page?.id) return
+  if (!page || m.id !== page.id) return
   if (m.type === 'state') {
     Object.assign(page, m)
     state()
@@ -407,4 +439,5 @@ window.addEventListener('message', ({ data: m }) => {
     closeBox()
   }
 })
-post('ready')
+el('retry').onclick = requestDiff
+requestDiff()
