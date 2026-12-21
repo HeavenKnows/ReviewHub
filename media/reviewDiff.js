@@ -73,6 +73,7 @@ function decorate(cell) {
   b.textContent = comments.length ? '' : '+'
   cell.classList.toggle('resolved', !!comments.length && comments.every((c) => c.resolved))
   b.title = comments.length ? '查看 ' + comments.length + ' 条评论' : '点击添加评论，拖动选择多行'
+  b.setAttribute('aria-label', b.title)
 }
 function closeBox() {
   box?.remove()
@@ -310,11 +311,11 @@ function segment(parent, a, b, count, oldCount, changed) {
     )
   }
   function draw(dest, lo, hi, expand = false) {
-    if (hi - lo <= (changed || expand ? 400 : 18)) {
+    if (hi - lo <= (changed || expand || page.source ? 400 : 18)) {
       for (let i = lo; i < hi; i++) add(dest, i)
       return
     }
-    const size = changed || expand ? 150 : 6
+    const size = changed || expand || page.source ? 150 : 6
     for (let i = lo; i < lo + size; i++) add(dest, i)
     const start = lo + size,
       end = hi - size
@@ -345,7 +346,14 @@ function highlight(i, scroll = true) {
   el('number').textContent = hunk + 1 + ' / ' + groups.length
   if (scroll) {
     const anchor = target.querySelector('.after[data-line]')
-    if (anchor)
+    if (!anchor)
+      cursor = {
+        side: 'after',
+        first: Math.min(page.hunks[hunk].index, Math.max(0, texts.after.length - 1)),
+        last: Math.min(page.hunks[hunk].index, Math.max(0, texts.after.length - 1)),
+        column: 0,
+      }
+    else
       cursor = {
         side: anchor.dataset.side,
         first: +anchor.dataset.line,
@@ -502,7 +510,25 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (!page || m.id !== page.id) return
   if (m.type === 'state') {
+    const changed =
+      selected &&
+      box &&
+      !sending &&
+      !box.querySelector('textarea')?.value &&
+      JSON.stringify(matching(selected.side, selected.first)) !==
+        JSON.stringify(
+          m.comments.filter(
+            (c) => c.side === selected.side && c.first <= selected.first && c.last >= selected.first,
+          ),
+        )
     Object.assign(page, m)
+    if (changed) {
+      const anchor = rows.querySelector('.cell.' + selected.side + '[data-line="' + selected.last + '"]')
+      if (anchor) {
+        box.remove()
+        discuss(anchor)
+      }
+    }
     state()
   }
   if (m.type === 'error') {

@@ -47,6 +47,13 @@ function activate(t) {
   const threads = []
   const api = {
     Uri,
+    Position: class {
+      constructor(line, character) {
+        this.line = line
+        this.character = character
+      }
+    },
+    ViewColumn: { Beside: -2 },
     TabInputText: class {},
     TabInputWebview: class {},
     EventEmitter: class {
@@ -305,13 +312,6 @@ test('Diff uses the same panel by default, returns to the original and honors th
   await commands.get('reviewhub.diff')(row)
   await receive({ type: 'ready' })
   const initial = eventsFromHost.at(-1)
-  api.Position = class {
-    constructor(line, character) {
-      this.line = line
-      this.character = character
-    }
-  }
-  api.ViewColumn = { Beside: -2 }
   let shown
   api.window.showTextDocument = async (u, opt) => {
     shown = opt.viewColumn
