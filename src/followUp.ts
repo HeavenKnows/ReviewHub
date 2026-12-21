@@ -8,6 +8,10 @@ export function canContinue(c: Comment) {
   )
 }
 
+export function dispatchable(c: Comment) {
+  return c.status === 'draft' && canContinue(c)
+}
+
 // A new draft or a superseding edit must never be swept up by a batch adjustment.
 export function followTargets(r: Review, tasks: Task[], taskId?: string) {
   const latest = latestRepairs(r, tasks)

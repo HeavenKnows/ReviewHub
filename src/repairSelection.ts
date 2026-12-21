@@ -1,9 +1,7 @@
 import * as v from 'vscode'
 import type { Comment } from './model'
-
-export function dispatchable(c: Comment) {
-  return c.status === 'draft' && !c.ai?.pending && c.anchors.at(-1)?.status !== 'historical'
-}
+import { dispatchable } from './followUp'
+export { dispatchable }
 
 // The inline button is bound to its row, even when revealActive has moved tree focus.
 export function singleDraft(comments: Comment[], id: string | undefined) {

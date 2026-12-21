@@ -135,6 +135,16 @@ export type Anchor = {
   status: 'exact' | 'mapped' | 'ambiguous' | 'outdated' | 'manual' | 'historical'
   candidates?: Range[]
 }
+export type AddComment = {
+  path: string
+  body: string
+  range: Range
+  hash: string
+  severity?: Comment['severity']
+  version?: number
+  commentId?: string
+  historical?: boolean
+}
 export type Comment = {
   ai?: { key: string; document: string; rule: string; pending: boolean }
   id: string

@@ -1,7 +1,8 @@
 import * as v from 'vscode'
-import { zh, fileDescription } from './labels'
+import { zh } from './labels'
+import { ReviewTree, item, type Item } from './reviewTree'
 import path from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import {
   RepositoryIndex,
@@ -15,7 +16,7 @@ import {
 import { ProjectAI, generateReport, executableFor } from './projectAI'
 import { defaultAI, displayAI, displayModel } from './providers'
 import { canContinue, followTargets } from './followUp'
-import { dispatchable, pickRepairs, singleDraft } from './repairSelection'
+import { pickRepairs, singleDraft } from './repairSelection'
 import { functionsIn } from './editorPreview'
 import { preview, type Bounds } from './sourcePreview'
 import { RepairWorker } from './repairWorker'
@@ -23,67 +24,39 @@ import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
 import { FixChat } from './chat'
-import { DiffView, type Comparison } from './diffView'
+import { DiffView } from './diffView'
+import { DiffPage, type Comparison } from './diffPage'
 import { CommitPicker } from './commitPicker'
 import { Standards } from './standards'
 import { ThreadTabs } from './threadTabs'
 import { QuestionPanel } from './questions'
-import type { Review, Task, Comment, Range, Scope, FollowUp } from './model'
+import {
+  hash,
+  check as ensure,
+  last as latest,
+  type AddComment,
+  type Review,
+  type Task,
+  type Comment,
+  type Range,
+  type Scope,
+  type FollowUp,
+} from './model'
 
-type Item = {
-  kind: string
-  label: string
-  detail?: string
-  viewKind?: string
-  folder?: string
-  icon: string
-  id?: string
-  path?: string
-  index?: number
-  children?: Item[]
-  action?: string
-}
+type ReviewState = { review: Review; sources: Iterable<string>; tasks: Task[] }
+type CommentUpdate =
+  | (ReviewState & { commentId?: string })
+  | { reviewId: string; comment: Comment; updatedAt: string; previousUpdatedAt: string }
+type CommentWrite =
+  | ({ op: 'add' } & AddComment)
+  | { op: 'comment.edit' | 'comment.reply'; id: string; body: string; revision?: number }
+
 const win = v.window,
   ws = v.workspace,
   cmd = v.commands
 const active = () => win.activeTextEditor
-const latest = (c: Comment) => c.anchors.at(-1)!
 const range = (r: Range) => new v.Range(r.startLine, r.startColumn, r.endLine, r.endColumn)
-const hash = (s: string) => createHash('sha256').update(s).digest('hex')
-function ensure(ok: unknown, msg: string): asserts ok {
-  if (!ok) throw Error(msg)
-}
-function item(kind: string, label: string, icon: string, other: Partial<Item> = {}): Item {
-  return { kind, label, icon, ...other }
-}
-function group(label: string, icon: string, children: Item[]) {
-  return item('group', label + ' · ' + children.length, icon, { children })
-}
 
-function groupModules(files: Item[], modules: NonNullable<Review['submodules']>) {
-  if (!modules.length) return files
-  const children = new Map(modules.map((m) => [m.path, [] as Item[]]))
-  const rows = files.filter((file) => {
-    const mod = modules.find((m) => file.path!.startsWith(m.path + '/'))
-    if (!mod) return true
-    children.get(mod.path)!.push({ ...file, label: file.path!.slice(mod.path.length + 1) })
-    return false
-  })
-  for (const m of modules) {
-    const nested = children.get(m.path)!
-    const revision =
-      m.from === m.to ? '工作树' : (m.from?.slice(0, 8) ?? '新增') + ' → ' + (m.to?.slice(0, 8) ?? '删除')
-    rows.push(
-      item('submodule', m.path, m.note ? 'warning' : 'repo', {
-        path: m.path,
-        children: nested.length ? nested : undefined,
-        detail: [m.note ?? nested.length + ' 个文件', m.combined ? '合并对比' : revision].join(' · '),
-        action: m.note ? 'refresh' : undefined,
-      }),
-    )
-  }
-  return rows.sort((a, b) => a.path!.localeCompare(b.path!))
-}
 export function activate(context: v.ExtensionContext) {
   const log = win.createOutputChannel('ReviewHub'),
     status = win.createStatusBarItem(v.StatusBarAlignment.Left, 5)
@@ -102,7 +75,7 @@ export function activate(context: v.ExtensionContext) {
       const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       if (!task) return
       if (file === undefined) void showCode(virtual('task.json', JSON.stringify(task, null, 2))).catch(fail)
-      else if (task.changes?.some((c) => c.path === file)) void diff(file, task).catch(fail)
+      else if (task.changes?.some((c) => c.path === file)) void diff(file, { task }).catch(fail)
     },
     async context(id) {
       const task = tasks.find((t) => t.id === id && t.reviewId === r?.id)
@@ -211,21 +184,21 @@ export function activate(context: v.ExtensionContext) {
   let root: v.Uri | undefined,
     r: Review | undefined,
     tasks: Task[] = [],
-    items: Item[] = [],
+    home: Item[] = [],
+    reviewTree: ReviewTree | undefined,
     busy = false
-  const parents = new WeakMap<Item, Item>()
   const tree = win.createTreeView<Item>('reviewhub.session', {
     canSelectMany: true,
     treeDataProvider: {
       onDidChangeTreeData: change.event,
-      getChildren: (x) => (x ? x.children : items),
-      getParent: (x) => parents.get(x),
+      getChildren: (x) => (x ? x.children : (reviewTree?.rows ?? home)),
+      getParent: (x) => reviewTree?.parent(x),
       getTreeItem: (x) => {
         const i = new v.TreeItem(
           x.label,
           x.children ? v.TreeItemCollapsibleState.Expanded : v.TreeItemCollapsibleState.None,
         )
-        if (x === commentsGroup) i.id = 'comments/' + r?.id
+        if (x === reviewTree?.comments) i.id = 'comments/' + r?.id
         if (x.kind === 'file') i.id = 'source/' + r?.id + '/' + x.path
         i.contextValue = x.viewKind ?? x.kind
         i.description = x.detail
@@ -703,9 +676,8 @@ export function activate(context: v.ExtensionContext) {
       diff.hunks.map((h: any) => new v.Range(h.start, 0, h.start + Math.max(0, h.count - 1), 0)),
     )
   }
-  const byPath = new Map<string, Item>()
   function revealPath(p: string, force = false) {
-    const file = byPath.get(p)
+    const file = reviewTree?.file(p)
     if (tree.visible && file && !tree.selection.some((x) => x.path === p) && tree.selection.length < 2)
       void tree.reveal(file, { select: true, focus: false }).then(undefined, () => {})
     const entry = repository?.find(p)
@@ -733,84 +705,53 @@ export function activate(context: v.ExtensionContext) {
       if (e.visible) revealActive()
     }),
   )
-  const commentItem = (c: Comment) => {
-    const status = queue.get(c.id)?.label ?? zh(c.status)
-    const a = latest(c)
-    return item(
-      c.ai?.pending ? 'aiPending' : c.ai && c.status === 'draft' ? 'aiDraft' : 'comment',
-      c.body,
-      c.status === 'resolved' ? 'check' : c.ai ? 'sparkle' : 'comment',
-      {
-        id: c.id,
-        path: a.path,
-        action: 'comments',
-        viewKind: c.ai?.pending
-          ? 'aiPending'
-          : r?.status === 'active' && !r.readOnly && dispatchable(c)
-            ? c.ai
-              ? 'aiDraft'
-              : 'draft'
-            : c.ai && c.status === 'draft'
-              ? 'aiReadOnly'
-              : 'comment',
-        detail: c.ai
-          ? [
-              zh(c.severity),
-              c.ai.pending ? (included.has(a.path) ? '待确认' : '范围外 · 待确认') : status,
-              a.path + ' · L' + (a.range.startLine + 1),
-              c.ai.rule,
-            ].join(' · ')
-          : [status, zh(a.status)].join(' · '),
-      },
-    )
-  }
-
   function updateStatus(review: Review) {
     const pending = review.comments.filter((c) => c.status !== 'resolved').length
     status.text = '$(comment-discussion) ' + review.title + ' · ' + pending + ' 条未解决'
   }
-  let commentsGroup: Item | undefined
-  async function applyComment(
-    data:
-      | { review: Review; sources: string[]; tasks: Task[] }
-      | { reviewId: string; comment: Comment; updatedAt: string; previousUpdatedAt: string },
-  ) {
+  async function writeComment(write: CommentWrite, fix = false, draft?: v.CommentThread) {
+    const { id, updatedAt } = review()
+    const { op, ...fields } = write
+    const data: CommentUpdate = await rpc(op, {
+      ...fields,
+      ...(op === 'add' ? {} : { human: true, reviewId: id }),
+      since: updatedAt,
+      includeSources: true,
+    })
+    if (draft) {
+      tabs.forget(draft)
+      draft.dispose()
+    }
+    if (r?.id !== id) return
+    await applyComment(data)
+    if (!fix || r?.id !== id) return
+    // Full add responses identify the new comment. Edits keep the requested ID.
+    const saved =
+      'comment' in data
+        ? data.comment
+        : data.review.comments.find((c) => c.id === (write.op === 'add' ? data.commentId : write.id))
+    ensure(saved, '评论已变化，请重新打开讨论。')
+    await dispatch([saved])
+  }
+
+  async function applyComment(data: CommentUpdate) {
     if ('review' in data) {
       if (data.review.id === r?.id) await reload(false, data)
       return
     }
     if (data.reviewId !== r?.id) return
     // A poll or concurrent save may have advanced our copy while the request was running.
-    if (r.updatedAt !== data.previousUpdatedAt || !commentsGroup?.children) return reload()
+    if (r.updatedAt !== data.previousUpdatedAt || !reviewTree) return reload()
     const c = data.comment
     const index = r.comments.findIndex((x) => x.id === c.id)
     r.updatedAt = data.updatedAt
     if (index < 0) {
       r.comments.push(c)
-      const next = commentItem(c)
-      parents.set(next, commentsGroup)
-      commentsGroup.children.push(next)
-      commentsGroup.label = '评论 · ' + commentsGroup.children.length
-      change.fire(commentsGroup)
-      const p = latest(c).path,
-        row = byPath.get(p)
-      if (row) {
-        const f = r.files.find((x) => x.path === p)!
-        row.detail = fileDescription(f, r.comments.filter((x) => latest(x).path === p).length)
-        change.fire(row)
-      }
+      for (const row of reviewTree.appendComment(c)) change.fire(row)
     } else {
       r.comments[index] = c
-      if (queue.has(c.id)) {
-        queue = acceptanceQueue(r, tasks)
-        commentsGroup.detail = queue.size ? queue.size + ' 条待核对' : undefined
-        change.fire(commentsGroup)
-      }
-      const child = commentsGroup.children.find((x) => x.id === c.id)
-      if (child) {
-        Object.assign(child, commentItem(c))
-        change.fire(child)
-      }
+      if (queue.has(c.id)) queue = acceptanceQueue(r, tasks)
+      for (const row of reviewTree.updateComment(c, queue)) change.fire(row)
     }
     diffView.update(r)
     updateStatus(r)
@@ -858,7 +799,7 @@ export function activate(context: v.ExtensionContext) {
       }),
     )
     if (r || homeRequest !== request) return
-    items = [
+    home = [
       item('new', '新建审查', 'add', { action: 'new' }),
       item('switch', '切换审查', 'history', { action: 'switch' }),
       ...rows.flat(),
@@ -868,13 +809,10 @@ export function activate(context: v.ExtensionContext) {
   function settingsFolder(x?: Item) {
     return root ?? ws.workspaceFolders?.find((f) => f.uri.toString() === x?.folder)?.uri ?? chooseRoot()
   }
-  async function reload(
-    refresh = false,
-    supplied?: { review: Review; sources: Iterable<string>; tasks: Task[] },
-  ) {
+  async function reload(refresh = false, supplied?: ReviewState) {
     if (!r) return showHome()
     const id = r.id
-    const data =
+    const data: ReviewState =
       supplied ??
       (await rpc(refresh && r.status === 'active' ? 'refresh' : 'state', { id, includeSources: true }))
     if (r?.id !== id) return
@@ -882,14 +820,12 @@ export function activate(context: v.ExtensionContext) {
       tasks.some(
         (t) =>
           ['running', 'queued'].includes(t.state) &&
-          data.tasks.some((n: Task) => n.id === t.id && !['running', 'queued'].includes(n.state)),
+          data.tasks.some((n) => n.id === t.id && !['running', 'queued'].includes(n.state)),
       )
     )
       void win.showInformationMessage('ReviewHub · 任务已更新，请在「任务」中查看结果。')
     const needsReview = new Set<string>(
-      data.review.files
-        .filter((f: Review['files'][number]) => f.progress === 'needs_rereview')
-        .map((f: Review['files'][number]) => f.path),
+      data.review.files.filter((f) => f.progress === 'needs_rereview').map((f) => f.path),
     )
     if (
       r.current !== data.review.current &&
@@ -900,7 +836,7 @@ export function activate(context: v.ExtensionContext) {
     const refreshRanges =
       r.current !== data.review.current || r.status !== data.review.status || sources.size === 0
     if (r.updatedAt > data.review.updatedAt) return
-    r = data.review as Review
+    r = data.review
     sources = new Set(data.sources)
     if (refreshRanges) controller.commentingRangeProvider = ranges
     if (refreshRanges || repository?.reviewId !== r.id || refresh) {
@@ -922,159 +858,8 @@ export function activate(context: v.ExtensionContext) {
     status.command = 'reviewhub.session.focus'
     status.show()
     tree.title = r.title + ' · ' + zh(r.status)
-    const pendingAI = r.comments.filter((c) => c.ai?.pending)
-    const counts = new Map<string, number>()
-    const overrides = r.overrides ?? []
-    const modules = (r.submodules ?? []).filter(
-      (m) =>
-        m.note || m.combined || m.from !== m.to || r?.files.some((f) => f.path.startsWith(m.path + '/')),
-    )
-    const overrideCounts = new Map<string, number>()
-    for (const mark of overrides) overrideCounts.set(mark.path, (overrideCounts.get(mark.path) || 0) + 1)
-    for (const c of r.comments) {
-      const p = latest(c).path
-      counts.set(p, (counts.get(p) || 0) + 1)
-    }
-    commentsGroup = group(
-      '评论',
-      'comment-discussion',
-      r.comments.filter((c) => !c.ai?.pending).map(commentItem),
-    )
-    if (queue.size) commentsGroup.detail = queue.size + ' 条待核对'
-    if (r.status === 'active' && !r.readOnly) commentsGroup.viewKind = 'commentsGroup'
-    items = [
-      ...projectSettings(r),
-      ...(!r.readOnly && r.status === 'active'
-        ? [item('ask', '问答详情', 'comment-discussion', { action: 'questionHistory' })]
-        : []),
-      item('chat', '修复详情', 'comment-discussion', {
-        action: 'chat',
-        detail: tasks.some((t) => t.state === 'running')
-          ? '执行中'
-          : tasks.some((t) => t.state === 'queued')
-            ? '排队中'
-            : tasks.length
-              ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
-              : undefined,
-      }),
-      ...(pendingAI.length ? [group('AI 初审 · 待确认', 'sparkle', pendingAI.map(commentItem))] : []),
-      item(
-        r.status === 'active' && !r.readOnly ? 'scopeGroup' : 'group',
-        '审查范围 · ' + r.scopes.length,
-        'target',
-        {
-          children: r.scopes.map((s, index) =>
-            item(
-              'scope',
-              s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
-              s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
-              {
-                viewKind: r?.readOnly ? 'group' : 'scope',
-                index,
-                detail: s.path ? zh(s.kind) : undefined,
-              },
-            ),
-          ),
-        },
-      ),
-      ...(overrides.length
-        ? [
-            group(
-              '合并覆盖 · 采用后一组',
-              'warning',
-              overrides.map((mark, index) => {
-                const location =
-                  'L' +
-                  mark.line +
-                  (mark.lines > 1
-                    ? '–' + (mark.line + mark.lines - 1)
-                    : mark.lines === 0
-                      ? ' 附近删除'
-                      : '')
-                return item('override', path.posix.basename(mark.path) + ' · ' + location, 'diff', {
-                  id: r?.id,
-                  index,
-                  path: mark.path,
-                  action: 'source',
-                  detail: mark.target.slice(0, 8) + ' 合入时 · ' + mark.path,
-                })
-              }),
-            ),
-          ]
-        : []),
-      group(
-        '审查文件 · ' + r.files.filter((f) => f.progress === 'reviewed').length + ' 个已审',
-        'files',
-        groupModules(
-          r.files.map((f) =>
-            item(
-              'file',
-              f.path,
-              f.skip
-                ? 'warning'
-                : f.progress === 'reviewed'
-                  ? 'pass-filled'
-                  : f.progress === 'needs_rereview'
-                    ? 'history'
-                    : 'file-code',
-              {
-                path: f.path,
-                id: r?.id,
-                detail:
-                  fileDescription(f, counts.get(f.path)) +
-                  (overrideCounts.has(f.path) ? ' · ' + overrideCounts.get(f.path) + ' 处覆盖' : ''),
-                viewKind:
-                  r?.status !== 'active' || f.skip
-                    ? 'frozenFile'
-                    : f.progress === 'reviewed'
-                      ? 'reviewedFile'
-                      : f.progress === 'needs_rereview'
-                        ? 'rereviewFile'
-                        : 'file',
-                action: 'source',
-              },
-            ),
-          ),
-          modules,
-        ),
-      ),
-      commentsGroup,
-      group(
-        '任务',
-        'tasklist',
-        [...tasks]
-          .reverse()
-          .map((t, index) =>
-            item(
-              'task',
-              '第 ' +
-                (tasks.length - index) +
-                ' 轮 · ' +
-                (t.payload.followUp ? '继续修复' : zh(t.mode)) +
-                ' · ' +
-                t.payload.comments.length +
-                ' 条评论',
-              t.state === 'succeeded'
-                ? 'pass'
-                : t.state === 'running'
-                  ? 'sync'
-                  : t.state === 'queued'
-                    ? 'clock'
-                    : 'warning',
-              { id: t.id, detail: t.state === 'succeeded' ? '待验收' : zh(t.state), action: 'status' },
-            ),
-          ),
-      ),
-    ]
-    byPath.clear()
-    function indexRows(parent: Item) {
-      for (const node of parent.children ?? []) {
-        parents.set(node, parent)
-        if (node.kind === 'file') byPath.set(node.path!, node)
-        if (node.children) indexRows(node)
-      }
-    }
-    items.forEach(indexRows)
+    reviewTree = new ReviewTree(r, tasks, queue, projectSettings(r))
+    home = []
     diffView.update(r)
     change.fire()
     revealActive()
@@ -1092,7 +877,7 @@ export function activate(context: v.ExtensionContext) {
     ensure(folder, '请先打开 Git 仓库文件夹。')
     return folder.uri
   }
-  async function activateReview(next: Review, base: v.Uri, initial?: any) {
+  async function activateReview(next: Review, base: v.Uri, initial?: ReviewState) {
     if (next.id !== r?.id) {
       diffView.dispose()
       worker.dispose()
@@ -1135,7 +920,7 @@ export function activate(context: v.ExtensionContext) {
       if (title?.trim())
         return rpc('create', { title: title.trim(), scopes: ranges, includeSources: true }, base.fsPath)
     }
-    const openCreated = async (data: any) => {
+    const openCreated = async (data?: ReviewState) => {
       if (!data) return
       const created = data.review
       await activateReview(created, base, data)
@@ -1349,140 +1134,76 @@ export function activate(context: v.ExtensionContext) {
         selection: target.range,
       })
   }
-  async function diff(
-    p: string,
-    t?: Task,
-    line?: number,
-    sinceRepair = false,
-    historical = false,
-    override?: number,
-  ): Promise<void> {
+  type DiffOptions = {
+    task?: Task
+    line?: number
+    sinceRepair?: boolean
+    historical?: boolean
+    override?: number
+  }
+  async function diff(p: string, options: DiffOptions = {}): Promise<void> {
+    const { task, line, sinceRepair = false, historical = false, override } = options
     const current = review(),
       request = ++diffRequest
     const mark = override === undefined ? undefined : current.overrides?.[override]
     const data: Comparison = mark
       ? await rpc('merge.preview', { index: override, withHunks: true })
-      : await rpc('compare', { path: p, taskId: t?.id, sinceRepair })
+      : await rpc('compare', { path: p, taskId: task?.id, sinceRepair })
     if (request !== diffRequest || r?.id !== current.id) return
     const title =
-      (mark ? '覆盖 · ' + mark.target.slice(0, 8) : sinceRepair ? '修复后至当前' : t ? '修复' : '审查') +
+      (mark ? '覆盖 · ' + mark.target.slice(0, 8) : sinceRepair ? '修复后至当前' : task ? '修复' : '审查') +
       ' · ' +
       path.posix.basename(p)
-    const snapshot = current.current
-    const comparisonOnly = !!t || !!mark
-    diffView.show(
-      codeColumn(),
-      current,
-      p,
-      data,
-      title,
-      comparisonOnly,
-      async (m) => {
-        ensure(r?.id === current.id, '审查已切换。')
-        if (m.type === 'locate') return revealPath(p, true)
-        if (m.type === 'refresh') return diff(p, t, line, sinceRepair, historical, override)
-        if (m.type === 'file') {
-          const target = nextFile(t?.changes ?? r.files, p, m.direction === -1 ? -1 : 1)
-          ensure(target, '没有其他可查看的文件。')
-          return diff(target, t)
-        }
-        if (m.type === 'mark') {
-          ensure(!comparisonOnly && r.current === snapshot, '审查已变化，请刷新。')
-          const row = byPath.get(p)
-          ensure(row, '文件已不在审查中。')
-          return command(
-            r.files.find((f) => f.path === p)?.progress === 'reviewed' ? 'unreviewed' : 'reviewed',
-            { path: p },
-          )
-        }
-        const old = m.side === 'before'
-        const file = old ? data.originalPath : p
-        const text = old ? data.before : data.after
-        const lines = text.split(/\r?\n/)
-        ensure(
-          Number.isInteger(m.first) &&
-            Number.isInteger(m.last) &&
-            m.first >= 0 &&
-            m.last >= m.first &&
-            m.last < lines.length,
-          '代码范围无效。',
-        )
-        if (m.type === 'open' || m.type === 'definition') {
-          ensure(
-            Number.isInteger(m.column) && m.column >= 0 && m.column <= lines[m.first].length,
-            '列号无效。',
-          )
-          return jumpFromDiff(
-            m.type === 'open' ? p : file,
-            lines,
-            m.first,
-            m.column,
-            m.type === 'definition',
-          )
-        }
-        ensure(!comparisonOnly && r.current === snapshot && r.status === 'active', '审查已变化，请刷新。')
-        const body = m.body?.trim()
-        ensure(body, '请先输入内容。')
-        const selected = lines.slice(m.first, m.last + 1).join('\n')
-        if (m.type === 'ask') {
-          ensure(
-            body.length <= 4000 && selected.length <= 16000,
-            '问题最多 4000 字符，代码最多 16000 字符。',
-          )
-          return questions.show(
-            r.root,
-            { path: file, line: m.first + 1, end: m.last + 1, text: selected },
-            projectAI.get(r) ?? defaultAI,
-            undefined,
-            body,
-            Promise.resolve(preview(lines, m.first, m.last)),
-          )
-        }
-        if (m.type === 'reply') {
-          const c = r.comments.find((c) => c.id === m.commentId)
-          ensure(c && latest(c).path === file && latest(c).contentHash === hash(text), '讨论位置已变化。')
-          const response = await rpc('comment.reply', {
-            id: c.id,
-            body,
-            human: true,
-            reviewId: r.id,
-            since: r.updatedAt,
-            includeSources: true,
-          })
-          if (r?.id === current.id) await applyComment(response)
-          return
-        }
-        ensure(m.type === 'comment' && (!m.fix || (!old && !r.readOnly)), '当前快照仅支持保存评论。')
-        ensure(
-          old || r.readOnly || !ws.textDocuments.some((d) => relative(d.uri) === file && d.isDirty),
-          '请先保存工作树文件。',
-        )
-        const blank = !selected.length && m.last + 1 < lines.length
-        const response = await rpc('add', {
-          path: file,
-          body,
-          since: r.updatedAt,
-          includeSources: true,
-          historical: old,
-          hash: hash(text),
-          severity: 'note',
-          range: {
-            startLine: m.first,
-            startColumn: 0,
-            endLine: m.last + (blank ? 1 : 0),
-            endColumn: blank ? 0 : lines[m.last].length,
-          },
-        })
-        if (r?.id !== current.id) return
-        await applyComment(response)
-        if (m.fix && r?.id === current.id)
-          await dispatch([
-            response.comment ?? response.review.comments.find((c: Comment) => c.id === response.commentId),
-          ])
-      },
+    const page = new DiffPage(current, p, data, !!task || !!mark)
+    diffView.show(codeColumn(), title, {
+      diff: page,
+      review: current,
       line,
       historical,
-    )
+      async handle(message) {
+        ensure(r?.id === page.reviewId, '审查已切换。')
+        const action = page.action(message, r)
+        switch (action.type) {
+          case 'locate':
+            return revealPath(p, true)
+          case 'refresh':
+            return diff(p, options)
+          case 'file': {
+            const target = nextFile(task?.changes ?? r.files, p, action.direction)
+            ensure(target, '没有其他可查看的文件。')
+            return diff(target, { task })
+          }
+          case 'mark': {
+            ensure(reviewTree?.file(p), '文件已不在审查中。')
+            const reviewed = r.files.find((f) => f.path === p)?.progress === 'reviewed'
+            return command(reviewed ? 'unreviewed' : 'reviewed', { path: p })
+          }
+          case 'jump':
+            return jumpFromDiff(action.path, action.lines, action.first, action.column, action.definition)
+          case 'ask':
+            return questions.show(
+              r.root,
+              action.source,
+              projectAI.get(r) ?? defaultAI,
+              undefined,
+              action.body,
+              Promise.resolve(action.preview),
+            )
+          case 'reply':
+            return writeComment({ op: 'comment.reply', id: action.id, body: action.body })
+          case 'comment': {
+            const { comment } = action
+            ensure(
+              comment.historical ||
+                r.readOnly ||
+                !ws.textDocuments.some((d) => relative(d.uri) === comment.path && d.isDirty),
+              '请先保存工作树文件。',
+            )
+            return writeComment({ op: 'add', ...comment }, action.fix)
+          }
+        }
+      },
+    })
   }
   async function open(p: string) {
     const f = review().files.find((f) => f.path === p)
@@ -1741,16 +1462,7 @@ export function activate(context: v.ExtensionContext) {
         ensure(c && canContinue(c) && input.text.trim(), '请填写补充意见并确认评论仍可修复。')
         return dispatch([c], false, { kind: 'thread', text: input.text.trim() })
       }
-      const data = await rpc('comment.reply', {
-        id: threads.get(input.thread),
-        body: input.text,
-        human: true,
-        reviewId: review().id,
-        since: review().updatedAt,
-        includeSources: true,
-      })
-      await applyComment(data)
-      return
+      return writeComment({ op: 'comment.reply', id: threads.get(input.thread)!, body: input.text })
     }
     const editor = active(),
       doc = input ? await ws.openTextDocument(input.thread.uri) : editor?.document
@@ -1783,36 +1495,28 @@ export function activate(context: v.ExtensionContext) {
     if (!action) return
     ensure(reviewId === r?.id, '审查已切换，请重新选择。')
     ensure(version === doc.version && !doc.isDirty, '源码已变化，请重新选择。')
-    const data = await rpc('add', {
-      since: r.updatedAt,
-      includeSources: true,
-      path: p,
-      body,
-      version,
-      hash: hash(text),
-      severity,
-      historical: snapshot?.historical,
-      commentId: previous?.id,
-      range: {
-        startLine: start.line,
-        startColumn: start.character,
-        endLine: end.line,
-        endColumn: end.character,
+    const fix =
+      (action === 'send' || action === '立即解决 · AI 修复') && !r.readOnly && !snapshot?.historical
+    return writeComment(
+      {
+        op: 'add',
+        path: p,
+        body,
+        version,
+        hash: hash(text),
+        severity,
+        historical: snapshot?.historical,
+        commentId: previous?.id,
+        range: {
+          startLine: start.line,
+          startColumn: start.character,
+          endLine: end.line,
+          endColumn: end.character,
+        },
       },
-    })
-    if (input) tabs.forget(input.thread)
-    input?.thread.dispose()
-    if (reviewId !== r?.id) return
-    await applyComment(data)
-    if (
-      (action === 'send' || action === '立即解决 · AI 修复') &&
-      r?.id === reviewId &&
-      !r.readOnly &&
-      !snapshot?.historical
-    ) {
-      const c = data.comment ?? data.review.comments.find((x: Comment) => x.id === data.commentId)
-      await dispatch([c])
-    }
+      fix,
+      input?.thread,
+    )
   }
   async function finishEdit(k: string, input: InlineComment) {
     const current = review()
@@ -1842,19 +1546,15 @@ export function activate(context: v.ExtensionContext) {
       return
     }
     try {
-      const data = await rpc(k === 'commitReply' ? 'comment.reply' : 'comment.edit', {
-        id: c.id,
-        human: true,
-        revision: input.revision,
-        body,
-        includeSources: true,
-        reviewId: current.id,
-        since: current.updatedAt,
-      })
-      if (current.id !== r?.id) return
-      await applyComment(data)
-      if (immediate && current.id === r?.id && input.contextValue === 'reviewhubEditing')
-        await dispatch([data.comment ?? data.review.comments.find((x: Comment) => x.id === c.id)])
+      await writeComment(
+        {
+          op: k === 'commitReply' ? 'comment.reply' : 'comment.edit',
+          id: c.id,
+          revision: input.revision,
+          body,
+        },
+        immediate && input.contextValue === 'reviewhubEditing',
+      )
     } catch (error) {
       if (r?.id === current.id) syncThreads()
       throw error
@@ -1943,10 +1643,9 @@ export function activate(context: v.ExtensionContext) {
     repository = undefined
     tasks = []
     queue.clear()
-    items = []
+    home = []
     selectionMark = undefined
-    byPath.clear()
-    commentsGroup = undefined
+    reviewTree = undefined
     sources.clear()
     included.clear()
     questions.dispose()
@@ -2008,7 +1707,7 @@ export function activate(context: v.ExtensionContext) {
           ? options[0]
           : await win.showQuickPick(options, { title: '修复快照 · 选择位置查看完整 Diff' })
       if (selected && r?.id === current.id)
-        await diff(selected.label, task, selected.line, selected.sinceRepair)
+        await diff(selected.label, { task, line: selected.line, sinceRepair: selected.sinceRepair })
       return
     }
     if (k === 'verifyFix') {
@@ -2252,7 +1951,7 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'source' && x?.kind === 'override') {
       const mark = current.overrides?.[x.index]
       ensure(mark && x.id === current.id, '审查已切换，请重新选择。')
-      return diff(mark.path, undefined, undefined, false, false, x.index)
+      return diff(mark.path, { override: x.index })
     }
     if (['source', 'diff', 'reviewed', 'unreviewed'].includes(k)) {
       const p =
@@ -2322,7 +2021,7 @@ export function activate(context: v.ExtensionContext) {
         ) {
           const file = current.files.find((f) => f.path === a.path || f.from === a.path)
           if (file && !file.skip)
-            return diff(file.path, undefined, a.range.startLine + 1, false, a.status === 'historical')
+            return diff(file.path, { line: a.range.startLine + 1, historical: a.status === 'historical' })
         }
         let editor
         if (['ambiguous', 'outdated'].includes(a.status)) {
@@ -2393,7 +2092,7 @@ export function activate(context: v.ExtensionContext) {
           })),
           { title: '验收本轮修改 · 选择文件查看差异' },
         )
-        if (file) return diff(file.label, t)
+        if (file) return diff(file.label, { task: t })
       }
       if (k === 'copy')
         await v.env.clipboard.writeText(await rpc('task.export', { id: t.id, format: 'markdown' }))

@@ -3,8 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const fixture = require('./fixture.cjs')
+const noop = () => {}
 
-test('Home shows saved project settings, updates them, and a linked skill never launches inspection on create', async (t) => {
+function activate(t) {
   const f = fixture()
   t.after(f.cleanup)
   const { repositoryId } = f.rpc('identity', null, { repo: f.repo })
@@ -15,7 +16,7 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   const messages = [],
     commands = new Map(),
     subscriptions = []
-  const noop = () => {}
+
   const events = new Proxy({}, { get: () => noop })
   class Uri {
     constructor(file) {
@@ -43,6 +44,7 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   const reveals = [],
     eventsFromHost = []
   const folder = { uri: new Uri(f.repo), name: 'example' }
+  const threads = []
   const api = {
     Uri,
     TabInputText: class {},
@@ -54,7 +56,26 @@ test('Home shows saved project settings, updates them, and a linked skill never 
     OverviewRulerLane: {},
     StatusBarAlignment: {},
     env: {},
-    comments: { createCommentController: () => ({}) },
+    Range: class {
+      constructor(...points) {
+        this.points = points
+      }
+      isEqual(other) {
+        return this.points.every((x, i) => x === other.points[i])
+      }
+    },
+    CommentThreadState: {},
+    CommentMode: { Preview: 0, Editing: 1 },
+    MarkdownString: class {},
+    comments: {
+      createCommentController: () => ({
+        createCommentThread(uri, range, comments) {
+          const thread = { uri, range, comments, dispose: noop }
+          threads.push(thread)
+          return thread
+        },
+      }),
+    },
     commands: {
       registerCommand: (name, fn) => {
         commands.set(name, fn)
@@ -131,6 +152,24 @@ test('Home shows saved project settings, updates them, and a linked skill never 
     workspaceState: { get: noop, update: noop },
     asAbsolutePath: (p) => path.resolve(p),
   })
+  return {
+    f,
+    commands,
+    tree,
+    threads,
+    session,
+    saved,
+    repositoryId,
+    messages,
+    reveals,
+    eventsFromHost,
+    receive: (message) => receive(message),
+  }
+}
+
+test('Home shows saved project settings, updates them, and a linked skill never launches inspection on create', async (t) => {
+  const { f, commands, tree, session, saved, repositoryId, messages, reveals, eventsFromHost, receive } =
+    activate(t)
   const label = (key) => tree.getChildren().find((x) => x.action === key)?.label
   await commands.get('reviewhub.refresh')()
   assert.match(label('configureAI'), /sample-model.*思考强度 高/)
@@ -177,6 +216,75 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   assert.deepEqual(reveals.at(-1), ['src/中文.ts', 'src'])
   await receive({ type: 'comment', id: second.id, first: 0, last: 1, side: 'before', body: 'base comment' })
   assert.equal(f.rpc('comments', r.id)[0].anchors[0].status, 'historical')
-  assert.equal(eventsFromHost.at(-1).type, 'done')
+  assert.equal(eventsFromHost.at(-1).type, 'done', eventsFromHost.at(-1).message)
+  assert.deepEqual(messages, [])
+})
+
+test('Diff comments preserve tree rows until a concurrent change requires a full reload', async (t) => {
+  const { f, commands, tree, threads, eventsFromHost, receive, messages } = activate(t)
+  f.write('main.ts', 'hello\r\n\r\n😀\r\n')
+  await commands.get('reviewhub.working')()
+  const [r] = f.rpc('list', null, { repo: f.repo })
+  const file = () => tree.getChildren().find((g) => g.icon === 'files').children[0]
+  const comments = () => tree.getChildren().find((g) => g.viewKind === 'commentsGroup')
+  const row = file()
+  const group = comments()
+  assert.equal(tree.getParent(row).icon, 'files')
+  await commands.get('reviewhub.diff')(row)
+  await receive({ type: 'ready' })
+  const { id } = eventsFromHost.at(-1)
+  const add = { type: 'comment', id, side: 'after', first: 1, last: 1, body: ' blank ' }
+  await receive({ ...add, id: 'old-page' })
+  assert.equal(eventsFromHost.length, 1)
+  for (const [args, error] of [
+    [{ last: 99 }, '代码范围无效。'],
+    [{ type: 'definition', column: 1 }, '列号无效。'],
+    [{ body: ' ' }, '请先输入内容。'],
+    [{ side: 'before', fix: true }, '当前快照仅支持保存评论。'],
+    [{ type: 'reply', commentId: 'missing' }, '讨论位置已变化。'],
+  ]) {
+    await receive({ ...add, ...args })
+    assert.equal(eventsFromHost.at(-1).message, error)
+  }
+  assert.equal(f.rpc('comments', r.id).length, 0)
+  await receive(add)
+  assert.equal(eventsFromHost.at(-1).type, 'done', eventsFromHost.at(-1).message)
+  const [c] = f.rpc('comments', r.id)
+  assert.equal(c.anchors[0].selectedText, '\n')
+  assert.equal(file(), row)
+  assert.match(row.detail, /1 条评论$/)
+  assert.equal(comments(), group)
+  const [child] = group.children
+  assert.equal(child.label, 'blank')
+  assert.equal(tree.getParent(child), group)
+  await receive({ ...add, type: 'reply', commentId: c.id, body: 'reply' })
+  assert.equal(group.children[0], child)
+  assert.equal(eventsFromHost.at(-2).comments[0].replies[0].body, 'reply')
+  const [thread] = threads
+  await commands.get('reviewhub.reply')({ thread, text: 'inline reply' })
+  assert.equal(eventsFromHost.at(-1).comments[0].replies[1].body, 'inline reply')
+  const editing = thread.comments.find((x) => x.id === c.id)
+  editing.mode = 1
+  editing.body = 'inline edit'
+  await commands.get('reviewhub.applyEdit')(editing)
+  assert.equal(group.children[0], child)
+  assert.equal(child.label, 'inline edit')
+  assert.equal(eventsFromHost.at(-1).comments[0].body, 'inline edit')
+  f.rpc('comment.edit', c.id, { body: 'external edit', human: true })
+  await receive({ ...add, first: 2, last: 2, body: 'emoji' })
+  assert.equal(eventsFromHost.at(-1).type, 'done', eventsFromHost.at(-1).message)
+  assert.notEqual(file(), row)
+  assert.match(file().detail, /2 条评论$/)
+  assert.deepEqual(
+    comments().children.map((x) => x.label),
+    ['external edit', 'emoji'],
+  )
+  assert.equal(tree.getParent(comments().children[1]), comments())
+  assert.equal(f.rpc('comments', r.id)[1].anchors[0].range.endColumn, 2)
+  f.write('main.ts', 'new content')
+  await commands.get('reviewhub.refresh')()
+  assert.equal(eventsFromHost.at(-1).stale, true)
+  await receive(add)
+  assert.equal(eventsFromHost.at(-1).message, '审查已变化，请刷新。')
   assert.deepEqual(messages, [])
 })

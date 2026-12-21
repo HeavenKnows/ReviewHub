@@ -229,10 +229,12 @@ exports.run = async () => {
   await exec('workbench.action.closeActiveEditor')
   await exec('reviewhub.source', { path: 'src/中文.ts' })
   await exec('reviewhub.diff')
-  assert.ok(
-    v.window.visibleTextEditors.some((e) => e.document.uri.scheme === 'reviewhub'),
-    'No virtual diff',
-  )
+  const activeTab = () => v.window.tabGroups.activeTabGroup.activeTab
+  for (let n = 0; n < 30 && !(activeTab()?.input instanceof v.TabInputWebview); n++) await pause(100)
+  const diffTab = activeTab()
+  assert.ok(diffTab?.input instanceof v.TabInputWebview, 'No review Diff panel')
+  assert.ok(diffTab.input.viewType.endsWith('reviewhub.diff'), diffTab.input.viewType)
+  assert.equal(diffTab.label, '审查 · 中文.ts')
   await exec('workbench.action.closeActiveEditor')
   // Use the actual multi-select picker. The fixture lists src/, .gitignore and main.ts first.
   const moduleReview = exec('reviewhub.module')

@@ -1,39 +1,22 @@
 import * as v from 'vscode'
-import { randomBytes, randomUUID, createHash } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { Review } from './model'
 import { zh } from './labels'
+import type { DiffPage, DiffMessage } from './diffPage'
 
-type Part = { index: number; oldIndex: number; count: number; oldCount: number }
-export type Comparison = { before: string; after: string; originalPath: string; hunks: Part[] }
-export type DiffMessage = {
-  type: string
-  side: 'before' | 'after'
-  first: number
-  last: number
-  column: number
-  body: string
-  fix?: boolean
-  direction: number
-  commentId?: string
-}
 type Page = {
-  reviewId: string
-  file: string
-  data: Comparison
+  id: string
+  diff: DiffPage
+  review: Review
   line?: number
   historical?: boolean
-  id: string
-  task: boolean
-  version: string
-  handle: (m: DiffMessage) => Promise<void>
+  handle: (message: DiffMessage) => Promise<void>
 }
-const digest = (s: string) => createHash('sha256').update(s).digest('hex')
+
 export class DiffView {
   private panel?: v.WebviewPanel
   private page?: Page
   private ready = false
-  private review?: Review
-  private hashes?: { before: string; after: string }
   constructor(
     private context: v.ExtensionContext,
     private reveal: (p: string) => void,
@@ -42,96 +25,35 @@ export class DiffView {
     return !!this.panel?.active
   }
   get path() {
-    return this.page?.file
+    return this.page?.diff.file
   }
   dispose() {
     this.panel?.dispose()
   }
-  private details() {
-    const page = this.page!,
-      r = this.review!
-    const file = r.files.find((f) => f.path === page.file)
-    const comments = page.task
-      ? []
-      : r.comments.flatMap((c) => {
-          const a = c.anchors.at(-1)!
-          const side = a.status === 'historical' ? 'before' : 'after'
-          if (
-            a.path !== (side === 'before' ? page.data.originalPath : page.file) ||
-            a.contentHash !== this.hashes?.[side]
-          )
-            return []
-          return [
-            {
-              id: c.id,
-              side,
-              first: a.range.startLine,
-              last: a.range.endLine,
-              author: c.ai ? 'AI 初审' : '我',
-              body: c.body,
-              status: zh(c.status),
-              replies: c.replies.map((reply) => ({
-                author: reply.author === 'human' ? '我' : 'AI',
-                body: reply.body,
-              })),
-            },
-          ]
-        })
-    const stale = !page.task && (r.current !== page.version || !file)
-    const writable = !stale && !page.task && r.status === 'active'
-    return {
-      comments,
-      stale,
-      writable,
-      fix: writable && !r.readOnly,
-      reviewed: file?.progress === 'reviewed',
-    }
-  }
   update(r: Review) {
-    if (!this.page || this.page.reviewId !== r.id) return
-    this.review = r
+    const page = this.page
+    if (!page || page.diff.reviewId !== r.id) return
+    page.review = r
     if (this.ready)
-      void this.panel?.webview.postMessage({ type: 'state', id: this.page.id, ...this.details() })
+      void this.panel?.webview.postMessage({ type: 'state', id: page.id, ...page.diff.details(r) })
   }
   private send() {
-    const p = this.page
-    if (!p || !this.ready) return
+    if (!this.page || !this.ready) return
+    const { id, diff, review, line, historical } = this.page
     void this.panel?.webview.postMessage({
       type: 'diff',
-      id: p.id,
-      file: p.file,
-      line: p.line,
-      historical: p.historical,
-      task: p.task,
-      ...p.data,
-      ...this.details(),
-    })
-    this.reveal(p.file)
-  }
-  show(
-    column: v.ViewColumn,
-    review: Review,
-    file: string,
-    data: Comparison,
-    title: string,
-    task: boolean,
-    handle: Page['handle'],
-    line?: number,
-    historical?: boolean,
-  ) {
-    this.page = {
-      id: randomUUID(),
-      reviewId: review.id,
-      version: review.current,
-      file,
-      data,
-      task,
-      handle,
+      id,
+      file: diff.file,
       line,
       historical,
-    }
-    this.review = review
-    this.hashes = { before: digest(data.before), after: digest(data.after) }
+      task: diff.comparisonOnly,
+      ...diff.data,
+      ...diff.details(review),
+    })
+    this.reveal(diff.file)
+  }
+  show(column: v.ViewColumn, title: string, page: Omit<Page, 'id'>) {
+    this.page = { id: randomUUID(), ...page }
     if (this.panel) {
       this.panel.title = title
       this.panel.reveal(this.panel.viewColumn)
@@ -147,7 +69,7 @@ export class DiffView {
     }))
     const web = panel.webview
     const visible = panel.onDidChangeViewState(() => {
-      if (panel.active && this.page) this.reveal(this.page.file)
+      if (panel.active && this.page) this.reveal(this.page.diff.file)
     })
     const listener = web.onDidReceiveMessage(async (m) => {
       if (!m || this.panel !== panel) return
@@ -176,7 +98,6 @@ export class DiffView {
       this.panel = undefined
       this.page = undefined
       this.ready = false
-      this.review = undefined
     })
     const asset = (name: string) => web.asWebviewUri(v.Uri.joinPath(assets, name))
     const nonce = randomBytes(18).toString('hex')

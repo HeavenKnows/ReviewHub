@@ -10,7 +10,7 @@ import {
   Scope,
   Snapshot,
   Comment,
-  Range,
+  type AddComment,
   check,
   scope,
   now,
@@ -337,20 +337,7 @@ export class Reviews extends Store {
     if (operation === 'complete') this.save(r)
     return r
   }
-  add(
-    id: string,
-    args: {
-      path: string
-      body: string
-      range: Range
-      hash: string
-      severity?: Comment['severity']
-      version?: number
-      commentId?: string
-      historical?: boolean
-    },
-    worktree?: ReturnType<typeof git.identify>,
-  ) {
+  add(id: string, args: AddComment, worktree?: ReturnType<typeof git.identify>) {
     const r = this.review(id),
       p = relativePath.parse(args.path)
     if (worktree)
