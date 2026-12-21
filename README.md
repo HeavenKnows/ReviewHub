@@ -188,7 +188,7 @@ macOS 把 Ctrl+Alt 换成 Cmd+Option。若和已有键位冲突，在键盘快�
 
 ## 服务端与 CLI
 
-独立部署包 `reviewhub-server-0.2.22.tgz` 包含已打包的 Node 入口与协议，无运行时 npm 依赖。可与扩展分开安装。详见[部署方案和远程命令](docs/deployment.md)。
+独立部署包 `reviewhub-server-0.2.23.tgz` 包含已打包的 Node 入口与协议，无运行时 npm 依赖。可与扩展分开安装。详见[部署方案和远程命令](docs/deployment.md)。
 
 - **独立服务端**：在仓库所在机器运行 `reviewhub serve --repo /path/to/repo`，可通过 SSH 标准输入输出访问，无需开放额外的 HTTP 端口。
 - **MCP**：使用 `reviewhub mcp --repo /path/to/repo`，让兼容客户端查询审查、领取任务、回复评论和提交修复报告。MCP 接口不提供最终验收操作。

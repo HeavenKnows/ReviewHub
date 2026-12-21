@@ -18,16 +18,16 @@
 
 ## 安装服务端
 
-将构建产物 `reviewhub-server-0.2.22.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
+将构建产物 `reviewhub-server-0.2.23.tgz` 复制到目标机器。在普通用户的独立目录里解包，目录放在业务仓库外。系统需能从 PATH 运行 Git 和 Node.js 22.13+。示例使用 POSIX shell。
 
 ```sh
 mkdir -p "$HOME/apps/reviewhub"
-tar -xzf reviewhub-server-0.2.22.tgz -C "$HOME/apps/reviewhub" --strip-components=1
+tar -xzf reviewhub-server-0.2.23.tgz -C "$HOME/apps/reviewhub" --strip-components=1
 node "$HOME/apps/reviewhub/dist/cli.js" --help
 node "$HOME/apps/reviewhub/dist/cli.js" reviews list --repo /srv/project
 ```
 
-也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.22.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.22.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
+也可以安装到独立前缀，例如 `npm install --prefix ~/apps/rh --ignore-scripts --offline --no-audit --no-fund ./reviewhub-server-0.2.23.tgz`，使用前缀下的 node_modules/.bin/reviewhub。Windows PowerShell 可用 `tar.exe -xzf .\reviewhub-server-0.2.23.tgz`，随后运行 `node .\package\dist\cli.js --help`。版本更新前停止所有写入并备份数据目录。
 
 ### 从另一台机器访问
 

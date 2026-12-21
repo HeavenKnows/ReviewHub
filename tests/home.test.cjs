@@ -29,8 +29,8 @@ function activate(t) {
     static parse(s) {
       return new Uri(s)
     }
-    static joinPath() {
-      return new Uri('icon')
+    static joinPath(base, ...parts) {
+      return new Uri(path.join(base?.fsPath || process.cwd(), ...parts))
     }
     toString() {
       return this.path
@@ -316,27 +316,40 @@ test('Diff uses the same panel by default, returns to the original and honors th
   api.window.showTextDocument = async (u, opt) => {
     shown = opt.viewColumn
   }
-  const u = new api.Uri(path.join(f.repo, 'main.ts'))
+  // On Windows the runner's temporary directory can have a short name.
+  // Resolve the target from the URI opened by the host, like a language service.
+  let external = false
+  const outside = new api.Uri(path.join(f.dir, 'sdk', 'header.hpp'))
   let text = 'int target();'
-  api.workspace.openTextDocument = async () => ({
-    uri: u,
+  api.workspace.openTextDocument = async (uri) => ({
+    uri,
     lineCount: 1,
     lineAt: () => ({ text }),
     getText: () => text,
     validatePosition: (p) => p,
   })
-  api.commands.executeCommand = async (name) =>
+  api.commands.executeCommand = async (name, uri) =>
     name === 'vscode.executeDefinitionProvider'
-      ? [{ uri: u, range: { start: { line: 0, character: 4 } } }]
+      ? [{ uri: external ? outside : uri, range: { start: { line: 0, character: 4 } } }]
       : undefined
   const jump = { id: initial.id, type: 'definition', side: 'after', first: 0, last: 0, column: 5 }
   await receive(jump)
   const source = eventsFromHost.at(-1)
   assert.equal(source.source, true, source.message)
+  assert.equal(source.file, 'main.ts')
+  assert.equal(source.writable, true)
   assert.equal(source.after, text)
   assert.equal(shown, undefined)
   await receive({ id: source.id, type: 'back' })
   assert.equal(eventsFromHost.at(-1).id, initial.id)
+  external = true
+  await receive(jump)
+  const library = eventsFromHost.at(-1)
+  assert.equal(library.file, 'header.hpp', library.message)
+  assert.equal(library.external, true)
+  assert.equal(library.writable, false)
+  await receive({ id: library.id, type: 'back' })
+  external = false
   text = 'removed'
   await receive(jump)
   assert.match(eventsFromHost.at(-1).message, /无法跳转/)

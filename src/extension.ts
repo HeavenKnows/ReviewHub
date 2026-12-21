@@ -1135,7 +1135,9 @@ export function activate(context: v.ExtensionContext) {
     const doc = await ws.openTextDocument(u)
     if (!diffView.current(page)) return
     const projectPath = relative(u)
-    const p = projectPath || ws.asRelativePath(u)
+    // Only repository paths are used for anchors. For SDKs and virtual
+    // documents keep the original URI and show just its filename.
+    const p = projectPath || path.basename(u.fsPath || u.path) || '外部源码'
     const text = doc.getText()
     ensure(text.length <= 2 * 1024 * 1024, '文件过大，无法在差异页预览。')
     let writable = !!projectPath && sources.has(p) && !doc.isDirty && !page.comparisonOnly
