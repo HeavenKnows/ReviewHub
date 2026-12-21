@@ -90,6 +90,12 @@ test('Index and commit reviews freeze exact child revisions without using the ch
   const missing = create(scopes)
   assert.deepEqual(paths(missing), [])
   assert.match(missing.submodules[0].note, /未初始化/)
+  fs.renameSync(path.join(repo, 'moved'), path.join(repo, name))
+  const recovered = rpc('refresh', missing.id)
+  assert.deepEqual(paths(recovered), [file])
+  assert.equal(rpc('compare', missing.id, { path: file }).after, 'current\n')
+  assert.equal(recovered.submodules[0].note, undefined)
+  assert.equal(rpc('refresh', missing.id).current, recovered.current)
 })
 
 test('Combined parent comparisons also exclude skipped commits inside submodules', (t) => {

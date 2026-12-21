@@ -199,7 +199,7 @@ export class Reviews extends Store {
           : prev.hash === fingerprint(s.files[path])
             ? 'reviewed'
             : 'needs_rereview',
-        skip: f?.skip,
+        skip: f?.mode === '120000' ? 'symlink' : f?.skip,
         size: sizes.get(path),
       })
     }
@@ -225,8 +225,39 @@ export class Reviews extends Store {
     }
     this.save(r)
   }
+  // Reconstruct only missing gitlinks. Never replace an already frozen child
+  // with a newer checkout, even when other modules need a retry.
+  private retryModules(r: Review, s: Snapshot) {
+    const retry = new Set(r.submodules?.filter((m) => m.note).map((m) => m.path))
+    for (const file of r.files) if (file.skip === 'link/submodule') retry.add(file.path)
+    if (!retry.size) return
+    const base = this.snap(r.base)
+    const links = new Map<string, git.Comparison[]>()
+    const pairs = r.initialScopes.flatMap((p) =>
+      p.base && p.target ? [{ base: p.base, target: p.target }] : [],
+    )
+    if (pairs.length > 1) git.childRanges(r.root, pairs, links)
+    const marks: MergeOverride[] = []
+    const { modules, grew } = expandSubmodules(
+      r.root,
+      base,
+      s,
+      r.scopes,
+      false,
+      this.put,
+      marks,
+      links,
+      retry,
+    )
+    if (!modules) return
+    r.submodules = [...(r.submodules ?? []).filter((m) => !retry.has(m.path)), ...modules]
+    if (marks.length) r.overrides = [...(r.overrides ?? []), ...marks]
+    if (grew) r.base = this.saveSnapshot({ ...base, id: uid() })
+    s.id = uid()
+  }
   refresh(r: Review) {
     const s = r.readOnly ? this.snap(r.current) : this.live(r, 'refresh')
+    if (r.readOnly) this.retryModules(r, s)
     const current = this.snap(r.current)
     if (current.head === s.head && JSON.stringify(current.files) === JSON.stringify(s.files))
       s.id = current.id
@@ -267,30 +298,32 @@ export class Reviews extends Store {
       check(Number.isInteger(args.index) && r.scopes[args.index], 'Unknown scope')
       r.scopes.splice(args.index, 1)
     }
-    if (operation === 'unreviewed') {
-      const file = r.files.find((f) => f.path === args.path && !f.skip)
-      check(file, 'Unknown or skipped file')
+    if (operation === 'reviewed' || operation === 'unreviewed') {
+      const paths: unknown[] = args.paths ?? [args.path]
+      check(Array.isArray(paths) && paths.length, '请选择审查文件。')
       check(args.snapshot === r.current, 'File list changed. Refresh first.')
-      delete r.reviewed[file.path]
-      file.progress = 'unreviewed'
+      const files = new Map(r.files.map((file) => [file.path, file]))
+      const snapshot = operation === 'reviewed' ? this.snap(r.current) : undefined
+      for (const value of new Set(paths)) {
+        const p = relativePath.parse(value)
+        const file = files.get(p)
+        check(file && !file.skip, 'Unknown or skipped file')
+        if (snapshot) {
+          check(
+            r.readOnly || git.stillMatches(r.root, p, snapshot.files[p]),
+            'File list changed. Refresh first.',
+          )
+          r.reviewed[p] = { snapshot: snapshot.id, hash: fingerprint(snapshot.files[p]), at: now() }
+          file.progress = 'reviewed'
+        } else {
+          delete r.reviewed[p]
+          file.progress = 'unreviewed'
+        }
+      }
       this.save(r)
       return r
     }
-    if (operation !== 'reviewed') this.refresh(r)
-    else {
-      const s = this.snap(r.current)
-      check(
-        r.files.some((f) => f.path === args.path && !f.skip),
-        'Unknown or skipped file',
-      )
-      check(args.snapshot === s.id, 'File list changed. Refresh first.')
-      check(
-        r.readOnly || git.stillMatches(r.root, args.path, s.files[args.path]),
-        'File list changed. Refresh first.',
-      )
-      r.reviewed[args.path] = { snapshot: s.id, hash: fingerprint(s.files[args.path]), at: now() }
-      r.files.find((f) => f.path === args.path)!.progress = 'reviewed'
-    }
+    this.refresh(r)
     if (operation === 'complete') {
       check(!this.tasks(r.id).some(active), 'Finish or cancel active tasks first')
       check(
@@ -301,7 +334,7 @@ export class Reviews extends Store {
       )
       r.status = 'complete'
     }
-    if (operation === 'reviewed' || operation === 'complete') this.save(r)
+    if (operation === 'complete') this.save(r)
     return r
   }
   add(

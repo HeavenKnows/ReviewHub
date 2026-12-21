@@ -275,7 +275,9 @@ export function tree(root: string, ref: string | null, put: Put, index = false, 
     if (only && !only.has(p)) continue
     if (index) check(parts[2] === '0', 'Resolve index conflicts first')
     const skip = !mode.startsWith('100')
-      ? 'link/submodule'
+      ? mode === '120000'
+        ? 'symlink'
+        : 'link/submodule'
       : (sizes.get(oid) ?? Number(parts[3])) > maxSize
         ? 'large'
         : undefined
@@ -354,16 +356,7 @@ function resolveTextConflict(
     overrides.push({ path: file, base: pair.base, target: pair.target, line, lines, beforeHash, afterHash })
   }
 }
-// An empty disposable repository borrows only the source object database.
-// read-tree/apply/write-tree never operate on the user's index or worktree.
-export function combinedTree(
-  root: string,
-  pairs: Comparison[],
-  put: Put,
-  overrides: MergeOverride[],
-  links?: Map<string, Comparison[]>,
-  only?: Set<string>,
-) {
+function collapseRanges(root: string, pairs: Comparison[]) {
   // Collapse adjacent and overlapping forward ranges only if the entire
   // interval was selected. A gap always requires an independent patch.
   const ranges: Comparison[] = []
@@ -387,31 +380,48 @@ export function combinedTree(
     }
     ranges.push({ ...pair })
   }
-  if (ranges.length === 1) return tree(root, ranges[0].target, put, false, only)
+  return ranges
+}
+export function childRanges(root: string, pairs: Comparison[], links: Map<string, Comparison[]>) {
+  const ranges = collapseRanges(root, pairs)
+  if (ranges.length === 1) return
   // Git cannot replay gitlinks as source patches. Retain the exact selected
   // child ranges; comparing just the first and last SHA would include gaps.
-  if (links)
-    for (const { base, target } of ranges) {
-      const rows = list(root, [
-        'diff',
-        '--raw',
-        '--no-renames',
-        '--no-abbrev',
-        '--ignore-submodules=none',
-        '-z',
-        base,
-        target,
-        '--',
-      ])
-      for (let i = 0; i < rows.length; i += 2) {
-        const [oldMode, newMode, from, to] = rows[i].split(' ')
-        if (oldMode !== ':160000' || newMode !== '160000') continue
-        const name = relativePath.parse(rows[i + 1])
-        const selected = links.get(name) ?? []
-        selected.push({ base: from, target: to })
-        links.set(name, selected)
-      }
+  for (const { base, target } of ranges) {
+    const rows = list(root, [
+      'diff',
+      '--raw',
+      '--no-renames',
+      '--no-abbrev',
+      '--ignore-submodules=none',
+      '-z',
+      base,
+      target,
+      '--',
+    ])
+    for (let i = 0; i < rows.length; i += 2) {
+      const [oldMode, newMode, from, to] = rows[i].split(' ')
+      if (oldMode !== ':160000' || newMode !== '160000') continue
+      const name = relativePath.parse(rows[i + 1])
+      const selected = links.get(name) ?? []
+      selected.push({ base: from, target: to })
+      links.set(name, selected)
     }
+  }
+}
+// An empty disposable repository borrows only the source object database.
+// read-tree/apply/write-tree never operate on the user's index or worktree.
+export function combinedTree(
+  root: string,
+  pairs: Comparison[],
+  put: Put,
+  overrides: MergeOverride[],
+  links?: Map<string, Comparison[]>,
+  only?: Set<string>,
+) {
+  const ranges = collapseRanges(root, pairs)
+  if (ranges.length === 1) return tree(root, ranges[0].target, put, false, only)
+  if (links) childRanges(root, ranges, links)
   const objects = path.resolve(root, line(root, 'rev-parse', '--git-path', 'objects'))
   check(!/[\r\n]/.test(objects), '不支持路径含换行符的 Git 对象目录。')
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'reviewhub-merge-'))
@@ -574,7 +584,9 @@ export function disk(root: string, reason: string, put: Put, explicit: string[] 
               ? '100755'
               : '100644'
       const skip = !st.isFile()
-        ? 'link/submodule'
+        ? m === '120000'
+          ? 'symlink'
+          : 'link/submodule'
         : st.size > maxSize
           ? 'large'
           : excluded.test(p) && !explicit.includes(p)

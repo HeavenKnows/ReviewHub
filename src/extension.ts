@@ -7,6 +7,8 @@ import {
   RepositoryIndex,
   RepositoryEntry,
   moduleChoices,
+  selectedFiles,
+  nextFile,
   showWorkingChanges,
   commentSpans,
 } from './repository'
@@ -21,6 +23,7 @@ import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
 import { FixChat } from './chat'
+import { DiffView, type Comparison } from './diffView'
 import { CommitPicker } from './commitPicker'
 import { Standards } from './standards'
 import { ThreadTabs } from './threadTabs'
@@ -57,6 +60,30 @@ function group(label: string, icon: string, children: Item[]) {
   return item('group', label + ' · ' + children.length, icon, { children })
 }
 
+function groupModules(files: Item[], modules: NonNullable<Review['submodules']>) {
+  if (!modules.length) return files
+  const children = new Map(modules.map((m) => [m.path, [] as Item[]]))
+  const rows = files.filter((file) => {
+    const mod = modules.find((m) => file.path!.startsWith(m.path + '/'))
+    if (!mod) return true
+    children.get(mod.path)!.push({ ...file, label: file.path!.slice(mod.path.length + 1) })
+    return false
+  })
+  for (const m of modules) {
+    const nested = children.get(m.path)!
+    const revision =
+      m.from === m.to ? '工作树' : (m.from?.slice(0, 8) ?? '新增') + ' → ' + (m.to?.slice(0, 8) ?? '删除')
+    rows.push(
+      item('submodule', m.path, m.note ? 'warning' : 'repo', {
+        path: m.path,
+        children: nested.length ? nested : undefined,
+        detail: [m.note ?? nested.length + ' 个文件', m.combined ? '合并对比' : revision].join(' · '),
+        action: m.note ? 'refresh' : undefined,
+      }),
+    )
+  }
+  return rows.sort((a, b) => a.path!.localeCompare(b.path!))
+}
 export function activate(context: v.ExtensionContext) {
   const log = win.createOutputChannel('ReviewHub'),
     status = win.createStatusBarItem(v.StatusBarAlignment.Left, 5)
@@ -171,7 +198,7 @@ export function activate(context: v.ExtensionContext) {
   context.subscriptions.push(diffComments, sourceComments)
   const virtualSources = new Map<
     string,
-    { path: string; historical: boolean; id: string; originalComment?: string }
+    { path: string; historical: boolean; id: string; originalComment?: string; reviewPath?: string }
   >()
   const history = ws.registerTextDocumentContentProvider('reviewhub', {
     provideTextDocumentContent: (u) => content.get(u.toString()) || '',
@@ -186,12 +213,13 @@ export function activate(context: v.ExtensionContext) {
     tasks: Task[] = [],
     items: Item[] = [],
     busy = false
+  const parents = new WeakMap<Item, Item>()
   const tree = win.createTreeView<Item>('reviewhub.session', {
     canSelectMany: true,
     treeDataProvider: {
       onDidChangeTreeData: change.event,
       getChildren: (x) => (x ? x.children : items),
-      getParent: (x) => items.find((group) => group.children?.includes(x)),
+      getParent: (x) => parents.get(x),
       getTreeItem: (x) => {
         const i = new v.TreeItem(
           x.label,
@@ -215,6 +243,7 @@ export function activate(context: v.ExtensionContext) {
     treeDataProvider: {
       onDidChangeTreeData: repositoryChange.event,
       getChildren: (parent) => repository?.children(parent) ?? [],
+      getParent: (entry) => repository?.parent(entry),
       getTreeItem: (entry) => {
         const { directory, path: p, reviewId } = entry
         const i = new v.TreeItem(
@@ -235,10 +264,14 @@ export function activate(context: v.ExtensionContext) {
         }
         if (!directory) {
           const inReview = included.has(p)
-          i.description = inReview ? '已加入审查' : undefined
+          i.description = !sources.has(p) ? '已删除' : inReview ? '已加入审查' : undefined
           i.contextValue =
             !inReview && r?.status === 'active' && !r.readOnly ? 'repositoryCandidate' : 'repositoryFile'
-          i.command = { command: 'reviewhub.browse', title: '打开仓库文件', arguments: [entry] }
+          i.command = {
+            command: sources.has(p) ? 'reviewhub.browse' : 'reviewhub.source',
+            title: '打开仓库文件',
+            arguments: [entry],
+          }
         }
         return i
       },
@@ -671,17 +704,32 @@ export function activate(context: v.ExtensionContext) {
     )
   }
   const byPath = new Map<string, Item>()
-  function revealActive(editor = active()) {
-    if (!tree.visible || !editor || !r) return
+  function revealPath(p: string, force = false) {
+    const file = byPath.get(p)
+    if (tree.visible && file && !tree.selection.some((x) => x.path === p) && tree.selection.length < 2)
+      void tree.reveal(file, { select: true, focus: false }).then(undefined, () => {})
+    const entry = repository?.find(p)
+    if ((browser.visible || force) && entry && (force || browser.selection[0] !== entry))
+      void browser.reveal(entry, { select: true, focus: false }).then(undefined, () => {})
+    else if (force && !entry) void win.showInformationMessage('仓库快照中没有该路径。')
+  }
+  function activePath(editor = active()) {
+    if (!r) return
+    if (diffView.active) return diffView.path
+    if (!editor) return
     const u = editor.document.uri
     const meta = virtualSources.get(u.toString())
-    const p = meta && meta.id === r.id ? meta.path : relative(u)
-    const file = p && byPath.get(p)
-    if (file && !tree.selection.includes(file))
-      void tree.reveal(file, { select: true, focus: false, expand: false }).then(undefined, () => {})
+    return meta?.id === r.id ? (meta.reviewPath ?? meta.path) : relative(u)
+  }
+  function revealActive(editor = active()) {
+    const p = activePath(editor)
+    if (p) revealPath(p)
   }
   context.subscriptions.push(
     tree.onDidChangeVisibility((e) => {
+      if (e.visible) revealActive()
+    }),
+    browser.onDidChangeVisibility((e) => {
       if (e.visible) revealActive()
     }),
   )
@@ -739,7 +787,9 @@ export function activate(context: v.ExtensionContext) {
     r.updatedAt = data.updatedAt
     if (index < 0) {
       r.comments.push(c)
-      commentsGroup.children.push(commentItem(c))
+      const next = commentItem(c)
+      parents.set(next, commentsGroup)
+      commentsGroup.children.push(next)
       commentsGroup.label = '评论 · ' + commentsGroup.children.length
       change.fire(commentsGroup)
       const p = latest(c).path,
@@ -762,6 +812,7 @@ export function activate(context: v.ExtensionContext) {
         change.fire(child)
       }
     }
+    diffView.update(r)
     updateStatus(r)
     if (index >= 0) chat.update(r, tasks)
     syncThreads()
@@ -852,7 +903,11 @@ export function activate(context: v.ExtensionContext) {
     r = data.review as Review
     sources = new Set(data.sources)
     if (refreshRanges) controller.commentingRangeProvider = ranges
-    if (refreshRanges || repository?.reviewId !== r.id) repository = new RepositoryIndex(r.id, sources)
+    if (refreshRanges || repository?.reviewId !== r.id || refresh) {
+      const paths = new Set(sources)
+      for (const f of r.files) if (f.status === 'deleted' && !f.skip) paths.add(f.path)
+      repository = new RepositoryIndex(r.id, paths)
+    }
     const scopeChanged = included.size !== r.files.length || r.files.some((f) => !included.has(f.path))
     included = new Set(r.files.map((f) => f.path))
     browser.description = (r.readOnly ? '快照 · ' : '') + sources.size + ' 个文件'
@@ -922,27 +977,6 @@ export function activate(context: v.ExtensionContext) {
           ),
         },
       ),
-      ...(modules.length
-        ? [
-            group(
-              'Git 子模块',
-              'repo',
-              modules.map((m) =>
-                item('submodule', m.path, m.note ? 'warning' : 'repo', {
-                  detail: [
-                    m.note,
-                    m.combined ? '合并对比' : m.from === m.to ? '工作树' : undefined,
-                    m.from === m.to
-                      ? m.from?.slice(0, 8)
-                      : (m.from?.slice(0, 8) ?? '新增') + ' → ' + (m.to?.slice(0, 8) ?? '删除'),
-                  ]
-                    .filter(Boolean)
-                    .join(' · '),
-                }),
-              ),
-            ),
-          ]
-        : []),
       ...(overrides.length
         ? [
             group(
@@ -971,33 +1005,37 @@ export function activate(context: v.ExtensionContext) {
       group(
         '审查文件 · ' + r.files.filter((f) => f.progress === 'reviewed').length + ' 个已审',
         'files',
-        r.files.map((f) =>
-          item(
-            'file',
-            f.path,
-            f.skip
-              ? 'warning'
-              : f.progress === 'reviewed'
-                ? 'pass-filled'
-                : f.progress === 'needs_rereview'
-                  ? 'history'
-                  : 'file-code',
-            {
-              path: f.path,
-              detail:
-                fileDescription(f, counts.get(f.path)) +
-                (overrideCounts.has(f.path) ? ' · ' + overrideCounts.get(f.path) + ' 处覆盖' : ''),
-              viewKind:
-                r?.status !== 'active' || f.skip
-                  ? 'frozenFile'
-                  : f.progress === 'reviewed'
-                    ? 'reviewedFile'
-                    : f.progress === 'needs_rereview'
-                      ? 'rereviewFile'
-                      : 'file',
-              action: 'source',
-            },
+        groupModules(
+          r.files.map((f) =>
+            item(
+              'file',
+              f.path,
+              f.skip
+                ? 'warning'
+                : f.progress === 'reviewed'
+                  ? 'pass-filled'
+                  : f.progress === 'needs_rereview'
+                    ? 'history'
+                    : 'file-code',
+              {
+                path: f.path,
+                id: r?.id,
+                detail:
+                  fileDescription(f, counts.get(f.path)) +
+                  (overrideCounts.has(f.path) ? ' · ' + overrideCounts.get(f.path) + ' 处覆盖' : ''),
+                viewKind:
+                  r?.status !== 'active' || f.skip
+                    ? 'frozenFile'
+                    : f.progress === 'reviewed'
+                      ? 'reviewedFile'
+                      : f.progress === 'needs_rereview'
+                        ? 'rereviewFile'
+                        : 'file',
+                action: 'source',
+              },
+            ),
           ),
+          modules,
         ),
       ),
       commentsGroup,
@@ -1029,8 +1067,15 @@ export function activate(context: v.ExtensionContext) {
       ),
     ]
     byPath.clear()
-    for (const group of items)
-      for (const node of group.children ?? []) if (node.kind === 'file') byPath.set(node.path!, node)
+    function indexRows(parent: Item) {
+      for (const node of parent.children ?? []) {
+        parents.set(node, parent)
+        if (node.kind === 'file') byPath.set(node.path!, node)
+        if (node.children) indexRows(node)
+      }
+    }
+    items.forEach(indexRows)
+    diffView.update(r)
     change.fire()
     revealActive()
     syncThreads()
@@ -1049,6 +1094,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function activateReview(next: Review, base: v.Uri, initial?: any) {
     if (next.id !== r?.id) {
+      diffView.dispose()
       worker.dispose()
       tabs.clear()
       questions.dispose()
@@ -1228,28 +1274,215 @@ export function activate(context: v.ExtensionContext) {
       )?.t
     )
   }
-  async function diff(p: string, t?: Task, line?: number, sinceRepair = false) {
-    const reviewId = review().id
-    const d = await rpc('compare', { path: p, taskId: t?.id, sinceRepair })
-    ensure(r?.id === reviewId, '审查已切换。')
-    const left = virtual(p, d.before),
-      right = virtual(p, d.after)
-    if (!t) {
-      virtualSources.set(left.toString(), { id: review().id, path: d.originalPath, historical: true })
-      virtualSources.set(right.toString(), { id: review().id, path: p, historical: false })
+  const diffView = new DiffView(context, (p) => revealPath(p))
+  context.subscriptions.push(diffView)
+  let diffRequest = 0
+  async function jumpFromDiff(
+    p: string,
+    lines: string[],
+    row: number,
+    column: number,
+    definition: boolean,
+  ) {
+    const id = review().id
+    await rpc('validate', { path: p })
+    ensure(r?.id === id, '审查已切换。')
+    const doc = await ws.openTextDocument(uri(p))
+    const requested = lines[row]
+    let line = Math.min(row, doc.lineCount - 1)
+    if (doc.lineAt(line).text !== requested) {
+      const live = doc.getText().split(/\r?\n/)
+      const same = live.indexOf(requested)
+      if (same >= 0 && same === live.lastIndexOf(requested)) line = same
+      else if (definition) {
+        const symbol =
+          (requested.slice(0, column).match(/[\w$]*$/)?.[0] ?? '') +
+          (requested.slice(column).match(/^[\w$]*/)?.[0] ?? '')
+        ensure(symbol, '该行在工作树中已变化，请选择符号。')
+        const matches =
+          (
+            await cmd.executeCommand<v.SymbolInformation[]>('vscode.executeWorkspaceSymbolProvider', symbol)
+          )?.filter((x) => x.name === symbol) ?? []
+        ensure(matches.length, '工作树的代码版本不同，未找到该符号。')
+        return showDefinitions(matches.map((x) => x.location))
+      } else void win.showInformationMessage('工作树内容与审查版本不同，已打开附近行。')
     }
-    await cmd.executeCommand(
-      'vscode.diff',
-      left,
-      right,
-      (sinceRepair ? '修复后至当前' : t ? '修复' : '审查') + ' · ' + p,
-      {
-        viewColumn: codeColumn(),
-        ...(line ? { selection: new v.Range(line - 1, 0, line - 1, 0) } : {}),
-        preview: true,
-      },
+    const position = doc.validatePosition(new v.Position(line, column))
+    if (!definition) {
+      const editor = await showCode(doc.uri)
+      editor.selection = new v.Selection(position, position)
+      editor.revealRange(editor.selection, v.TextEditorRevealType.InCenter)
+      return
+    }
+    const locations = await cmd.executeCommand<(v.Location | v.LocationLink)[]>(
+      'vscode.executeDefinitionProvider',
+      doc.uri,
+      position,
     )
-    syncThreads()
+    ensure(locations?.length, '未找到定义。请检查仓库所在机器的语言服务与索引。')
+    return showDefinitions(
+      locations.map((loc) =>
+        'targetUri' in loc
+          ? new v.Location(loc.targetUri, loc.targetSelectionRange ?? loc.targetRange)
+          : loc,
+      ),
+    )
+  }
+  async function showDefinitions(locations: v.Location[]) {
+    const target =
+      locations.length === 1
+        ? locations[0]
+        : (
+            await win.showQuickPick(
+              locations.map((loc) => ({
+                label: ws.asRelativePath(loc.uri),
+                description: 'L' + (loc.range.start.line + 1),
+                loc,
+              })),
+              { title: '选择定义' },
+            )
+          )?.loc
+    if (target)
+      await win.showTextDocument(target.uri, {
+        viewColumn: codeColumn(),
+        preview: true,
+        selection: target.range,
+      })
+  }
+  async function diff(
+    p: string,
+    t?: Task,
+    line?: number,
+    sinceRepair = false,
+    historical = false,
+    override?: number,
+  ): Promise<void> {
+    const current = review(),
+      request = ++diffRequest
+    const mark = override === undefined ? undefined : current.overrides?.[override]
+    const data: Comparison = mark
+      ? await rpc('merge.preview', { index: override, withHunks: true })
+      : await rpc('compare', { path: p, taskId: t?.id, sinceRepair })
+    if (request !== diffRequest || r?.id !== current.id) return
+    const title =
+      (mark ? '覆盖 · ' + mark.target.slice(0, 8) : sinceRepair ? '修复后至当前' : t ? '修复' : '审查') +
+      ' · ' +
+      path.posix.basename(p)
+    const snapshot = current.current
+    const comparisonOnly = !!t || !!mark
+    diffView.show(
+      codeColumn(),
+      current,
+      p,
+      data,
+      title,
+      comparisonOnly,
+      async (m) => {
+        ensure(r?.id === current.id, '审查已切换。')
+        if (m.type === 'locate') return revealPath(p, true)
+        if (m.type === 'refresh') return diff(p, t, line, sinceRepair, historical, override)
+        if (m.type === 'file') {
+          const target = nextFile(t?.changes ?? r.files, p, m.direction === -1 ? -1 : 1)
+          ensure(target, '没有其他可查看的文件。')
+          return diff(target, t)
+        }
+        if (m.type === 'mark') {
+          ensure(!comparisonOnly && r.current === snapshot, '审查已变化，请刷新。')
+          const row = byPath.get(p)
+          ensure(row, '文件已不在审查中。')
+          return command(
+            r.files.find((f) => f.path === p)?.progress === 'reviewed' ? 'unreviewed' : 'reviewed',
+            { path: p },
+          )
+        }
+        const old = m.side === 'before'
+        const file = old ? data.originalPath : p
+        const text = old ? data.before : data.after
+        const lines = text.split(/\r?\n/)
+        ensure(
+          Number.isInteger(m.first) &&
+            Number.isInteger(m.last) &&
+            m.first >= 0 &&
+            m.last >= m.first &&
+            m.last < lines.length,
+          '代码范围无效。',
+        )
+        if (m.type === 'open' || m.type === 'definition') {
+          ensure(
+            Number.isInteger(m.column) && m.column >= 0 && m.column <= lines[m.first].length,
+            '列号无效。',
+          )
+          return jumpFromDiff(
+            m.type === 'open' ? p : file,
+            lines,
+            m.first,
+            m.column,
+            m.type === 'definition',
+          )
+        }
+        ensure(!comparisonOnly && r.current === snapshot && r.status === 'active', '审查已变化，请刷新。')
+        const body = m.body?.trim()
+        ensure(body, '请先输入内容。')
+        const selected = lines.slice(m.first, m.last + 1).join('\n')
+        if (m.type === 'ask') {
+          ensure(
+            body.length <= 4000 && selected.length <= 16000,
+            '问题最多 4000 字符，代码最多 16000 字符。',
+          )
+          return questions.show(
+            r.root,
+            { path: file, line: m.first + 1, end: m.last + 1, text: selected },
+            projectAI.get(r) ?? defaultAI,
+            undefined,
+            body,
+            Promise.resolve(preview(lines, m.first, m.last)),
+          )
+        }
+        if (m.type === 'reply') {
+          const c = r.comments.find((c) => c.id === m.commentId)
+          ensure(c && latest(c).path === file && latest(c).contentHash === hash(text), '讨论位置已变化。')
+          const response = await rpc('comment.reply', {
+            id: c.id,
+            body,
+            human: true,
+            reviewId: r.id,
+            since: r.updatedAt,
+            includeSources: true,
+          })
+          if (r?.id === current.id) await applyComment(response)
+          return
+        }
+        ensure(m.type === 'comment' && (!m.fix || (!old && !r.readOnly)), '当前快照仅支持保存评论。')
+        ensure(
+          old || r.readOnly || !ws.textDocuments.some((d) => relative(d.uri) === file && d.isDirty),
+          '请先保存工作树文件。',
+        )
+        const blank = !selected.length && m.last + 1 < lines.length
+        const response = await rpc('add', {
+          path: file,
+          body,
+          since: r.updatedAt,
+          includeSources: true,
+          historical: old,
+          hash: hash(text),
+          severity: 'note',
+          range: {
+            startLine: m.first,
+            startColumn: 0,
+            endLine: m.last + (blank ? 1 : 0),
+            endColumn: blank ? 0 : lines[m.last].length,
+          },
+        })
+        if (r?.id !== current.id) return
+        await applyComment(response)
+        if (m.fix && r?.id === current.id)
+          await dispatch([
+            response.comment ?? response.review.comments.find((c: Comment) => c.id === response.commentId),
+          ])
+      },
+      line,
+      historical,
+    )
   }
   async function open(p: string) {
     const f = review().files.find((f) => f.path === p)
@@ -1703,6 +1936,7 @@ export function activate(context: v.ExtensionContext) {
     for (const t of target) t.collapsibleState = expand ? state.Expanded : state.Collapsed
   }
   async function clearReview() {
+    diffView.dispose()
     worker.dispose()
     r = undefined
     root = undefined
@@ -1924,7 +2158,21 @@ export function activate(context: v.ExtensionContext) {
 
     if (['new', 'working', 'module', 'files', 'add', 'switch'].includes(k))
       return start(k, x, Array.isArray(multi) ? multi : undefined)
-    if (k === 'refresh') return reload(true)
+    if (k === 'locate') {
+      const p = activePath()
+      ensure(p, '请先打开审查文件。')
+      revealPath(p, true)
+      return
+    }
+    if (k === 'refresh') {
+      await reload(true)
+      if (x?.kind === 'submodule') {
+        const note = r?.submodules?.find((m) => m.path === x.path)?.note
+        if (note)
+          void win.showWarningMessage(x.path + ' · ' + note + '。请在仓库所在机器检查子模块及对应提交。')
+      }
+      return
+    }
     const current = review()
     if (k === 'findFile') return findFile()
     if (k === 'browse') return browse(x)
@@ -2004,38 +2252,27 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'source' && x?.kind === 'override') {
       const mark = current.overrides?.[x.index]
       ensure(mark && x.id === current.id, '审查已切换，请重新选择。')
-      const preview = await rpc('merge.preview', { index: x.index })
-      ensure(current.id === r?.id, '审查已切换。')
-      return cmd.executeCommand(
-        'vscode.diff',
-        virtual(mark.path, preview.before),
-        virtual(mark.path, preview.after),
-        '覆盖前 ↔ 采用 ' +
-          mark.base.slice(0, 8) +
-          ' → ' +
-          mark.target.slice(0, 8) +
-          ' · ' +
-          mark.path +
-          ' · 合入时 L' +
-          mark.line,
-        { viewColumn: codeColumn(), preview: true },
-      )
+      return diff(mark.path, undefined, undefined, false, false, x.index)
     }
     if (['source', 'diff', 'reviewed', 'unreviewed'].includes(k)) {
       const p =
         (x instanceof v.Uri ? relative(x) : x?.path) ||
-        virtualSources.get(active()?.document.uri.toString() ?? '')?.path ||
-        relative(active()?.document.uri) ||
+        activePath() ||
         (await win.showQuickPick(current.files.map((f) => f.path)))
       if (!p) return
       if (k === 'source') return open(p)
       if (k === 'diff') return diff(p)
+      ensure(!x?.id || x.id === current.id, '审查已切换。')
+      const paths = selectedFiles(x, p, Array.isArray(multi) ? multi : undefined, tree.selection)
+      const selected = new Set(paths)
       ensure(
-        k === 'unreviewed' || !ws.textDocuments.some((d) => relative(d.uri) === p && d.isDirty),
-        '标记为已审前请先保存文件。',
+        k === 'unreviewed' ||
+          current.readOnly ||
+          !ws.textDocuments.some((d) => d.isDirty && selected.has(relative(d.uri) ?? '')),
+        '标记为已审前请先保存选中的文件。',
       )
       ensure(r?.id === current.id, '审查已切换。')
-      const updated = await rpc(k, { path: p, snapshot: current.current })
+      const updated = await rpc(k, { paths, snapshot: current.current })
       if (r?.id === current.id) await reload(false, { review: updated, sources, tasks })
       return
     }
@@ -2078,6 +2315,15 @@ export function activate(context: v.ExtensionContext) {
       if (k === 'comments' || k === 'edit') {
         if (k === 'edit') ensure(current.status === 'active', '审查已完成。')
         const a = latest(c)
+        if (
+          k === 'comments' &&
+          (current.readOnly || diffView.active || a.status === 'historical') &&
+          !['outdated', 'ambiguous'].includes(a.status)
+        ) {
+          const file = current.files.find((f) => f.path === a.path || f.from === a.path)
+          if (file && !file.skip)
+            return diff(file.path, undefined, a.range.startLine + 1, false, a.status === 'historical')
+        }
         let editor
         if (['ambiguous', 'outdated'].includes(a.status)) {
           const previous = ws.textDocuments.find(

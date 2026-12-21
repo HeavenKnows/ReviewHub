@@ -14,6 +14,7 @@ export function expandSubmodules(
   put: git.Put,
   overrides: MergeOverride[] = [],
   ranges?: Map<string, git.Comparison[]>,
+  retry?: Set<string>,
 ) {
   const names = new Set<string>()
   for (const snapshot of [base, target])
@@ -34,6 +35,7 @@ export function expandSubmodules(
   let grew = false
   const diff = scopes.some((s) => !['directory', 'file', 'repository'].includes(s.kind))
   for (const name of names) {
+    if (retry && !retry.has(name)) continue
     const prefix = name + '/'
     const selected = scopes.filter(
       (s) =>

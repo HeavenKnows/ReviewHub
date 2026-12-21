@@ -1,0 +1,400 @@
+const api = acquireVsCodeApi()
+const el = (id) => document.getElementById(id)
+const node = (tag, cls, text) => {
+  const n = document.createElement(tag)
+  n.className = cls
+  if (text !== undefined) n.textContent = text
+  return n
+}
+function button(label, handler, title = label) {
+  const b = node('button', '', label)
+  b.title = title
+  b.onclick = handler
+  return b
+}
+const main = document.querySelector('main'),
+  rows = el('rows')
+let page,
+  texts,
+  hunk = 0,
+  unified = false,
+  drag,
+  selected,
+  box,
+  sending = false,
+  cursor
+const drafts = new Map()
+const post = (type, extra = {}) => api.postMessage({ id: page.id, type, ...extra })
+function notice(text) {
+  el('notice').hidden = !text
+  el('notice').textContent = text || ''
+}
+function state() {
+  const mark = el('mark')
+  mark.hidden = page.task || (!page.stale && !page.writable)
+  mark.textContent = page.stale ? '刷新差异' : page.reviewed ? '✓ 已审' : '标记已审'
+  mark.title = page.stale ? '内容已变化，重新打开' : page.reviewed ? '改回未审' : '标记为已审'
+  mark.onclick = () => post(page.stale ? 'refresh' : 'mark')
+  mark.classList.toggle('checked', page.reviewed)
+  if (page.stale) notice('审查快照已变化，请刷新差异后继续。')
+  document.body.classList.toggle('readonly', !page.writable)
+  for (const c of rows.querySelectorAll('.cell[data-line]')) decorate(c)
+}
+function matching(side, n) {
+  return page.comments.filter((c) => c.side === side && c.first <= n && c.last >= n)
+}
+function decorate(cell) {
+  const comments = matching(cell.dataset.side, +cell.dataset.line)
+  cell.classList.toggle('commented', !!comments.length)
+  const b = cell.firstChild
+  b.textContent = comments.length ? '●' : '+'
+  b.title = comments.length ? '查看 ' + comments.length + ' 条评论' : '点击添加评论，拖动选择多行'
+}
+function closeBox() {
+  box?.remove()
+  box = undefined
+  selected = undefined
+  rows.querySelectorAll('.selected').forEach((e) => e.classList.remove('selected'))
+}
+function paint() {
+  const { side, first, last } = selected
+  for (const c of rows.querySelectorAll('.cell[data-line]')) {
+    const n = +c.dataset.line
+    c.classList.toggle('selected', c.dataset.side === side && n >= first && n <= last)
+  }
+}
+function select(cell) {
+  const n = +cell.dataset.line
+  if (!drag || drag.side !== cell.dataset.side || drag.to === n) return
+  drag.to = n
+  selected = { side: drag.side, first: Math.min(drag.from, n), last: Math.max(drag.from, n) }
+  paint()
+}
+function discuss(cell) {
+  const { side, first, last } = selected
+  const comments = matching(side, first)
+  const card = (box = node('section', 'discussion'))
+  const title = node('div', 'bar')
+  title.append(
+    node(
+      'strong',
+      '',
+      (side === 'before' ? '原始' : '目标') +
+        ' · L' +
+        (first + 1) +
+        (first === last ? '' : '–' + (last + 1)),
+    ),
+    button('×', closeBox, '折叠 (Esc)'),
+  )
+  card.append(title)
+  let reply
+  const field = node('textarea', '')
+  for (const c of comments) {
+    const entry = node('div', 'entry')
+    entry.append(node('strong', '', c.author + ' · ' + c.status), node('div', 'body', c.body))
+    for (const r of c.replies) entry.append(node('strong', '', r.author), node('div', 'body', r.body))
+    if (page.writable)
+      entry.append(
+        button('回复', () => {
+          reply = c.id
+          mode('reply')
+          field.focus()
+        }),
+      )
+    card.append(entry)
+  }
+  const anchor = cell.closest('.row')
+  anchor.after(card)
+  if (!page.writable) return
+  const tabs = node('div', 'tabs'),
+    actions = node('div', 'actions')
+  let kind, key
+  const save = button('', () => submit(false))
+  const fix = button('立即修复', () => submit(true), '保存并交给 AI 修复 (Ctrl+Enter)')
+  const comment = button('评论', () => mode('comment')),
+    ask = button('问 AI', () => mode('ask'))
+  function mode(value) {
+    kind = value
+    key = JSON.stringify([page.file, side, first, last, kind, kind === 'reply' ? reply : null])
+    field.value = drafts.get(key) || ''
+    field.placeholder =
+      kind === 'ask' ? '输入问题，在问答详情查看回复' : kind === 'reply' ? '回复这条评论' : '写下审查意见…'
+    save.textContent = kind === 'ask' ? '发送问题' : kind === 'reply' ? '回复' : '保存评论'
+    comment.classList.toggle('on', kind === 'comment')
+    ask.classList.toggle('on', kind === 'ask')
+    fix.hidden = kind !== 'comment' || !page.fix || side === 'before'
+    field.focus({ preventScroll: true })
+  }
+  function submit(immediate) {
+    if (!field.value.trim() || sending) return
+    sending = true
+    field.disabled = true
+    box.sent = key
+    post(kind, { side, first, last, body: field.value, fix: immediate, commentId: reply })
+  }
+  field.rows = 3
+  field.oninput = () => drafts.set(key, field.value)
+  field.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault()
+      submit(!fix.hidden && (e.ctrlKey || e.metaKey))
+    }
+  }
+  tabs.append(comment, ask)
+  save.className = 'primary'
+  actions.append(node('small', '', 'Enter 发送 · Shift+Enter 换行'), fix, save)
+  card.append(tabs, field, actions)
+  mode('comment')
+  card.scrollIntoView({ block: 'nearest' })
+}
+function codeLine(text) {
+  const code = node('code', '')
+  const rx =
+    /(\/\/.*|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|(\b(?:if|else|def|class|struct|namespace|void|int|var|bool|char|auto|function|return|static|public|private|protected|const|let|local|for|while|switch|case|enum|true|false|async|await|try|catch|new|delete|nil|null|this|import|from|export|fn|end|then|do|break|continue|in|not|or|and|type|interface|using|include|throw|virtual|override|template|typename|unsigned|long|float|double|size_t)\b)|(\b\d+(?:\.\d+)?\b)|(\b\w+(?=\s*\())/g
+  if (text.length > 2000) {
+    code.textContent = text
+    return code
+  }
+  let at = 0
+  for (const m of text.matchAll(rx)) {
+    code.append(
+      text.slice(at, m.index),
+      node('span', m[1] ? 'muted' : m[2] ? 'string' : m[3] ? 'keyword' : m[4] ? 'number' : 'fn', m[0]),
+    )
+    at = m.index + m[0].length
+  }
+  code.append(text.slice(at))
+  return code
+}
+function cell(side, n, changed) {
+  const c = node('div', 'cell ' + side)
+  if (n === null) {
+    c.classList.add('empty')
+    return c
+  }
+  c.dataset.side = side
+  c.dataset.line = n
+  if (changed) c.classList.add('changed')
+  const add = button('+', () => {})
+  add.className = 'plus'
+  add.onclick = (e) => {
+    if (!e.detail && !sending) {
+      closeBox()
+      selected = { side, first: n, last: n }
+      paint()
+      discuss(c)
+    }
+  }
+  add.onpointerdown = (e) => {
+    if (e.button !== 0 || sending) return
+    e.preventDefault()
+    closeBox()
+    drag = { side, from: n }
+    select(c)
+  }
+  c.onpointerenter = () => select(c)
+  const num = button(
+    String(n + 1),
+    () => post('open', { side, first: n, last: n, column: 0 }),
+    '打开工作树对应行',
+  )
+  num.className = 'line'
+  const code = codeLine(texts[side][n] ?? '')
+  code.onclick = (e) => {
+    if (sending) return
+    closeBox()
+    cursor = { side, first: n, last: n, column: 0 }
+    const group = c.closest('[data-hunk]')
+    if (group) highlight(+group.dataset.hunk, false)
+    if (!e.ctrlKey && !e.metaKey) return
+    const pos = document.caretRangeFromPoint(e.clientX, e.clientY)
+    if (!pos || !code.contains(pos.startContainer)) return
+    const range = document.createRange()
+    range.selectNodeContents(code)
+    range.setEnd(pos.startContainer, pos.startOffset)
+    post('definition', { ...cursor, column: range.toString().length })
+  }
+  c.append(add, num, node('span', 'sign', changed ? (side === 'before' ? '−' : '+') : ''), code)
+  decorate(c)
+  return c
+}
+window.addEventListener('pointerup', () => {
+  if (!drag) return
+  drag = undefined
+  const end = rows.querySelector('.cell.' + selected.side + '[data-line="' + selected.last + '"]')
+  if (end) discuss(end)
+})
+window.addEventListener('pointercancel', () => {
+  drag = undefined
+  closeBox()
+})
+function row(a, b, changed) {
+  const r = node('div', 'row')
+  if (!unified || b === null) r.append(cell('before', a, changed))
+  if (!unified || b !== null) r.append(cell('after', b, changed))
+  return r
+}
+function segment(parent, a, b, count, oldCount, changed) {
+  const len = unified && changed ? count + oldCount : Math.max(count, oldCount)
+  const add = (dest, i) => {
+    if (unified && changed)
+      dest.append(i < oldCount ? row(a + i, null, true) : row(null, b + i - oldCount, true))
+    else dest.append(row(i < oldCount ? a + i : null, i < count ? b + i : null, changed))
+  }
+  const contains = (lo, hi) =>
+    page.comments.some((c) => {
+      const n = c.first - (c.side === 'before' ? a : b)
+      return n >= lo && n < hi
+    }) ||
+    (page.line &&
+      page.line - 1 - (page.historical ? a : b) >= lo &&
+      page.line - 1 - (page.historical ? a : b) < hi)
+  function draw(dest, lo, hi, expand = false) {
+    if (hi - lo <= (changed || expand ? 400 : 18)) {
+      for (let i = lo; i < hi; i++) add(dest, i)
+      return
+    }
+    const size = changed || expand ? 150 : 6
+    for (let i = lo; i < lo + size; i++) add(dest, i)
+    const start = lo + size,
+      end = hi - size
+    if (contains(start, end) && !changed) {
+      const mid = Math.floor((start + end) / 2)
+      draw(dest, start, mid)
+      draw(dest, mid, end)
+    } else {
+      const fold = button('展开 ' + (end - start) + ' 行' + (changed ? '改动' : '上下文'), () => {
+        const frag = document.createDocumentFragment()
+        draw(frag, start, end, true)
+        fold.replaceWith(frag)
+      })
+      fold.className = 'fold'
+      dest.append(fold)
+    }
+    for (let i = hi - size; i < hi; i++) add(dest, i)
+  }
+  draw(parent, 0, len)
+}
+function highlight(i, scroll = true) {
+  if (!page.hunks.length) return
+  const groups = rows.querySelectorAll('[data-hunk]')
+  groups[hunk]?.classList.remove('current')
+  hunk = (i + groups.length) % groups.length
+  const target = groups[hunk]
+  target.classList.add('current')
+  el('number').textContent = hunk + 1 + ' / ' + groups.length
+  if (scroll) {
+    const anchor = target.querySelector('[data-line]')
+    if (anchor)
+      cursor = {
+        side: anchor.dataset.side,
+        first: +anchor.dataset.line,
+        last: +anchor.dataset.line,
+        column: 0,
+      }
+    main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - 90
+  }
+}
+function render() {
+  closeBox()
+  const fragment = document.createDocumentFragment()
+  main.classList.toggle('unified', unified)
+  el('layout').textContent = unified ? '双栏' : '单栏'
+  el('columns').replaceChildren(
+    ...(unified
+      ? [node('span', '', '原始 −  /  目标 +')]
+      : [node('span', '', '原始 · ' + page.originalPath), node('span', '', '目标 · ' + page.file)]),
+  )
+  let a = 0,
+    b = 0
+  page.hunks.forEach((h, i) => {
+    segment(fragment, a, b, h.index - b, h.oldIndex - a, false)
+    const section = node('div', 'hunk')
+    section.dataset.hunk = i
+    segment(section, h.oldIndex, h.index, h.count, h.oldCount, true)
+    fragment.append(section)
+    a = h.oldIndex + h.oldCount
+    b = h.index + h.count
+  })
+  segment(fragment, a, b, texts.after.length - b, texts.before.length - a, false)
+  rows.replaceChildren(fragment)
+  el('prev').disabled = el('next').disabled = !page.hunks.length
+  el('number').textContent = '无文本变化'
+  highlight(hunk)
+  if (page.line) {
+    const c = rows.querySelector(
+      '.cell.' + (page.historical ? 'before' : 'after') + '[data-line="' + (page.line - 1) + '"]',
+    )
+    if (c) {
+      c.scrollIntoView({ block: 'center' })
+      c.classList.add('selected')
+      if (matching(c.dataset.side, +c.dataset.line).length) {
+        selected = { side: c.dataset.side, first: page.line - 1, last: page.line - 1 }
+        discuss(c)
+      }
+    }
+  }
+}
+el('prev').onclick = () => highlight(hunk - 1)
+el('next').onclick = () => highlight(hunk + 1)
+el('layout').onclick = () => {
+  unified = !unified
+  render()
+}
+el('prevFile').onclick = () => post('file', { direction: -1 })
+el('nextFile').onclick = () => post('file', { direction: 1 })
+el('locate').onclick = () => post('locate')
+el('open').onclick = () => post('open', cursor)
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !sending) {
+    closeBox()
+    main.focus()
+    return
+  }
+  if (e.target.tagName === 'TEXTAREA') return
+  if (e.key === 'F7') {
+    e.preventDefault()
+    highlight(hunk + (e.shiftKey ? -1 : 1))
+  }
+  if (e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+    e.preventDefault()
+    post('file', { direction: e.key === 'ArrowUp' ? -1 : 1 })
+  }
+})
+window.addEventListener('message', ({ data: m }) => {
+  if (m.type === 'diff') {
+    page = m
+    hunk = 0
+    drag = undefined
+    sending = false
+    notice('')
+    texts = {}
+    for (const side of ['before', 'after']) {
+      const text = m[side]
+      texts[side] = text ? text.split(/\r?\n/) : []
+      if (text.endsWith('\n')) texts[side].pop()
+    }
+    cursor = { side: 'after', first: 0, last: 0, column: 0 }
+    el('file').textContent = m.file
+    el('file').title = m.file
+    render()
+    state()
+    return
+  }
+  if (m.id !== page?.id) return
+  if (m.type === 'state') {
+    Object.assign(page, m)
+    state()
+  }
+  if (m.type === 'error') {
+    notice(m.message)
+    sending = false
+    if (box) box.querySelector('textarea').disabled = false
+  }
+  if (m.type === 'done' && ['comment', 'reply', 'ask'].includes(m.action)) {
+    sending = false
+    if (box?.sent) drafts.delete(box.sent)
+    closeBox()
+  }
+})
+post('ready')

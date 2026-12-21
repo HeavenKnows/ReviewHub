@@ -224,3 +224,18 @@ test('A diff target restored before saving its comment is explicitly included af
   assert.ok(result.review.files.some((x) => x.path === file))
   assert.deepEqual(result.review.scopes.at(-1), { kind: 'file', path: file })
 })
+
+test('Bulk marking validates the entire set first and supports undo in a single request', (t) => {
+  const f = sample(t)
+  const r = f.create([{ kind: 'repository' }])
+  const paths = ['main.ts', file, 'main.ts']
+  const args = { paths, snapshot: r.current }
+  assert.throws(() => f.rpc('reviewed', r.id, { ...args, paths: [file, 'missing.ts'] }))
+  assert.deepEqual(f.rpc('state', r.id).review.reviewed, {})
+  const marked = f.rpc('reviewed', r.id, args)
+  assert.deepEqual(Object.keys(marked.reviewed).sort(), ['main.ts', file])
+  assert.deepEqual(f.rpc('unreviewed', r.id, args).reviewed, {})
+  f.write(file, 'concurrent')
+  assert.throws(() => f.rpc('reviewed', r.id, args))
+  assert.deepEqual(f.rpc('state', r.id).review.reviewed, {})
+})

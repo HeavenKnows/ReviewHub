@@ -30,6 +30,7 @@ export type RepositoryEntry = {
 
 // Index only the paths already admitted by the snapshot. Never rescan the workspace from the UI.
 export class RepositoryIndex {
+  private entries = new Map<string, RepositoryEntry>()
   private directories = new Map<string, RepositoryEntry[]>()
   readonly files: RepositoryEntry[] = []
   constructor(
@@ -40,6 +41,7 @@ export class RepositoryIndex {
     const insert = (p: string, directory: boolean) => {
       const parent = path.posix.dirname(p)
       const entry = { reviewId, path: p, label: path.posix.basename(p), directory }
+      this.entries.set(p, entry)
       this.directories.get(parent === '.' ? '' : parent)!.push(entry)
       if (directory) this.directories.set(p, [])
       else this.files.push(entry)
@@ -57,6 +59,12 @@ export class RepositoryIndex {
     }
   }
 
+  find(p: string) {
+    return this.entries.get(p)
+  }
+  parent(entry: RepositoryEntry) {
+    if (entry.reviewId === this.reviewId) return this.find(path.posix.dirname(entry.path))
+  }
   children(parent?: RepositoryEntry) {
     if (parent && parent.reviewId !== this.reviewId) return []
     return this.directories.get(parent?.path ?? '') ?? []
@@ -86,4 +94,33 @@ export function commentSpans(anchors: { startLine: number; endLine: number; endC
     else spans.push({ start: a.startLine, end })
   }
   return spans
+}
+
+type SelectionItem = { kind: string; path?: string; viewKind?: string }
+export function selectedFiles(
+  clicked: SelectionItem | undefined,
+  primary: string,
+  supplied: readonly SelectionItem[] | undefined,
+  selection: readonly SelectionItem[],
+) {
+  if (clicked?.kind !== 'file') return [primary]
+  const contains = (items: readonly SelectionItem[]) =>
+    items.some((x) => x.kind === 'file' && x.path === primary)
+  const choices = supplied && supplied.length > 1 && contains(supplied) ? supplied : selection
+  if (!contains(choices)) return [primary]
+  return [
+    ...new Set(
+      choices.flatMap((x) => (x.kind === 'file' && x.path && x.viewKind !== 'frozenFile' ? [x.path] : [])),
+    ),
+  ]
+}
+export function nextFile(
+  files: readonly { path: string; skip?: string }[],
+  current: string,
+  direction: number,
+) {
+  const available = files.filter((f) => !f.skip)
+  const i = available.findIndex((f) => f.path === current)
+  if (i < 0 || available.length < 2) return
+  return available[(i + direction + available.length) % available.length].path
 }

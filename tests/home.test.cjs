@@ -38,10 +38,15 @@ test('Home shows saved project settings, updates them, and a linked skill never 
       return new Uri(path)
     }
   }
-  let tree
+  let tree, receive
+  const session = { visible: true, onDidChangeVisibility: noop, selection: [], reveal: async () => {} }
+  const reveals = [],
+    eventsFromHost = []
   const folder = { uri: new Uri(f.repo), name: 'example' }
   const api = {
     Uri,
+    TabInputText: class {},
+    TabInputWebview: class {},
     EventEmitter: class {
       fire() {}
     },
@@ -71,9 +76,35 @@ test('Home shows saved project settings, updates them, and a linked skill never 
       registerWebviewViewProvider: () => ({ dispose: noop }),
       createOutputChannel: () => events,
       createStatusBarItem: () => Object.create(events),
+      tabGroups: { all: [{ viewColumn: 1 }] },
+      createWebviewPanel: (type) => {
+        assert.equal(type, 'reviewhub.diff')
+        return {
+          active: true,
+          viewColumn: 1,
+          reveal: noop,
+          dispose: noop,
+          onDidChangeViewState: noop,
+          onDidDispose: noop,
+          webview: {
+            asWebviewUri: (x) => x,
+            onDidReceiveMessage: (fn) => {
+              receive = fn
+            },
+            postMessage: (m) => eventsFromHost.push(m),
+          },
+        }
+      },
       createTreeView: (id, options) => {
         if (id === 'reviewhub.session') tree = options.treeDataProvider
-        return { visible: true, onDidChangeVisibility: noop }
+        if (id === 'reviewhub.session') return session
+        return {
+          visible: true,
+          selection: [],
+          onDidChangeVisibility: noop,
+          reveal: async (entry) =>
+            reveals.push([entry.path, options.treeDataProvider.getParent(entry)?.path]),
+        }
       },
       showInputBox: async () => 'test',
       showInformationMessage: (msg) => {
@@ -109,9 +140,30 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   assert.equal(label('standard'), '审查规范 · style.md')
   saved.set('reviewhub.standard.' + repositoryId, { skills: 'cpp-standard' })
   f.write('main.ts', 'local change')
+  f.write('src/中文.ts', 'second change')
   await commands.get('reviewhub.working')()
   assert.deepEqual(messages, [])
   assert.equal(label('standard'), 'Skill · cpp-standard')
   assert.equal(label('new'), undefined)
-  assert.equal(f.rpc('list', null, { repo: f.repo }).length, 1)
+  const [r] = f.rpc('list', null, { repo: f.repo })
+  const files = () => tree.getChildren().find((g) => g.icon === 'files').children
+  session.selection = files()
+  await commands.get('reviewhub.reviewed')(files()[0])
+  assert.ok(files().every((f) => f.viewKind === 'reviewedFile'))
+  await commands.get('reviewhub.unreviewed')(files()[0], files())
+  assert.ok(files().every((f) => f.viewKind === 'file'))
+  session.selection = []
+  await commands.get('reviewhub.diff')(files()[0])
+  assert.deepEqual(messages, [])
+  await receive({ type: 'ready' })
+  const first = eventsFromHost.at(-1)
+  assert.equal(first.file, 'main.ts')
+  await receive({ type: 'file', id: first.id, direction: 1 })
+  const second = eventsFromHost.at(-1)
+  assert.equal(second.file, 'src/中文.ts')
+  assert.deepEqual(reveals.at(-1), ['src/中文.ts', 'src'])
+  await receive({ type: 'comment', id: second.id, first: 0, last: 1, side: 'before', body: 'base comment' })
+  assert.equal(f.rpc('comments', r.id)[0].anchors[0].status, 'historical')
+  assert.equal(eventsFromHost.at(-1).type, 'done')
+  assert.deepEqual(messages, [])
 })

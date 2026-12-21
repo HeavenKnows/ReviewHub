@@ -22,6 +22,7 @@ const titles = {
   findFile: '查找仓库文件',
   includeFile: '加入审查范围',
   diff: '查看差异',
+  locate: '在仓库文件中定位',
   reviewed: '标记为已审',
   unreviewed: '改回未审',
   submitFix: '提交评论并立即修复',
@@ -92,6 +93,7 @@ const icons = {
   reviewed: 'check',
   unreviewed: 'discard',
   diff: 'diff',
+  locate: 'target',
   resolve: 'check',
   reopen: 'discard',
   fix: 'diff',
@@ -225,6 +227,7 @@ p.contributes = {
   ],
   menus: {
     'view/title': [
+      ...menu('locate', 'view == reviewhub.repository', 'navigation'),
       ...menu('new switch refresh', 'view == reviewhub.session', 'navigation'),
       ...menu('add all', 'view == reviewhub.session && reviewhub.canAdd', 'navigation'),
       ...menu('inspect', 'view == reviewhub.session && reviewhub.hasReview', 'navigation'),

@@ -3,7 +3,7 @@ import type { CodexSession } from './codexSession'
 import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, followUpSchema } from './model'
-import { historyPage, historyRefs, identify, safePath, scopePaths } from './git'
+import { hunks, historyPage, historyRefs, identify, safePath, scopePaths } from './git'
 import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
@@ -102,7 +102,13 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       case 'merge.preview': {
         const item = core.review(id).overrides?.[q.index]
         check(Number.isInteger(q.index) && item, '没有找到对应的覆盖记录。')
-        return { before: core.blob(item.beforeHash), after: core.blob(item.afterHash) }
+        const before = core.blob(item.beforeHash),
+          after = core.blob(item.afterHash)
+        return {
+          before,
+          after,
+          ...(q.withHunks ? { originalPath: item.path, hunks: hunks(before, after) } : {}),
+        }
       }
       case 'compare':
         return core.compare(id, q.path, q.taskId, q.sinceRepair === true)

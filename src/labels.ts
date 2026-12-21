@@ -51,7 +51,8 @@ const labels = new Map(
     encoding: '非 UTF-8 编码',
     LFS: 'Git LFS 指针',
     'unsafe parent': '上级目录不可用',
-    'link/submodule': '链接或子模块',
+    'link/submodule': '未展开的子模块',
+    symlink: '符号链接 · 已跳过',
     'dependency/generated': '依赖或生成文件',
     'Unverified attribution. May include concurrent edits. Tests are agent-reported.':
       '改动可能包含同时进行的编辑，测试结果由 AI 提供。',
