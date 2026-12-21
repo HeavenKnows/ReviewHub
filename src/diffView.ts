@@ -141,6 +141,7 @@ export class DiffView {
     const assets = v.Uri.joinPath(this.context.extensionUri, 'media')
     const panel = (this.panel = v.window.createWebviewPanel('reviewhub.diff', title, column, {
       enableScripts: true,
+      enableFindWidget: true,
       retainContextWhenHidden: true,
       localResourceRoots: [assets],
     }))

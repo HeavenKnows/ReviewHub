@@ -241,14 +241,19 @@ function segment(parent, a, b, count, oldCount, changed) {
       dest.append(i < oldCount ? row(a + i, null, true) : row(null, b + i - oldCount, true))
     else dest.append(row(i < oldCount ? a + i : null, i < count ? b + i : null, changed))
   }
-  const contains = (lo, hi) =>
-    page.comments.some((c) => {
-      const n = c.first - (c.side === 'before' ? a : b)
-      return n >= lo && n < hi
-    }) ||
-    (page.line &&
-      page.line - 1 - (page.historical ? a : b) >= lo &&
-      page.line - 1 - (page.historical ? a : b) < hi)
+  function contains(lo, hi) {
+    function inside(side, line) {
+      const old = side === 'before'
+      const offset = line - (old ? a : b)
+      if (offset < 0 || offset >= (old ? oldCount : count)) return false
+      const i = offset + (unified && changed && !old ? oldCount : 0)
+      return i >= lo && i < hi
+    }
+    return (
+      (page.line && inside(page.historical ? 'before' : 'after', page.line - 1)) ||
+      page.comments.some((c) => inside(c.side, c.first))
+    )
+  }
   function draw(dest, lo, hi, expand = false) {
     if (hi - lo <= (changed || expand ? 400 : 18)) {
       for (let i = lo; i < hi; i++) add(dest, i)
@@ -258,7 +263,7 @@ function segment(parent, a, b, count, oldCount, changed) {
     for (let i = lo; i < lo + size; i++) add(dest, i)
     const start = lo + size,
       end = hi - size
-    if (contains(start, end) && !changed) {
+    if (contains(start, end)) {
       const mid = Math.floor((start + end) / 2)
       draw(dest, start, mid)
       draw(dest, mid, end)
@@ -284,7 +289,7 @@ function highlight(i, scroll = true) {
   target.classList.add('current')
   el('number').textContent = hunk + 1 + ' / ' + groups.length
   if (scroll) {
-    const anchor = target.querySelector('[data-line]')
+    const anchor = target.querySelector('.after[data-line]') || target.querySelector('[data-line]')
     if (anchor)
       cursor = {
         side: anchor.dataset.side,
@@ -326,6 +331,9 @@ function render() {
       '.cell.' + (page.historical ? 'before' : 'after') + '[data-line="' + (page.line - 1) + '"]',
     )
     if (c) {
+      const group = c.closest('[data-hunk]')
+      if (group) highlight(+group.dataset.hunk, false)
+      cursor = { side: c.dataset.side, first: page.line - 1, last: page.line - 1, column: 0 }
       c.scrollIntoView({ block: 'center' })
       c.classList.add('selected')
       if (matching(c.dataset.side, +c.dataset.line).length) {
@@ -364,6 +372,8 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'diff') {
     page = m
+    // Unchanged lines only have a target cell in unified mode.
+    if (page.historical && page.line) unified = false
     hunk = 0
     drag = undefined
     sending = false

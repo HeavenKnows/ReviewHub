@@ -42,6 +42,13 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux' && fs.existsSync(
   check(document.querySelectorAll('.row').length===5)
   el('locate').click()
   check(sent.at(-1).type==='locate')
+  const big={type:'diff',id:'big',file:'big.cpp',originalPath:'big.cpp',before:'old\\n'.repeat(600),after:'new\\n'.repeat(600),hunks:[{index:0,oldIndex:0,count:600,oldCount:600}],line:301}
+  send({...big,comments:[{side:'after',first:300,last:300,body:'in the middle',replies:[]}]})
+  check(document.querySelector('.discussion .body')?.textContent==='in the middle')
+  el('open').click()
+  check(sent.at(-1).side==='after' && sent.at(-1).first===300)
+  send({...big,comments:[],historical:true})
+  check(document.querySelector('.before.selected')?.dataset.line==='300')
   document.documentElement.dataset.test='pass'
   </script></body></html>`,
     )

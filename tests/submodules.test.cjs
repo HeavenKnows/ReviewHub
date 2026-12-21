@@ -64,7 +64,7 @@ test('Working reviews follow dirty and newly changed child files, manual selecti
 })
 
 test('Index and commit reviews freeze exact child revisions without using the checkout', (t) => {
-  const { git, write, sub, child, parent, initial, start, create, rpc, repo } = project(t)
+  const { git, write, sub, child, parent, initial, start, create, rpc, repo, home } = project(t)
   write(file, 'staged\n')
   const next = child('revision')
   git('add', name)
@@ -90,7 +90,17 @@ test('Index and commit reviews freeze exact child revisions without using the ch
   const missing = create(scopes)
   assert.deepEqual(paths(missing), [])
   assert.match(missing.submodules[0].note, /未初始化/)
+  // Older versions stored the gitlink itself as a skipped review row.
+  const legacy = create(scopes)
+  delete legacy.submodules
+  legacy.files.push({ path: name, status: 'modified', skip: 'link/submodule', progress: 'unreviewed' })
+  const { DatabaseSync } = require('node:sqlite')
+  const db = new DatabaseSync(path.join(home, 'state.db'))
+  db.prepare('UPDATE reviews SET data=? WHERE id=?').run(JSON.stringify(legacy), legacy.id)
+  db.close()
   fs.renameSync(path.join(repo, 'moved'), path.join(repo, name))
+  assert.deepEqual(paths(rpc('refresh', legacy.id)), [file])
+  assert.equal(rpc('compare', legacy.id, { path: file }).before, 'original\n')
   const recovered = rpc('refresh', missing.id)
   assert.deepEqual(paths(recovered), [file])
   assert.equal(rpc('compare', missing.id, { path: file }).after, 'current\n')
