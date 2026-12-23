@@ -70,7 +70,7 @@ export class DiffView {
     })
     if (this.path) this.reveal(this.path)
   }
-  show(column: v.ViewColumn, title: string, page: Omit<Page, 'id' | 'title'>) {
+  show(column: v.ViewColumn, title: string, page: Omit<Page, 'id' | 'title'>, background = false) {
     if (page.diff.source && this.page) {
       this.history.push(this.page)
       // Always keep the original comparison.
@@ -79,7 +79,7 @@ export class DiffView {
     this.page = { id: randomUUID(), title, ...page }
     if (this.panel) {
       this.panel.title = title
-      this.panel.reveal(this.panel.viewColumn)
+      if (!background) this.panel.reveal(this.panel.viewColumn)
       this.send()
       return
     }
@@ -133,7 +133,7 @@ export class DiffView {
       <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button><span id="file"></span></div>
       <div class="tools">
         <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
-        <button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><button id="mark"></button>
+        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><button id="mark"></button>
       </div>
     </header>
     <div id="loading" role="status"><span>正在加载差异…</span><button id="retry" hidden>重试</button></div>

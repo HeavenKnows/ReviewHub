@@ -18,6 +18,7 @@ export type Item = {
   index?: number
   children?: Item[]
   action?: string
+  checked?: boolean
 }
 export function item(kind: string, label: string, icon: string, other: Partial<Item> = {}): Item {
   return { kind, label, icon, ...other }
@@ -247,7 +248,7 @@ export class ReviewTree {
     if (r.status === 'active') this.comments.viewKind = 'commentsGroup'
     this.rows = [
       ...settings,
-      ...(!r.readOnly && r.status === 'active'
+      ...(r.status === 'active'
         ? [item('ask', '问答详情', 'comment-discussion', { action: 'questionHistory' })]
         : []),
       item('chat', '修复详情', 'comment-discussion', {

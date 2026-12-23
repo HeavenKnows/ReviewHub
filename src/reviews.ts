@@ -246,6 +246,7 @@ export class Reviews extends Store {
     const includeDiff = r.scopes.some((o) => !['directory', 'file', 'repository'].includes(o.kind))
     const paths = new Set([...Object.keys(s.files), ...changes.keys()])
     const modulePaths = new Set(r.submodules?.map((m) => m.path))
+    const repaired = new Set(r.repairedPaths)
     for (const path of paths) {
       if (modulePaths.has(path)) continue
       const f = s.files[path] || base.files[path],
@@ -255,6 +256,7 @@ export class Reviews extends Store {
       )
       if (
         !requested &&
+        !repaired.has(path) &&
         !(includeDiff && change) &&
         !r.scopes.some(
           (o) => o.kind === 'repository' || (o.kind === 'directory' && path.startsWith(o.path + '/')),
@@ -638,10 +640,12 @@ export class Reviews extends Store {
     this.save(r)
     return { comment: c, review: r, previousUpdatedAt }
   }
-  compare(id: string, p: string, taskId?: string, sinceRepair = false) {
+  compare(id: string, p: string, taskId?: string, sinceRepair = false, original = false) {
     const r = this.review(id),
       t = taskId ? this.task(taskId) : undefined
     check(!t || (t.reviewId === id && t.after), 'No result snapshot')
+    const canToggle = !t && !!r.repairedPaths?.includes(p)
+    check(!original || canToggle, '没有对应的修复前版本。')
     const change = (t ? t.changes : r.files)?.find((f) => f.path === p)
     check(
       sinceRepair
@@ -650,7 +654,7 @@ export class Reviews extends Store {
       'Outside review',
     )
     const a = this.snap(t ? (sinceRepair ? t.after! : t.payload.beforeSnapshotId) : r.base),
-      b = this.snap(t && !sinceRepair ? t.after! : r.current)
+      b = this.snap(original ? r.initial : t && !sinceRepair ? t.after! : r.current)
     if (sinceRepair && r.readOnly) {
       const entry = git.workingEntry(this.sourceRoot(r), p, this.put, a.files[p]?.mode)
       if (entry) b.files[p] = entry
@@ -668,6 +672,7 @@ export class Reviews extends Store {
       before,
       after,
       originalPath,
+      ...(canToggle ? { repairView: original ? 'original' : 'repaired' } : {}),
       hunks: git.hunks(before, after),
       hash: b.files[p]?.hash,
     }

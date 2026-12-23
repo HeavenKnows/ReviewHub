@@ -97,11 +97,22 @@ else{
  if(stream){
  if (buddy) {
   assert.ok(args.includes('--strict-mcp-config'))
+  assert.ok(!args.includes('--json-schema'))
+  assert.match(input,/same defect/)
+  assert.equal(input.includes('SKIP COMPILATION'),p.comments.length>1)
+  const fence=String.fromCharCode(96).repeat(3)
+  const text='StructuredOutput 工具在当前会话不可用，以下为报告 JSON：'+[ '',fence+'json',JSON.stringify(report,null,2),fence ].join('\\n')
+  send({type:'assistant',message:{content:[{type:'text',text:'公开进展'},{type:'tool_use',name:'Read',input:{file_path:'main.ts'}},{type:'tool_use',name:'Glob'}]}})
+  send({type:'assistant',message:{content:[{type:'text',text}]}})
+  send({type:'result',subtype:'success',result:p.comments.length>1?'已汇报':text})
+  process.exitCode=0
+
   assert.equal(args[args.indexOf('--tools')+1],'Read,Edit,Write,Glob,Grep')
   assert.ok(!args.includes('--dangerously-skip-permissions'))
- }
+ }else {
  send({type:'assistant',message:{content:[{type:'thinking',text:'secret'},{type:'text',text:'公开进展'}]}})
- send(buddy ? {type:'result',subtype:'success',result:JSON.stringify(report)} : {type:'result',structured_output:report})
+ send({type:'result',structured_output:report})
+ }
  }else{
  send({type:'item.completed',item:{type:'reasoning',text:'secret'}})
  send({type:'item.completed',item:{type:'agent_message',text:'公开进展'}})
@@ -117,7 +128,7 @@ else{
           f.comment(r, 'second')
           f.comment(r, 'third')
         }
-        const task = i ? f.rpc('enqueue', r.id, { mode: provider, ai }) : one
+        const task = i ? f.rpc('enqueue', r.id, { mode: provider, ai: { ...ai, skipBuild: true } }) : one
         assert.equal(task.payload.comments.length, i + 1)
         assert.equal(task.effort, 'high')
         const done = f.rpc('task.run', task.id)
@@ -126,10 +137,41 @@ else{
         assert.match(f.rpc('compare', r.id, { taskId: task.id, path: 'main.ts' }).after, /test/)
         assert.ok(!f.rpc('state', r.id).review.files.some((x) => x.path === 'main.ts'))
         assert.match(JSON.stringify(done.events), /公开进展/)
-        assert.doesNotMatch(JSON.stringify(done.events), /secret/)
+        assert.doesNotMatch(JSON.stringify(done.events), /secret|StructuredOutput|schemaVersion|调用 Glob/)
+        if (provider === 'codebuddy') assert.match(JSON.stringify(done.events), /读取 main.ts/)
       }
       assert.ok(f.rpc('state', r.id).review.comments.every((c) => c.status === 'ready_for_review'))
       if (provider === 'codebuddy') {
+        // A single comparison can reflect a verified fix without importing local edits.
+        const base = f.git('rev-parse', 'HEAD')
+        f.git('commit', '-qm', 'main changes', '--', 'main.ts')
+        const target = f.git('rev-parse', 'HEAD')
+        const single = f.create([{ kind: 'commit', base, target }])
+        const source = { path: 'main.ts' }
+        const initial = f.rpc('compare', single.id, source)
+        const issue = f.rpc('add', single.id, {
+          ...source,
+          hash: initial.hash,
+          body: 'fix',
+          range: { startLine: 0, startColumn: 0, endLine: 0, endColumn: 6 },
+        })
+        const fix = f.rpc('enqueue', single.id, {
+          ids: [issue.id],
+          mode: provider,
+          ai,
+          human: true,
+          worktreeRepair: true,
+          expected: [{ id: issue.id, path: 'main.ts', revision: issue.revision, hash: initial.hash }],
+        })
+        assert.equal(f.rpc('task.run', fix.id).state, 'succeeded')
+        const updated = f.rpc('refresh', single.id)
+        assert.deepEqual(
+          updated.files.map((x) => x.path),
+          ['main.ts'],
+        )
+        assert.equal(f.rpc('compare', single.id, source).after, initial.after + '// test\n')
+        assert.equal(f.rpc('compare', single.id, { ...source, original: true }).after, initial.after)
+        assert.equal(f.git('rev-parse', 'HEAD'), target)
         // This fixture runs on all three systems and never calls an installed AI.
         f.git('add', file)
         const frozen = f.create([{ kind: 'staged' }])
@@ -223,6 +265,7 @@ test('Repair scope is explicit and the chat pairs results by ID and collapses co
       '命令结束 · 退出码 1',
       '检查调用方',
       '调用 Read',
+      'StructuredOutput 工具不可用，以下为报告 JSON',
     ].map((type) => ({ type: 'chat ' + type })),
   )
   const view = repairTurn(task)
@@ -235,10 +278,7 @@ test('Repair scope is explicit and the chat pairs results by ID and collapses co
   )
   assert.equal(view.files[1].extra, '联动')
   assert.deepEqual(view.progress, ['检查调用方'])
-  assert.deepEqual(view.steps, [
-    { type: 'note', items: ['检查调用方'] },
-    { type: 'actions', items: ['调用 Read'] },
-  ])
+  assert.deepEqual(view.steps, [{ type: 'note', items: ['检查调用方'] }])
   task.events.push(
     { type: 'chat 检查调用方' },
     { type: 'chat 执行命令 · 读取 mode.hpp' },

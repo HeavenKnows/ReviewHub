@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs'
 export const providerNames = { codex: 'Codex CLI', claude: 'Claude Code', codebuddy: 'CodeBuddy CLI' }
-export type AI = { provider: keyof typeof providerNames; model: string; effort?: string; skills?: string }
+export type AI = {
+  skipBuild?: boolean
+  provider: keyof typeof providerNames
+  model: string
+  effort?: string
+  skills?: string
+}
 export function isProvider(value: unknown): value is AI['provider'] {
   return typeof value === 'string' && Object.hasOwn(providerNames, value)
 }
@@ -61,17 +67,31 @@ export function streamArgs(ai: AI, access: 'fix' | 'ask' | 'isolated' | 'inspect
     ...(schema ? ['--json-schema', readFileSync(schema, 'utf8')] : []),
   ]
 }
-// Some CLI versions return the JSON document as result text instead of structured_output.
-// Both paths still pass through the inspection or task report validator.
-export function structuredResult(event: any) {
-  if (event?.type !== 'result' || event.is_error || (event.subtype && event.subtype !== 'success')) return
-  const result = event.structured_output ?? event.result
-  if (typeof result !== 'string') return result
+// Accept a single JSON document, optionally wrapped in a Markdown fence or
+// preceded by an explanation. Callers still validate the complete report.
+export function resultDocument(text: string) {
+  const value = text.trim()
+  const blocks = [
+    ...value.matchAll(/(?:^|\n)[ \t]*```(?:json)?\s*\n([\s\S]*?)\n[ \t]*```[ \t]*(?=\r?\n|$)/gi),
+  ]
+  if (blocks.length > 1) return
+  const json = blocks[0]?.[1] ?? value.slice(value.indexOf('{'))
+  if (!json.trimStart().startsWith('{')) return
   try {
-    return JSON.parse(result)
+    return JSON.parse(json)
   } catch {
     return undefined
   }
+}
+export function reportMessage(text: string) {
+  return /StructuredOutput|["']schemaVersion["']\s*:\s*1[\s\S]*["']taskId["']|["']taskId["']\s*:[\s\S]*["']comments["']/i.test(
+    text,
+  )
+}
+export function structuredResult(event: any) {
+  if (event?.type !== 'result' || event.is_error || (event.subtype && event.subtype !== 'success')) return
+  const result = event.structured_output ?? event.result
+  return typeof result === 'string' ? resultDocument(result) : result
 }
 export function displayModel({ model, effort }: { model?: string; effort?: string }) {
   return (model || '默认模型') + ' · ' + (effort ? '思考强度 ' + effortLabel(effort) : '默认强度')

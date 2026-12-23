@@ -4,11 +4,12 @@ import path from 'node:path'
 import os from 'node:os'
 import { ask, codexExecutable } from './ask'
 import { choices, listModels, ModelOption, effortChoices } from './modelList'
-import { AI, displayAI, displayModel, providerNames, validModel } from './providers'
+import { AI, defaultAI, displayAI, displayModel, providerNames, validModel } from './providers'
 import type { Review } from './model'
 import { reportPrompt } from './report'
 type Project = Pick<Review, 'repositoryId' | 'root'>
-const key = (p: Project) => 'reviewhub.ai.' + p.repositoryId
+const key = (p: Project, question = false) =>
+  (question ? 'reviewhub.questionAI.' : 'reviewhub.ai.') + p.repositoryId
 export function executableFor(ai: AI) {
   const config = v.workspace.getConfiguration('reviewhub')
   if (ai.provider === 'codex') return codexExecutable(config.get('codex', 'codex'))
@@ -106,18 +107,47 @@ export class ProjectAI {
   get(p: Project) {
     return this.context.globalState.get<AI>(key(p))
   }
-  async configure(p: Project) {
-    const old = this.get(p)
+  skipBuild(p: Project) {
+    return this.context.globalState.get<boolean>('reviewhub.skipBuild.' + p.repositoryId) === true
+  }
+  setSkipBuild(p: Project, value: boolean) {
+    return this.context.globalState.update('reviewhub.skipBuild.' + p.repositoryId, value)
+  }
+  question(p: Project) {
+    return this.context.globalState.get<AI>(key(p, true))
+  }
+  forQuestions(p: Project) {
+    return this.question(p) ?? this.get(p) ?? defaultAI
+  }
+  async configure(p: Project, question = false) {
+    const old = question ? this.forQuestions(p) : this.get(p)
+    const role = question ? '问答' : '修复'
+
     const selected = await v.window.showQuickPick(
-      (Object.keys(providerNames) as AI['provider'][]).map((provider) => ({
-        provider,
-        label: provider === 'claude' ? 'Claude Code CLI' : providerNames[provider],
-        description: provider === old?.provider ? '当前选择 · ' + displayModel(old) : undefined,
-      })),
-      { title: '设置项目 AI 与模型 · ' + p.root, placeHolder: '请先在仓库所在机器安装并登录 CLI' },
+      [
+        ...(question
+          ? [
+              {
+                label: '跟随修复模型',
+                description: displayAI(this.get(p) ?? defaultAI),
+                provider: undefined,
+              },
+            ]
+          : []),
+        ...(Object.keys(providerNames) as AI['provider'][]).map((provider) => ({
+          provider,
+          label: provider === 'claude' ? 'Claude Code CLI' : providerNames[provider],
+          description: provider === old?.provider ? '当前选择 · ' + displayModel(old) : undefined,
+        })),
+      ],
+      { title: '设置' + role + '模型 · ' + p.root, placeHolder: '请先在仓库所在机器安装并登录 CLI' },
     )
     if (!selected) return
     const provider = selected.provider
+    if (!provider) {
+      await this.context.globalState.update(key(p, true), undefined)
+      return this.forQuestions(p)
+    }
     const option = await selectModel(
       p,
       provider,
@@ -151,7 +181,7 @@ export class ProjectAI {
     }
     if (
       await v.window.showWarningMessage(
-        '将 ' + displayAI(ai) + ' 用于这个项目？',
+        '将 ' + displayAI(ai) + ' 用于这个项目的' + role + '？',
         {
           modal: true,
           detail: [
@@ -160,13 +190,15 @@ export class ProjectAI {
             ...(!option.efforts?.length && !ai.effort
               ? ['CLI 未提供此模型的可选思考强度，将使用默认设置。']
               : []),
-            '初审、问答、报告和修复将使用此配置，可能发送代码和评论并产生费用。点击立即修复或批量修复后会直接启动 AI，允许在本仓库联动修改相关模块和测试。请核对所有改动并人工验收。仅保存评论不会启动修复。',
+            question
+              ? '用于代码问答和追问，可能发送源码并产生费用。不会修改修复模型。'
+              : '初审、报告、复核和修复将使用此配置，未单独设置的问答也会跟随，可能发送代码和评论并产生费用。点击立即修复或批量修复后会直接启动 AI，允许在本仓库联动修改相关模块和测试。请核对所有改动并人工验收。仅保存评论不会启动修复。',
           ].join('\n'),
         },
         '保存设置',
       )
     ) {
-      await this.context.globalState.update(key(p), ai)
+      await this.context.globalState.update(key(p, question), ai)
       return ai
     }
   }

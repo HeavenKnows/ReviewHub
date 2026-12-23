@@ -472,3 +472,29 @@ textarea {
 .discussion .actions {
   padding: 9px 12px;
 }
+
+.cell.after.caret {
+  outline: 1px solid
+    color-mix(in srgb, var(--vscode-editorCursor-foreground, var(--accent)) 32%, transparent);
+  outline-offset: -1px;
+  scroll-margin-block: 42px;
+}
+.cell.after.caret code {
+  position: relative;
+}
+.cell.after.caret code::before {
+  content: '';
+  position: absolute;
+  left: -2px;
+  top: 0.12em;
+  height: 1.25em;
+  width: 2px;
+  background: var(--vscode-editorCursor-foreground, var(--accent));
+}
+.cell.after.caret .line {
+  color: var(--vscode-editorLineNumber-activeForeground, currentColor);
+  font-weight: 700;
+}
+.cell.after.selected {
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--accent) 15%, transparent);
+}

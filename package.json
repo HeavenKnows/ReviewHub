@@ -55,7 +55,19 @@
       },
       {
         "command": "reviewhub.configureAI",
-        "title": "设置项目 AI 与模型",
+        "title": "设置修复模型",
+        "category": "ReviewHub",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "reviewhub.configureBuild",
+        "title": "切换暂不编译验证",
+        "category": "ReviewHub",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "reviewhub.configureQuestionAI",
+        "title": "设置问答模型",
         "category": "ReviewHub",
         "icon": "$(settings-gear)"
       },

@@ -4,12 +4,19 @@ import { preview } from './sourcePreview'
 import { canContinue } from './followUp'
 
 type Part = { index: number; oldIndex: number; count: number; oldCount: number }
-export type Comparison = { before: string; after: string; originalPath: string; hunks: Part[] }
+export type Comparison = {
+  repairView?: 'original' | 'repaired'
+  before: string
+  after: string
+  originalPath: string
+  hunks: Part[]
+}
 type Selection = { side: 'before' | 'after'; first: number; last: number }
 export type DiffMessage =
   | { type: 'back' }
   | { type: 'locate' }
-  | { type: 'refresh' }
+  | { type: 'refresh'; automatic?: boolean; line?: number }
+  | { type: 'toggleOriginal' }
   | { type: 'mark' }
   | { type: 'file'; direction: number }
   | (Selection & { type: 'open'; column: number })
@@ -87,16 +94,27 @@ export class DiffPage {
     return {
       comments,
       stale,
+      refreshable: !!file && !file.skip && !this.source && !this.comparisonOnly,
       writable,
       fix: writable,
-      frozen: r.readOnly,
+      frozen: r.readOnly && !r.branch?.checkout,
       reviewed: file?.progress === 'reviewed',
     }
   }
 
   action(m: DiffMessage, r: Review) {
     const current = !this.comparisonOnly && r.current === this.version
-    if (m.type === 'back' || m.type === 'locate' || m.type === 'refresh') return { type: m.type } as const
+    if (m.type === 'refresh')
+      return {
+        type: 'refresh',
+        automatic: m.automatic === true,
+        line: Number.isSafeInteger(m.line) ? m.line : undefined,
+      } as const
+    if (m.type === 'toggleOriginal') {
+      check(this.data.repairView, '当前差异没有修复前版本。')
+      return { type: 'toggleOriginal', original: this.data.repairView === 'repaired' } as const
+    }
+    if (m.type === 'back' || m.type === 'locate') return { type: m.type } as const
     if (m.type === 'file') return { type: m.type, direction: m.direction === -1 ? -1 : 1 } as const
     if (m.type === 'mark') {
       check(current, '审查已变化，请刷新。')

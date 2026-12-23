@@ -4,7 +4,14 @@ import path from 'node:path'
 import { Tasks, markdown } from './tasks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
-import { modelArgs, providerNames, streamArgs, structuredResult } from './providers'
+import {
+  modelArgs,
+  providerNames,
+  streamArgs,
+  structuredResult,
+  resultDocument,
+  reportMessage,
+} from './providers'
 import { cliCommand } from './cliCommand'
 import type { CodexSession, Progress, Activity } from './codexSession'
 import { check } from './model'
@@ -40,6 +47,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
             probe(['exec', '--help']).includes('--output-schema'),
           'Unsupported Codex CLI',
         )
+      else if (queued.mode === 'codebuddy') probe(['--help'])
       else check(probe(['--help']).includes('--json-schema'), 'Unsupported ' + name)
     } catch {
       return core.tx(() => {
@@ -88,6 +96,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
   const output = path.join(core.home, 'tasks', id, 'result.json')
   const schema = path.join(__dirname, '../schemas/managed.v1.json')
   let cancelled = false
+  let failure: string | undefined
   activity({ phase: '正在分析代码', session: connection })
   try {
     const prior =
@@ -110,10 +119,13 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
         '\n'
       : ''
     const ai = { provider: queued.mode, model: t.model ?? '', effort: t.effort, skills: t.skills }
+    const buddy = ai.provider === 'codebuddy'
+    let textReport: unknown
+    let resultError = false
     let count = 0,
       structured: unknown
     const publish = (text: string) => {
-      if (!text.trim()) return
+      if (!text.trim() || reportMessage(text)) return
       if (count >= 100) {
         activity({ phase: '正在执行任务' })
         return
@@ -128,7 +140,10 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     const prompt =
       history +
       markdown(t) +
-      '\nThis is an automated run. Already claimed. Do not invoke ReviewHub. Use Chinese for report descriptions. Return only the report JSON.'
+      '\nThis is an automated run. Already claimed. Do not invoke ReviewHub. Use Chinese for report descriptions. Return only the report JSON.' +
+      (buddy
+        ? ' Write one complete raw JSON object in the final assistant message, following the report template. Do not call a separate output tool.'
+        : '')
     if (session && connection !== 'cli') {
       core.tx(() => core.event(core.task(id), 'session ' + connection))
       const timer = setInterval(() => {
@@ -160,7 +175,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     const child = spawn(
       command,
       !codex
-        ? [...prefix, ...streamArgs(ai, 'fix', schema)]
+        ? [...prefix, ...streamArgs(ai, 'fix', buddy ? undefined : schema)]
         : [
             'exec',
             ...modelArgs(ai),
@@ -184,12 +199,29 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       try {
         const e = JSON.parse(line)
         if (!codex) {
-          if (e.type === 'result') structured = structuredResult(e)
-          if (e.type === 'assistant')
-            for (const part of e.message.content) {
-              if (part.type === 'text' && !part.text.trim().startsWith('{')) publish(part.text)
-              if (part.type === 'tool_use') publish('调用 ' + part.name)
+          if (e.type === 'result') {
+            resultError = !!e.is_error || !!(e.subtype && e.subtype !== 'success')
+            structured = structuredResult(e)
+          }
+          if (e.type === 'assistant') {
+            const parts = e.message?.content
+            if (!Array.isArray(parts)) return
+            const text = parts
+              .filter((p) => p.type === 'text' && typeof p.text === 'string')
+              .map((p) => p.text)
+              .join('')
+            if (buddy && text.trim()) textReport = resultDocument(text)
+            if (!text.trimStart().startsWith('{') && !reportMessage(text)) publish(text)
+            for (const part of parts) {
+              if (part.type !== 'tool_use') continue
+              const file = part.input?.file_path ?? part.input?.path
+              if (typeof file !== 'string' || !file.trim() || /[\r\n]/.test(file)) continue
+              const relative = path.relative(cwd, path.resolve(cwd, file))
+              if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
+              if (part.name === 'Read') publish('执行命令 · 读取 ' + relative)
+              if (['Write', 'Edit', 'MultiEdit'].includes(part.name)) publish('执行命令 · 编辑 ' + relative)
             }
+          }
         } else {
           const item = e.item
           if (e.type === 'item.started' && item.type === 'command_execution') publish('正在执行本地命令…')
@@ -231,8 +263,17 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       core.event(task, name + ' exit ' + code + ', completed items ' + count)
       if (cancelled || task.cancelRequested)
         return core.finish(id, 'cancelled', undefined, 'Check for surviving processes and partial edits.')
-      check(code === 0, name + ' execution failed')
-      return core.finish(id, 'succeeded', codex ? JSON.parse(readFileSync(output, 'utf8')) : structured)
+      if (code !== 0 || resultError) {
+        failure =
+          name +
+          ' 执行失败' +
+          (code !== 0 ? '（退出码 ' + code + '）' : '，CLI 返回了错误') +
+          '。请核对工作树中的部分改动。'
+        throw Error(failure)
+      }
+      failure = name + ' 未返回可核对的完整修复报告。请查看修复差异，核对实际文件改动。'
+      const report = codex ? JSON.parse(readFileSync(output, 'utf8')) : (structured ?? textReport)
+      return core.finish(id, 'succeeded', report)
     })
   } catch {
     session?.dispose()
@@ -245,7 +286,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
         id,
         'failed',
         undefined,
-        'Runner or report failed. Check CLI authentication, permissions, result and edits.',
+        failure ?? 'Runner or report failed. Check CLI authentication, permissions, result and edits.',
       ),
     )
   }

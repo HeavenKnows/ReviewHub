@@ -154,7 +154,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         }
       }
       case 'compare':
-        return core.compare(id, q.path, q.taskId, q.sinceRepair === true)
+        return core.compare(id, q.path, q.taskId, q.sinceRepair === true, q.original === true)
       case 'add': {
         const { comment, review, previousUpdatedAt, incremental } = core.add(id, q as any, worktree)
         if (q.includeSources === true && incremental && q.since === previousUpdatedAt)

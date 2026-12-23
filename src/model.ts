@@ -178,6 +178,7 @@ export type Review = {
   createdAt: string
   updatedAt: string
   status: 'active' | 'complete'
+  repairedPaths?: string[]
   initialScopes: Scope[]
   scopes: Scope[]
   branch?: {
@@ -228,6 +229,7 @@ export type Task = {
   id: string
   reviewId: string
   key: string
+  skipBuild?: boolean
   mode: 'manual' | AI['provider']
   skills?: string
   model?: string

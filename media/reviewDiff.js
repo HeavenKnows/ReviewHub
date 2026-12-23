@@ -23,7 +23,8 @@ let painters,
   selected,
   box,
   sending = false,
-  cursor
+  cursor,
+  anchorLine
 const positions = new Map()
 const drafts = new Map()
 const post = (type, extra = {}) => {
@@ -72,14 +73,51 @@ function decorate(cell) {
   b.classList.toggle('bubble', !!comments.length)
   b.textContent = comments.length ? '' : '+'
   cell.classList.toggle('resolved', !!comments.length && comments.every((c) => c.resolved))
-  b.title = comments.length ? '查看 ' + comments.length + ' 条评论' : '点击添加评论，拖动选择多行'
+  b.title = comments.length
+    ? '查看 ' + comments.length + ' 条评论'
+    : '点击评论或拖动选择多行 · Shift+↑/↓ 选行 · Ctrl+Alt+C 评论'
   b.setAttribute('aria-label', b.title)
 }
 function closeBox() {
   box?.remove()
   box = undefined
   selected = undefined
+  anchorLine = undefined
   rows.querySelectorAll('.selected').forEach((e) => e.classList.remove('selected'))
+}
+function caret(scroll = false) {
+  rows.querySelector('.caret')?.classList.remove('caret')
+  const line = cursor.first
+  const find = () => rows.querySelector('.after[data-line="' + line + '"]')
+  let cell = find()
+  // Keyboard movement must never skip folded context or deleted source rows.
+  while (!cell) {
+    const fold = Array.from(rows.querySelectorAll('.fold')).find(
+      (f) => line >= +f.dataset.start && line < +f.dataset.end,
+    )
+    if (!fold) return
+    fold.click()
+    cell = find()
+  }
+  cell.classList.add('caret')
+  cell.setAttribute('aria-label', '目标第 ' + (line + 1) + ' 行')
+  if (scroll) cell.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  return cell
+}
+function move(line, extend = false, scroll = true) {
+  if (!texts.after.length) return
+  const from = anchorLine ?? cursor.first
+  closeBox()
+  line = Math.max(0, Math.min(line, texts.after.length - 1))
+  cursor = { side: 'after', first: line, last: line, column: 0 }
+  const c = caret(scroll)
+  const group = c?.closest('[data-hunk]')
+  if (group) highlight(+group.dataset.hunk, false)
+  if (extend && page.writable) {
+    anchorLine = from
+    selected = { side: 'after', first: Math.min(from, line), last: Math.max(from, line) }
+    paint()
+  }
 }
 function paint() {
   const { side, first, last } = selected
@@ -239,6 +277,7 @@ function cell(side, n, changed) {
     if (old || !page.writable || e.button !== 0 || sending) return
     e.preventDefault()
     closeBox()
+    move(n, false, false)
     drag = { side, from: n }
     select(c)
   }
@@ -259,9 +298,8 @@ function cell(side, n, changed) {
     if (sending) return
     closeBox()
     if (old) return
-    cursor = { side, first: n, last: n, column: 0 }
-    const group = c.closest('[data-hunk]')
-    if (group) highlight(+group.dataset.hunk, false)
+    move(n, false, false)
+    main.focus({ preventScroll: true })
     if (!e.ctrlKey && !e.metaKey) return
     const pos = document.caretRangeFromPoint(e.clientX, e.clientY)
     if (!pos || !code.contains(pos.startContainer)) return
@@ -330,6 +368,9 @@ function segment(parent, a, b, count, oldCount, changed) {
         fold.replaceWith(frag)
       })
       fold.className = 'fold'
+      const offset = unified && changed ? oldCount : 0
+      fold.dataset.start = b + Math.max(0, start - offset)
+      fold.dataset.end = b + Math.min(count, end - offset)
       dest.append(fold)
     }
     for (let i = hi - size; i < hi; i++) add(dest, i)
@@ -360,6 +401,8 @@ function highlight(i, scroll = true) {
         last: +anchor.dataset.line,
         column: 0,
       }
+    closeBox()
+    caret()
     main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - 90
   }
 }
@@ -375,7 +418,9 @@ function render() {
     'origin',
     '原始  −' + removed + (page.originalPath !== page.file ? '   ' + page.originalPath : ''),
   )
-  const right = node('span', 'target', '目标  +' + added)
+  const version =
+    page.repairView === 'original' ? '创建时 · 只读' : page.repairView === 'repaired' ? '含修复' : ''
+  const right = node('span', 'target', '目标  +' + added + (version ? ' · ' + version : ''))
   el('columns').replaceChildren(
     ...(page.source
       ? [node('span', '', '工作树源码 · ' + (page.writable ? '可评论' : '只读'))]
@@ -421,12 +466,15 @@ el('back').onclick = () => post('back')
 el('prev').onclick = () => highlight(hunk - 1)
 el('next').onclick = () => highlight(hunk + 1)
 el('layout').onclick = () => {
+  const pos = cursor
   unified = !unified
   render()
+  if (!box) move(pos.first)
 }
 el('prevFile').onclick = () => post('file', { direction: -1 })
 el('nextFile').onclick = () => post('file', { direction: 1 })
 el('locate').onclick = () => post('locate')
+el('original').onclick = () => post('toggleOriginal')
 el('open').onclick = () => post('open', cursor)
 window.addEventListener('keydown', (e) => {
   if (!page) return
@@ -435,7 +483,27 @@ window.addEventListener('keydown', (e) => {
     main.focus()
     return
   }
-  if (e.target.tagName === 'TEXTAREA') return
+  if (e.target.tagName === 'TEXTAREA' || e.isComposing || sending || drag) return
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+    e.preventDefault()
+    move(cursor.first + (e.key === 'ArrowDown' ? 1 : -1), e.shiftKey)
+    return
+  }
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    e.altKey &&
+    (e.code === 'KeyC' || e.key.toLowerCase() === 'c') &&
+    page.writable &&
+    texts.after.length
+  ) {
+    e.preventDefault()
+    if (box) return box.querySelector('textarea')?.focus()
+    selected ??= { side: 'after', first: cursor.first, last: cursor.last }
+    paint()
+    const end = rows.querySelector('.after[data-line="' + selected.last + '"]')
+    if (end) discuss(end)
+    return
+  }
   if (page.source) {
     if (e.altKey && e.key === 'ArrowLeft') {
       e.preventDefault()
@@ -466,6 +534,8 @@ function display(m) {
   for (const id of ['prevFile', 'nextFile', 'prev', 'next', 'number', 'layout'])
     el(id).hidden = !!page.source
   el('back').hidden = !page.source
+  el('original').hidden = !page.repairView
+  el('original').textContent = page.repairView === 'original' ? '返回修复版' : '查看原版'
   el('open').textContent = page.source ? '在编辑器打开' : '源码'
   el('open').disabled = !page.after
   el('locate').hidden = !!page.external
@@ -496,6 +566,8 @@ function display(m) {
     main.scrollTop = saved.scroll
     cursor = saved.cursor
   }
+  caret()
+  if (!box) main.focus({ preventScroll: true })
 }
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'diff') {
@@ -510,6 +582,9 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (!page || m.id !== page.id) return
   if (m.type === 'state') {
+    if (m.stale && m.refreshable && !page.stale && !box && !sending && !drag) {
+      post('refresh', { automatic: true, line: cursor.first + 1 })
+    }
     const changed =
       selected &&
       box &&

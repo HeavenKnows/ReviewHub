@@ -1,5 +1,5 @@
 import type { Task } from './model'
-import { displayModel } from './providers'
+import { reportMessage, displayModel } from './providers'
 import { zh } from './labels'
 
 // Old tasks only persist progress as text. Collapse command chatter for them too.
@@ -19,7 +19,8 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
   for (const e of t.events) {
     if (!e.type.startsWith('chat ')) continue
     const msg = e.type.slice(5).trim()
-    if (!msg || /^(Codex CLI|Claude Code|CodeBuddy CLI) 已启动，正在处理/.test(msg)) continue
+    if (!msg || reportMessage(msg) || /^(Codex CLI|Claude Code|CodeBuddy CLI) 已启动，正在处理/.test(msg))
+      continue
     if (msg === '正在执行本地命令…' || msg.startsWith('执行命令 · ')) {
       starts++
       const detail = msg.startsWith('执行命令 · ') ? msg.slice(7).trim() : ''
@@ -29,7 +30,6 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
       if (!msg.endsWith(' 0')) failed++
     } else if (/^调用 [\w.-]+$/.test(msg)) {
       tools++
-      action(msg)
     } else if (msg.startsWith('修改文件 · ')) {
       action(msg)
       progress.push(msg)

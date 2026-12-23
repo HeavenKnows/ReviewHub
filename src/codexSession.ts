@@ -150,7 +150,6 @@ export class CodexSession {
         if (method === 'item/started') {
           if (item?.type === 'commandExecution') publish('执行命令 · ' + describeCommand(item))
           if (item?.type === 'fileChange') activity({ phase: '正在修改文件', preview: '' })
-          if (item?.type === 'mcpToolCall') publish('调用 ' + String(item.tool).slice(0, 80))
         }
         if (method === 'item/completed') {
           if (item?.type === 'commandExecution') publish('命令结束 · 退出码 ' + (item.exitCode ?? '未知'))

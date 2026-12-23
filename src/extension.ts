@@ -208,13 +208,27 @@ export function activate(context: v.ExtensionContext) {
         if (x.kind === 'file') i.id = 'source/' + r?.id + '/' + x.path
         i.contextValue = x.viewKind ?? x.kind
         i.description = x.detail
-        i.iconPath = new v.ThemeIcon(x.icon)
+        if (x.checked !== undefined)
+          i.checkboxState = x.checked ? v.TreeItemCheckboxState.Checked : v.TreeItemCheckboxState.Unchecked
+        else i.iconPath = new v.ThemeIcon(x.icon)
         i.tooltip = [x.label, x.detail].filter(Boolean).join('\n')
         if (x.action) i.command = { command: 'reviewhub.' + x.action, title: x.label, arguments: [x] }
         return i
       },
     },
   })
+  if (tree.onDidChangeCheckboxState)
+    context.subscriptions.push(
+      tree.onDidChangeCheckboxState(({ items }) => {
+        for (const [row, state] of items)
+          if (row.kind === 'build')
+            void command(
+              'configureBuild',
+              row,
+              state === v.TreeItemCheckboxState.Checked ? 'skip' : 'normal',
+            ).catch(fail)
+      }),
+    )
   const repositoryChange = new v.EventEmitter<void>()
   let repository: RepositoryIndex | undefined
   let included = new Set<string>()
@@ -788,18 +802,27 @@ export function activate(context: v.ExtensionContext) {
         folder,
         detail: path.basename(project.root),
       }),
-      item('ai', ai ? displayAI(ai) : '设置项目 AI 与模型', 'settings-gear', {
+      item('ai', '修复模型', 'settings-gear', {
         action: 'configureAI',
         folder,
+        detail: ai ? displayAI(ai) : '未设置',
       }),
-      item(
-        'standard',
-        linked
-          ? (standards.skills(project) ? 'Skill · ' : '审查规范 · ') + linked
-          : '设置审查 Skill 或规范',
-        'book',
-        { action: 'standard', folder },
-      ),
+      item('questionAI', '问答模型', 'comment-discussion', {
+        action: 'configureQuestionAI',
+        folder,
+        detail:
+          (projectAI.question(project) ? '' : '跟随修复 · ') + displayAI(projectAI.forQuestions(project)),
+      }),
+      item('build', '暂不编译验证', '', {
+        action: 'configureBuild',
+        folder,
+        checked: projectAI.skipBuild(project),
+      }),
+      item('standard', '审查规范', 'book', {
+        action: 'standard',
+        folder,
+        detail: linked ? (standards.skills(project) ? 'Skill · ' : '') + linked : '未设置',
+      }),
     ]
   }
   let homeRequest = 0
@@ -1229,6 +1252,8 @@ export function activate(context: v.ExtensionContext) {
     })
   }
   type DiffOptions = {
+    original?: boolean
+    background?: DiffPage
     source?: { uri: v.Uri; text: string; external: boolean; writable: boolean }
     task?: Task
     line?: number
@@ -1245,8 +1270,13 @@ export function activate(context: v.ExtensionContext) {
       ? { before: '', after: source.text, originalPath: p, hunks: [] }
       : mark
         ? await rpc('merge.preview', { index: override, withHunks: true })
-        : await rpc('compare', { path: p, taskId: task?.id, sinceRepair })
-    if (request !== diffRequest || r?.id !== current.id) return
+        : await rpc('compare', { path: p, taskId: task?.id, sinceRepair, original: options.original })
+    if (
+      request !== diffRequest ||
+      r?.id !== current.id ||
+      (options.background && !diffView.current(options.background))
+    )
+      return
     const title =
       (source
         ? '源码'
@@ -1259,86 +1289,103 @@ export function activate(context: v.ExtensionContext) {
               : '审查') +
       ' · ' +
       path.posix.basename(p)
-    const page = new DiffPage(current, p, data, source ? !source.writable : !!task || !!mark, !!source)
-    diffView.show(codeColumn(), title, {
-      diff: page,
-      external: source?.external,
-      review: current,
-      line,
-      historical,
-      async handle(message) {
-        ensure(r?.id === page.reviewId, '审查已切换。')
-        const action = page.action(message, r)
-        switch (action.type) {
-          case 'back':
-            return diffView.back(r)
-          case 'locate':
-            return revealPath(p, true)
-          case 'refresh':
-            if (source) return diffView.back(r)
-            return diff(p, options)
-          case 'file': {
-            const target = nextFile(task?.changes ?? r.files, p, action.direction)
-            ensure(target, '没有其他可查看的文件。')
-            return diff(target, { task })
-          }
-          case 'mark': {
-            ensure(reviewTree?.file(p), '文件已不在审查中。')
-            const reviewed = r.files.find((f) => f.path === p)?.progress === 'reviewed'
-            return command(reviewed ? 'unreviewed' : 'reviewed', { path: p })
-          }
-          case 'jump':
-            return jumpFromDiff(
-              page,
-              source?.uri,
-              action.path,
-              action.lines,
-              action.first,
-              action.column,
-              action.definition,
-            )
-          case 'ask':
-            return questions.show(
-              aiRoot(r),
-              action.source,
-              projectAI.get(r) ?? defaultAI,
-              undefined,
-              action.body,
-              Promise.resolve(action.preview),
-            )
-          case 'thread':
-            await command(action.command, { id: action.id })
-            return
-          case 'edit':
-            return writeComment(
-              { op: 'comment.edit', id: action.id, body: action.body, revision: action.revision },
-              action.fix,
-            )
-          case 'reply':
-            if (action.fix)
-              return dispatch([r.comments.find((c) => c.id === action.id)!], false, {
-                kind: 'thread',
-                text: action.body,
+    const page = new DiffPage(
+      current,
+      p,
+      data,
+      source ? !source.writable : !!task || !!mark || !!options.original,
+      !!source,
+    )
+    diffView.show(
+      codeColumn(),
+      title,
+      {
+        diff: page,
+        external: source?.external,
+        review: current,
+        line,
+        historical,
+        async handle(message) {
+          ensure(r?.id === page.reviewId, '审查已切换。')
+          const action = page.action(message, r)
+          switch (action.type) {
+            case 'back':
+              return diffView.back(r)
+            case 'locate':
+              return revealPath(p, true)
+            case 'toggleOriginal':
+              return diff(p, { original: action.original })
+            case 'refresh':
+              if (source) return diffView.back(r)
+              return diff(p, {
+                ...options,
+                background: action.automatic ? page : undefined,
+                line: action.line ?? options.line,
               })
-            return writeComment({
-              op: 'comment.reply',
-              id: action.id,
-              body: action.body,
-              revision: action.revision,
-            })
-          case 'comment': {
-            const { comment } = action
-            ensure(
-              comment.historical ||
-                r.readOnly ||
-                !ws.textDocuments.some((d) => relative(d.uri) === comment.path && d.isDirty),
-              '请先保存工作树文件。',
-            )
-            return writeComment({ op: 'add', ...comment }, action.fix)
+            case 'file': {
+              const target = nextFile(task?.changes ?? r.files, p, action.direction)
+              ensure(target, '没有其他可查看的文件。')
+              return diff(target, { task })
+            }
+            case 'mark': {
+              ensure(reviewTree?.file(p), '文件已不在审查中。')
+              const reviewed = r.files.find((f) => f.path === p)?.progress === 'reviewed'
+              return command(reviewed ? 'unreviewed' : 'reviewed', { path: p })
+            }
+            case 'jump':
+              return jumpFromDiff(
+                page,
+                source?.uri,
+                action.path,
+                action.lines,
+                action.first,
+                action.column,
+                action.definition,
+              )
+            case 'ask':
+              return questions.show(
+                aiRoot(r),
+                action.source,
+                projectAI.forQuestions(r),
+                undefined,
+                action.body,
+                Promise.resolve(action.preview),
+              )
+            case 'thread':
+              await command(action.command, { id: action.id })
+              return
+            case 'edit':
+              return writeComment(
+                { op: 'comment.edit', id: action.id, body: action.body, revision: action.revision },
+                action.fix,
+              )
+            case 'reply':
+              if (action.fix)
+                return dispatch([r.comments.find((c) => c.id === action.id)!], false, {
+                  kind: 'thread',
+                  text: action.body,
+                })
+              return writeComment({
+                op: 'comment.reply',
+                id: action.id,
+                body: action.body,
+                revision: action.revision,
+              })
+            case 'comment': {
+              const { comment } = action
+              ensure(
+                comment.historical ||
+                  r.readOnly ||
+                  !ws.textDocuments.some((d) => relative(d.uri) === comment.path && d.isDirty),
+                '请先保存工作树文件。',
+              )
+              return writeComment({ op: 'add', ...comment }, action.fix)
+            }
           }
-        }
+        },
       },
-    })
+      !!options.background,
+    )
   }
   async function open(p: string) {
     const f = review().files.find((f) => f.path === p)
@@ -1416,7 +1463,7 @@ export function activate(context: v.ExtensionContext) {
     const selected = input ? input.thread.range : editor?.selection
     if (input && tab && threads.has(input.thread) && (!doc || virtualSources.has(doc.uri.toString()))) {
       ensure(tab.source.text.length <= 16000, '选区最多支持 16,000 个字符。')
-      const ai = projectAI.get(current) ?? defaultAI
+      const ai = projectAI.forQuestions(current)
       if (full) return questions.show(aiRoot(current), tab.source, ai)
       questions.inline(aiRoot(current), { source: tab.source }, ai, input.text.trim())
       tabs.questionsTab(input.thread, tab)
@@ -1443,7 +1490,7 @@ export function activate(context: v.ExtensionContext) {
       ),
     )
     const source = { path: p, line: selection.start.line + 1, end, text }
-    const ai = projectAI.get(current) ?? defaultAI
+    const ai = projectAI.forQuestions(current)
     if (!input || full)
       return questions.show(aiRoot(current), source, ai, editor.viewColumn, undefined, display)
     questions.inline(aiRoot(current), { source, column: editor.viewColumn, display }, ai, question ?? '')
@@ -1539,7 +1586,7 @@ export function activate(context: v.ExtensionContext) {
             hash: latest(c).contentHash,
           })),
           mode: ai?.provider ?? 'manual',
-          ai: ai && { ...ai, skills: standards.skills(target) },
+          ai: ai && { ...ai, skills: standards.skills(target), skipBuild: projectAI.skipBuild(target) },
           key: randomUUID(),
         }),
     )
@@ -1984,13 +2031,19 @@ export function activate(context: v.ExtensionContext) {
     await reload(false, { review: updated, sources, tasks })
   }
   async function command(k: string, x?: any, multi?: any[] | string): Promise<any> {
-    if (k === 'switchWorktree') return worktrees.switch(await settingsFolder(x))
-    if (k === 'configureAI' || k === 'deleteReview') {
+    if (k === 'configureBuild') {
       const folder = await settingsFolder(x)
-      if (k === 'configureAI') {
+      const project = r ?? (await rpc('identity', {}, folder.fsPath))
+      await projectAI.setSkipBuild(project, multi ? multi === 'skip' : !projectAI.skipBuild(project))
+      return reload()
+    }
+    if (k === 'switchWorktree') return worktrees.switch(await settingsFolder(x))
+    if (k === 'configureAI' || k === 'configureQuestionAI' || k === 'deleteReview') {
+      const folder = await settingsFolder(x)
+      if (k !== 'deleteReview') {
         const project = r ?? (await rpc('identity', {}, folder.fsPath))
-        if (await projectAI.configure(project)) {
-          questions.dispose()
+        if (await projectAI.configure(project, k === 'configureQuestionAI')) {
+          if (k === 'configureQuestionAI' || !projectAI.question(project)) questions.dispose()
           tabs.refresh()
           await reload()
         }
@@ -2099,7 +2152,7 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'reanchor') return save(k)
     if (['save', 'send', 'reply', 'replyFix'].includes(k)) return save(k, x)
     if (k === 'questionHistory' || (k === 'ask' && !canComment(active()?.document.uri))) {
-      return questions.show(aiRoot(current), undefined, projectAI.get(current) ?? defaultAI)
+      return questions.show(aiRoot(current), undefined, projectAI.forQuestions(current))
     }
     if (k === 'ask') return askSelection()
     if (k === 'historyTab' || k === 'questionTab' || k === 'commentsTab') {

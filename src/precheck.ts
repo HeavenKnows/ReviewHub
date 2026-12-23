@@ -35,11 +35,13 @@ export function reviewPlan(core: Reviews, id: string): Plan {
   return {
     revision:
       r.readOnly && !r.branch?.checkout
-        ? r.scopes.some((s) => s.kind === 'staged')
-          ? 'index'
-          : target.reason === 'combined'
-            ? 'combined:' + base.head
-            : (target.head ?? undefined)
+        ? r.repairedPaths?.length
+          ? 'repaired'
+          : r.scopes.some((s) => s.kind === 'staged')
+            ? 'index'
+            : target.reason === 'combined'
+              ? 'combined:' + base.head
+              : (target.head ?? undefined)
         : undefined,
     token: hash(JSON.stringify([r.id, r.scopes, r.base, target.id, r.exclusions])),
     exclusions: r.exclusions,
