@@ -302,7 +302,9 @@ test('Git worktrees handle locked and detached checkouts, skip prunable paths an
   assert.equal(repositoryId, main.repositoryId)
   assert.equal(trees.length, 2)
   const current = trees.find((w) => w.current)
-  assert.equal(current.root, linked)
+  // Windows TEMP can contain an 8.3 alias while Git returns the long path.
+  assert.equal(fs.realpathSync.native(current.root), fs.realpathSync.native(linked))
+  assert.equal(current.worktreeId, f.rpc('identity', null, { repo: linked }).worktreeId)
   assert.equal(current.locked, true)
   assert.equal(current.branch, undefined)
   assert.equal(current.head, f.git('rev-parse', 'HEAD').slice(0, 8))

@@ -395,7 +395,7 @@ test('Worktree picker opens the selected SSH root in a new window and validates 
   assert.deepEqual(messages, [])
   assert.equal(opened[0][0].scheme, 'vscode-remote')
   assert.equal(opened[0][0].authority, 'ssh-remote+host')
-  assert.equal(opened[0][0].fsPath, other)
+  assert.equal(fs.realpathSync.native(opened[0][0].fsPath), fs.realpathSync.native(other))
   assert.deepEqual(opened[0][1], { forceNewWindow: true })
   const config = api.workspace.getConfiguration()
   api.workspace.getConfiguration = () => ({
