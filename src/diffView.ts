@@ -19,6 +19,7 @@ export class DiffView {
   private panel?: v.WebviewPanel
   private page?: Page
   private history: Page[] = []
+  private future: Page[] = []
   private ready = false
   constructor(
     private context: v.ExtensionContext,
@@ -36,12 +37,15 @@ export class DiffView {
   current(diff: DiffPage) {
     return this.page?.diff === diff
   }
-  back(review: Review) {
-    const page = this.history.pop()
-    if (!page || !this.panel || page.diff.reviewId !== review.id) return
+  navigate(review: Review, forward = false) {
+    if (!this.panel || !this.page) return
+    const page = (forward ? this.future : this.history).pop()
+    if (!page || page.diff.reviewId !== review.id) return
+    const destination = forward ? this.history : this.future
+    destination.push(this.page)
     this.page = { ...page, review }
     this.panel.title = page.title
-    this.send()
+    this.send(true)
   }
   dispose() {
     this.panel?.dispose()
@@ -53,14 +57,17 @@ export class DiffView {
     if (this.ready)
       void this.panel?.webview.postMessage({ type: 'state', id: page.id, ...page.diff.details(r) })
   }
-  private send() {
+  private send(restore = false) {
     if (!this.page || !this.ready) return
     const { id, diff, review, line, historical } = this.page
     void this.panel?.webview.postMessage({
       type: 'diff',
+      restore,
       id,
       file: diff.file,
       source: diff.source,
+      canBack: this.history.length > 0,
+      canForward: this.future.length > 0,
       external: this.page.external,
       line,
       historical,
@@ -71,11 +78,19 @@ export class DiffView {
     if (this.path) this.reveal(this.path)
   }
   show(column: v.ViewColumn, title: string, page: Omit<Page, 'id' | 'title'>, background = false) {
-    if (page.diff.source && this.page) {
+    if (
+      this.page &&
+      !background &&
+      (page.diff.source || this.page.diff.source || this.page.diff.file !== page.diff.file)
+    ) {
       this.history.push(this.page)
-      // Always keep the original comparison.
-      if (this.history.length > 10) this.history.splice(1, 1)
-    } else this.history = []
+      this.future = []
+      // Bound retained snapshots. Keep the originating Diff during deep definition jumps.
+      if (this.history.length > 10) {
+        const preserve = page.diff.source && this.history.slice(1).every((p) => p.diff.source)
+        this.history.splice(preserve ? 1 : 0, 1)
+      }
+    }
     this.page = { id: randomUUID(), title, ...page }
     if (this.panel) {
       this.panel.title = title
@@ -122,6 +137,7 @@ export class DiffView {
       this.panel = undefined
       this.page = undefined
       this.history = []
+      this.future = []
       this.ready = false
     })
     const asset = (name: string) => web.asWebviewUri(v.Uri.joinPath(assets, name))
@@ -130,10 +146,10 @@ export class DiffView {
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
     <link rel="stylesheet" href="${asset('reviewDiff.css')}"></head><body>
     <header hidden>
-      <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button><span id="file"></span></div>
+      <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="forward" title="前进到下一位置 (Alt+→)" hidden>前进 →</button><span id="file"></span></div>
       <div class="tools">
         <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
-        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><button id="mark"></button>
+        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
       </div>
     </header>
     <div id="loading" role="status"><span>正在加载差异…</span><button id="retry" hidden>重试</button></div>

@@ -15,6 +15,7 @@ function button(label, handler, title = label) {
 const main = document.querySelector('main'),
   rows = el('rows')
 let painters,
+  keep,
   page,
   texts,
   hunk = 0,
@@ -24,7 +25,8 @@ let painters,
   box,
   sending = false,
   cursor,
-  anchorLine
+  anchorLine,
+  caretCell
 const positions = new Map()
 const drafts = new Map()
 const post = (type, extra = {}) => {
@@ -51,13 +53,20 @@ function notice(text) {
   el('notice').hidden = !text
   el('notice').textContent = text || ''
 }
-function state() {
+function state(previous) {
   const mark = el('mark')
   mark.hidden =
     page.outsideBranch || (page.source && !page.stale) || page.task || (!page.stale && !page.writable)
   mark.textContent = page.stale ? '刷新差异' : page.reviewed ? '✓ 已审' : '标记已审'
-  mark.title = page.stale ? '内容已变化，重新打开' : page.reviewed ? '改回未审' : '标记为已审'
-  mark.onclick = () => post(page.stale ? 'refresh' : 'mark')
+  mark.title = page.stale
+    ? '内容已变化，重新打开'
+    : page.reviewed
+      ? '改回未审'
+      : '标记为已审并打开下一待审文件'
+  mark.onclick = () => {
+    mark.disabled = true
+    post(page.stale ? 'refresh' : 'mark')
+  }
   mark.classList.toggle('checked', page.reviewed)
   if (page.outsideBranch) {
     notice('此文件已不在当前审查差异中。请从文件列表查看剩余改动。')
@@ -66,8 +75,39 @@ function state() {
     el('number').textContent = '无待审差异'
   } else if (page.stale) notice('审查快照已变化，请刷新差异后继续。')
   document.body.classList.toggle('readonly', !page.writable)
-  for (const c of rows.querySelectorAll('.cell[data-line]')) decorate(c)
+  // New cells are decorated on creation. Only refresh markers affected by a state delta.
+  if (!previous) return
+  if (previous.writable !== page.writable) {
+    for (const side of ['before', 'after']) for (const cell of visible[side].values()) decorate(cell)
+    return
+  }
+  const old = new Map(previous.comments.map((c) => [c.id, c]))
+  const changed = new Set()
+  function invalidate(c) {
+    if (!c) return
+    for (let n = c.first; n <= c.last; n++) {
+      const cell = visible[c.side].get(n)
+      if (cell) changed.add(cell)
+    }
+  }
+  for (const c of page.comments) {
+    const prev = old.get(c.id)
+    old.delete(c.id)
+    if (
+      prev &&
+      prev.side === c.side &&
+      prev.first === c.first &&
+      prev.last === c.last &&
+      prev.resolved === c.resolved
+    )
+      continue
+    invalidate(prev)
+    invalidate(c)
+  }
+  for (const c of old.values()) invalidate(c)
+  for (const cell of changed) decorate(cell)
 }
+const visible = { before: new Map(), after: new Map() }
 function matching(side, n) {
   return page.comments.filter((c) => c.side === side && c.first <= n && c.last >= n)
 }
@@ -92,9 +132,10 @@ function closeBox() {
   rows.querySelectorAll('.selected').forEach((e) => e.classList.remove('selected'))
 }
 function caret(scroll = false) {
-  rows.querySelector('.caret')?.classList.remove('caret')
+  caretCell?.classList.remove('caret')
+  caretCell = undefined
   const line = cursor.first
-  const find = () => rows.querySelector('.after[data-line="' + line + '"]')
+  const find = () => visible.after.get(line)
   let cell = find()
   // Keyboard movement must never skip folded context or deleted source rows.
   while (!cell) {
@@ -105,6 +146,7 @@ function caret(scroll = false) {
     fold.click()
     cell = find()
   }
+  caretCell = cell
   cell.classList.add('caret')
   cell.setAttribute('aria-label', '目标第 ' + (line + 1) + ' 行')
   if (scroll) cell.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -127,10 +169,11 @@ function move(line, extend = false, scroll = true) {
 }
 function paint() {
   const { side, first, last } = selected
-  for (const c of rows.querySelectorAll('.cell[data-line]')) {
+  for (const c of rows.querySelectorAll('.selected')) {
     const n = +c.dataset.line
-    c.classList.toggle('selected', c.dataset.side === side && n >= first && n <= last)
+    if (c.dataset.side !== side || n < first || n > last) c.classList.remove('selected')
   }
+  for (let n = first; n <= last; n++) visible[side].get(n)?.classList.add('selected')
 }
 function select(cell) {
   const n = +cell.dataset.line
@@ -225,6 +268,11 @@ function discuss(cell) {
     if (!field.value.trim() || sending) return
     sending = true
     field.disabled = true
+    for (const b of card.querySelectorAll('button')) b.disabled = true
+    const action = immediate ? fix : save
+    action.dataset.label = action.textContent
+    action.textContent = immediate ? '正在提交修复…' : kind === 'ask' ? '正在发送…' : '正在保存…'
+    drafts.set(key, field.value)
     box.sent = key
     post(kind, {
       side,
@@ -265,6 +313,7 @@ function cell(side, n, changed) {
     c.classList.add('empty')
     return c
   }
+  visible[side].set(n, c)
   c.dataset.side = side
   c.dataset.line = n
   if (changed) c.classList.add('changed')
@@ -381,7 +430,18 @@ function segment(parent, a, b, count, oldCount, changed) {
     }
     for (let i = hi - size; i < hi; i++) add(dest, i)
   }
-  draw(parent, 0, len)
+  if (page.source || len <= (changed ? 400 : 18)) return draw(parent, 0, len)
+  // Keep the two sides aligned, including pure deletions and unified replacements.
+  let start = 0
+  for (let i = 0; i < len; i++) {
+    const j = unified && changed ? i - oldCount : i
+    if ((i < oldCount && keep.before?.[a + i]) || (j >= 0 && j < count && keep.after?.[b + j])) {
+      if (i > start) draw(parent, start, i)
+      add(parent, i)
+      start = i + 1
+    }
+  }
+  if (start < len) draw(parent, start, len)
 }
 function highlight(i, scroll = true) {
   if (!page.hunks.length) return
@@ -414,6 +474,8 @@ function highlight(i, scroll = true) {
 }
 function render() {
   closeBox()
+  visible.before.clear()
+  visible.after.clear()
   const fragment = document.createDocumentFragment()
   main.classList.toggle('unified', unified || !!page.source)
   el('layout').textContent = unified ? '双栏' : '单栏'
@@ -469,6 +531,34 @@ function render() {
   }
 }
 el('back').onclick = () => post('back')
+el('forward').onclick = () => post('forward')
+function historyAction(forward, e) {
+  if (!page || !(forward ? page.canForward : page.canBack)) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (!sending && !drag) post(forward ? 'forward' : 'back')
+}
+// Mouse drivers may emit XButton1/2, BrowserBack/Forward, or Alt+Left/Right.
+let historyButton
+window.addEventListener(
+  'mousedown',
+  (e) => {
+    if (e.button !== 3 && e.button !== 4) return
+    historyButton = (e.button === 3 ? page?.canBack : page?.canForward) ? e.button : undefined
+    if (historyButton) historyAction(e.button === 4, e)
+  },
+  true,
+)
+window.addEventListener(
+  'mouseup',
+  (e) => {
+    if (e.button !== historyButton) return
+    historyButton = undefined
+    e.preventDefault()
+    e.stopPropagation()
+  },
+  true,
+)
 el('prev').onclick = () => highlight(hunk - 1)
 el('next').onclick = () => highlight(hunk + 1)
 el('layout').onclick = () => {
@@ -483,13 +573,16 @@ el('locate').onclick = () => post('locate')
 el('original').onclick = () => post('toggleOriginal')
 el('open').onclick = () => post('open', cursor)
 window.addEventListener('keydown', (e) => {
-  if (!page || (page.outsideBranch && !box)) return
+  if (!page || e.isComposing) return
+  if (e.key === 'BrowserBack' || (e.altKey && e.key === 'ArrowLeft')) return historyAction(false, e)
+  if (e.key === 'BrowserForward' || (e.altKey && e.key === 'ArrowRight')) return historyAction(true, e)
+  if (page.outsideBranch && !box) return
   if (e.key === 'Escape' && !sending) {
     closeBox()
     main.focus()
     return
   }
-  if (e.target.tagName === 'TEXTAREA' || e.isComposing || sending || drag) return
+  if (e.target.tagName === 'TEXTAREA' || sending || drag) return
   if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     e.preventDefault()
     move(cursor.first + (e.key === 'ArrowDown' ? 1 : -1), e.shiftKey)
@@ -510,13 +603,7 @@ window.addEventListener('keydown', (e) => {
     if (end) discuss(end)
     return
   }
-  if (page.source) {
-    if (e.altKey && e.key === 'ArrowLeft') {
-      e.preventDefault()
-      post('back')
-    }
-    return
-  }
+  if (page.source) return
   if (e.key === 'F7') {
     e.preventDefault()
     highlight(hunk + (e.shiftKey ? -1 : 1))
@@ -531,16 +618,23 @@ function display(m) {
   document.querySelector('header').hidden = false
   main.hidden = false
   rows.hidden = false
-  if (page && m.source) {
-    positions.set(page.id, { scroll: main.scrollTop, hunk, cursor })
+  if (page) {
+    positions.delete(page.id)
+    positions.set(page.id, { scroll: main.scrollTop, left: main.scrollLeft, hunk, cursor, unified })
     if (positions.size > 12) positions.delete(positions.keys().next().value)
   }
-  const saved = positions.get(m.id)
-  if (!m.source) positions.clear()
+  const saved = m.restore && positions.get(m.id)
+  if (saved) {
+    unified = saved.unified
+    // A previous jump may have opened a thread. Return to the user's latest cursor instead.
+    m.line = undefined
+  }
+  el('mark').disabled = false
   page = m
   for (const id of ['prevFile', 'nextFile', 'prev', 'next', 'number', 'layout'])
     el(id).hidden = !!page.source
-  el('back').hidden = !page.source
+  el('back').hidden = !(page.canBack ?? page.source)
+  el('forward').hidden = !page.canForward
   el('original').hidden = !page.repairView
   el('original').textContent = page.repairView === 'original' ? '返回修复版' : '查看原版'
   el('open').textContent = page.source ? '在编辑器打开' : '源码'
@@ -554,14 +648,14 @@ function display(m) {
   notice('')
   texts = {}
   painters = {}
+  keep = {}
   for (const side of ['before', 'after']) {
     const text = m[side]
     texts[side] = text ? text.split(/\r?\n/) : []
     if (text.endsWith('\n')) texts[side].pop()
-    painters[side] = window.reviewSyntax?.paint(
-      side === 'before' ? page.originalPath : page.file,
-      texts[side],
-    )
+    const path = side === 'before' ? page.originalPath : page.file
+    painters[side] = window.reviewSyntax?.paint(path, texts[side])
+    keep[side] = window.reviewSyntax?.functionLines?.(path, texts[side], page.hunks, side === 'before')
   }
   cursor = { side: 'after', first: 0, last: 0, column: 0 }
   el('file').textContent = m.file
@@ -570,10 +664,13 @@ function display(m) {
   state()
   if (saved) {
     highlight(saved.hunk, false)
-    main.scrollTop = saved.scroll
     cursor = saved.cursor
   }
   caret()
+  if (saved) {
+    main.scrollTop = saved.scroll
+    main.scrollLeft = saved.left
+  }
   if (!box) main.focus({ preventScroll: true })
 }
 window.addEventListener('message', ({ data: m }) => {
@@ -610,7 +707,8 @@ window.addEventListener('message', ({ data: m }) => {
             (c) => c.side === selected.side && c.first <= selected.first && c.last >= selected.first,
           ),
         )
-    Object.assign(page, m)
+    const previous = page
+    page = { ...page, ...m }
     if (changed) {
       const anchor = rows.querySelector('.cell.' + selected.side + '[data-line="' + selected.last + '"]')
       if (anchor) {
@@ -618,13 +716,22 @@ window.addEventListener('message', ({ data: m }) => {
         discuss(anchor)
       }
     }
-    state()
+    state(previous)
   }
+  if (m.type === 'error' || (m.type === 'done' && ['mark', 'refresh'].includes(m.action)))
+    el('mark').disabled = false
   if (m.type === 'error') {
     notice(m.message)
     sending = false
     const field = box?.querySelector('textarea')
-    if (field) field.disabled = false
+    if (field) {
+      field.disabled = false
+      for (const b of box.querySelectorAll('button')) {
+        b.disabled = false
+        if (b.dataset.label) b.textContent = b.dataset.label
+      }
+      field.focus({ preventScroll: true })
+    }
   }
   if (m.type === 'done' && ['comment', 'reply', 'ask', 'edit', 'resolve', 'reopen'].includes(m.action)) {
     sending = false

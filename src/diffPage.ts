@@ -14,6 +14,7 @@ export type Comparison = {
 type Selection = { side: 'before' | 'after'; first: number; last: number }
 export type DiffMessage =
   | { type: 'back' }
+  | { type: 'forward' }
   | { type: 'locate' }
   | { type: 'refresh'; automatic?: boolean; line?: number }
   | { type: 'toggleOriginal' }
@@ -115,7 +116,7 @@ export class DiffPage {
       check(this.data.repairView, '当前差异没有修复前版本。')
       return { type: 'toggleOriginal', original: this.data.repairView === 'repaired' } as const
     }
-    if (m.type === 'back' || m.type === 'locate') return { type: m.type } as const
+    if (m.type === 'back' || m.type === 'forward' || m.type === 'locate') return { type: m.type } as const
     if (m.type === 'file') return { type: m.type, direction: m.direction === -1 ? -1 : 1 } as const
     if (m.type === 'mark') {
       check(current, '审查已变化，请刷新。')

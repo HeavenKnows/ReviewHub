@@ -84,6 +84,17 @@ export class Store {
     Object.setPrototypeOf(s.files, null)
     return s
   }
+  // Snapshot IDs are immutable. Retain only the latest comparison pair, never live file data.
+  // Callers that need to edit a snapshot must continue to use snap().
+  private recent = new Map<string, Snapshot>()
+  protected cachedSnapshot(id: string) {
+    const hit = this.recent.get(id)
+    if (hit) return hit
+    const snapshot = this.snap(id)
+    if (this.recent.size === 2) this.recent.delete(this.recent.keys().next().value!)
+    this.recent.set(id, snapshot)
+    return snapshot
+  }
   review(id: string) {
     const r = this.read<Review>('reviews', id)
     Object.setPrototypeOf(r.reviewed, null)

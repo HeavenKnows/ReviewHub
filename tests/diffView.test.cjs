@@ -4,7 +4,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 const fixture = require('./fixture.cjs')
 const read = (p) => fs.readFileSync(p, 'utf8')
-if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
+const browser =
+  process.env.REVIEWHUB_TEST_BROWSER ||
+  (process.env.GITHUB_ACTIONS && process.platform === 'linux' && '/usr/bin/google-chrome')
+if (browser) {
   test('ReviewHub Diff opens from ready, displays real commit changes, highlights syntax and limits actions to target lines', (t) => {
     const f = fixture()
     t.after(f.cleanup)
@@ -129,15 +132,59 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
   check(rows.hidden && el('mark').hidden)
   send({type:'state',id:'updated',outsideBranch:false,stale:true,refreshable:true,comments:[]})
   check(sent.at(-1).type==='refresh' && sent.at(-1).automatic && sent.at(-1).line===20)
+  const lines = [...Array(50).fill('// unrelated'), 'void Game::tick(int id) const', '{', ...Array(65).fill('  read(id);'), '}', ...Array(50).fill('// unrelated')]
+  const original=lines.join('\\n')
+  lines.splice(84,1)
+  const method={type:'diff',id:'fn',file:'game.cpp',originalPath:'game.cpp',before:original,after:lines.join('\\n'),hunks:[{index:84,oldIndex:84,count:0,oldCount:1}],comments:[],writable:true,fix:true,canBack:true,canForward:true}
+  send(method)
+  check(rows.querySelectorAll('.fold').length===2)
+  check(rows.querySelector('.before[data-line="117"]'))
+  for (let i=50;i<=116;i++) check(rows.querySelector('.after[data-line="'+i+'"]'))
+  el('layout').click()
+  check(rows.querySelectorAll('.fold').length===2)
+  check(rows.querySelector('.before[data-line="84"]') && rows.querySelector('.after[data-line="116"]'))
+  const mouse=button=>window.dispatchEvent(new MouseEvent('mousedown',{button,cancelable:true}))
+  mouse(3)
+  check(sent.at(-1).type==='back')
+  mouse(4)
+  check(sent.at(-1).type==='forward')
+  key('ArrowLeft',{altKey:true})
+  check(sent.at(-1).type==='back')
+  key('BrowserForward')
+  check(sent.at(-1).type==='forward')
+  check(el('mark').nextElementSibling===el('prevFile') && el('prevFile').nextElementSibling===el('nextFile'))
+  const marker=rows.querySelector('.after[data-line="84"] .plus')
+  marker.click()
+  const draft=document.querySelector('textarea')
+  draft.value='retain me'
+  draft.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true}))
+  check(draft.disabled && document.querySelector('.discussion').textContent.includes('正在提交修复'))
+  send({type:'error',id:'fn',message:'save failed'})
+  check(!draft.disabled && draft.value==='retain me')
+  const stable=rows.querySelector('.after[data-line="50"] .plus')
+  const observer=new MutationObserver(()=>{})
+  observer.observe(stable,{childList:true,attributes:true})
+  send({type:'state',id:'fn',writable:true,comments:[{id:'new',side:'after',first:84,last:84}]})
+  check(marker.classList.contains('bubble') && observer.takeRecords().length===0)
+  send({type:'state',id:'fn',writable:true,comments:[]})
+  check(!marker.classList.contains('bubble'))
+  key('Escape')
+  key('ArrowDown')
+  const savedLine=cursor.first
+  send({...method,id:'another',canBack:true})
+  mouse(3)
+  send({...method,restore:true,canBack:false})
+  check(cursor.first===savedLine && el('back').hidden && !el('forward').hidden)
+  check(!window.dispatchEvent(new MouseEvent('mouseup',{button:3,cancelable:true})))
   check(!errors.length)
   document.documentElement.dataset.test='pass'
   </script></body></html>`,
     )
     const output = require('node:child_process').execFileSync(
-      '/usr/bin/google-chrome',
+      browser,
       [
         '--headless',
-        '--no-sandbox',
+        ...(process.env.GITHUB_ACTIONS ? ['--no-sandbox'] : []),
         '--disable-background-networking',
         '--disable-gpu',
         '--no-first-run',
@@ -150,3 +197,42 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
     assert.match(output.slice(0, 400), /data-test="pass"/)
   })
 }
+
+test('Diff folding preserves changed functions on both sides without expanding unrelated methods', () => {
+  const { functionLines } = require('node:vm').runInNewContext(read('dist/diffSyntax.js') + ';reviewSyntax')
+  const hunks = [{ oldIndex: 3, oldCount: 1, index: 3, count: 1 }]
+  for (const [path, lines] of [
+    [
+      'test.cpp',
+      [
+        'void first() {}',
+        'int App::calc() const',
+        '{',
+        ' if (ready) { read("}"); } // }',
+        ' return 1;',
+        '}',
+        'void last() {}',
+      ],
+    ],
+    [
+      'test.lua',
+      [
+        '-- hello',
+        'local function calc()',
+        '  if ready then',
+        '    read("end")',
+        '  end',
+        'end',
+        'function last() end',
+      ],
+    ],
+    [
+      'test.py',
+      ['# hello', 'def calc():', '  if ready:', '    read()', '  log()', '  return 1', 'def last(): pass'],
+    ],
+  ]) {
+    for (const old of [true, false]) {
+      assert.deepEqual([...functionLines(path, lines, hunks, old)], [0, 1, 1, 1, 1, 1, 0], path)
+    }
+  }
+})

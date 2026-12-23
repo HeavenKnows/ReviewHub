@@ -4,13 +4,13 @@ export type Preview = ReturnType<typeof preview>
 
 // Historical snapshots often have no language service. Recognise common function bodies,
 // ignoring comments and quoted braces. Unknown syntax falls back to the surrounding lines.
-function enclosing(lines: string[], start: number, end: number): Bounds | undefined {
+export function* braceFunctions(lines: string[], start = Infinity, end = 0): Generator<Bounds> {
   const stack: number[] = [],
     candidates: Bounds[] = []
   let block = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (line.length > 12000) return
+    if (line.length > 12000) continue
     line.replace(/\/\*|\*\/|\/\/.*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[{}]/g, (part) => {
       if (part === '/*') block = true
       if (part === '*/') block = false
@@ -38,10 +38,10 @@ function enclosing(lines: string[], start: number, end: number): Bounds | undefi
         .split('{')[0]
       if (/\b(?:if|for|while|switch|catch|else|try|return|do)\b/.test(signature)) continue
       if (
-        /\)\s*(?:const\b|noexcept\b|override\b|final\b|->|=>|:|$)/.test(signature) ||
+        /\)\s*(?:const\b|noexcept\b|override\b|final\b|->|=>|:|throws\b|$)/.test(signature) ||
         /\b(?:fn|func|function)\s+/.test(signature)
       )
-        return { first, last }
+        yield { first, last }
     }
     candidates.length = 0
     if (i > start && !stack.length) break
@@ -49,10 +49,10 @@ function enclosing(lines: string[], start: number, end: number): Bounds | undefi
 }
 
 export function preview(lines: string[], start: number, end: number, symbol?: Bounds) {
-  const fn =
+  const fn: Bounds | undefined =
     symbol && symbol.first >= 0 && symbol.first <= start && symbol.last >= end && symbol.last < lines.length
       ? symbol
-      : enclosing(lines, start, end)
+      : braceFunctions(lines, start, end).next().value
   const full = fn && fn.last - fn.first < 400
   const first = full ? fn.first : Math.max(0, start - 24)
   const last = full ? fn.last : Math.min(lines.length - 1, end + 24)

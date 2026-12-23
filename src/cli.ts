@@ -1,3 +1,4 @@
+import { interactiveOps } from './interactiveOps'
 import { CodexSession } from './codexSession'
 import { Tasks } from './tasks'
 import { execute, Request } from './service'
@@ -130,6 +131,19 @@ async function main() {
   }
   const core = new Tasks()
   if (group === 'serve' || group === 'mcp') return serve(core, group === 'mcp')
+  if (group === 'review-worker') {
+    check(repo, 'Explicit --repo required')
+    for await (const line of createInterface({ input: process.stdin, terminal: false })) {
+      const { id, request } = JSON.parse(line)
+      try {
+        check(interactiveOps.has(request.op), 'Invalid interactive operation')
+        send({ id, result: await execute(core, request, repo) })
+      } catch (e) {
+        send({ id, error: err(e) })
+      }
+    }
+    return
+  }
   if (group === 'repair-worker') {
     check(repo, 'Explicit --repo required')
     const session = new CodexSession()

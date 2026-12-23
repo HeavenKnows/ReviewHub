@@ -490,7 +490,7 @@ export class Reviews extends Store {
       check(Array.isArray(paths) && paths.length, '请选择审查文件。')
       check(args.snapshot === r.current, 'File list changed. Refresh first.')
       const files = new Map(r.files.map((file) => [file.path, file]))
-      const snapshot = operation === 'reviewed' ? this.snap(r.current) : undefined
+      const snapshot = operation === 'reviewed' ? this.cachedSnapshot(r.current) : undefined
       const root = snapshot && (!r.readOnly || r.branch?.checkout) ? this.sourceRoot(r) : undefined
       for (const value of new Set(paths)) {
         const p = relativePath.parse(value)
@@ -534,7 +534,7 @@ export class Reviews extends Store {
     const previousUpdatedAt = r.updatedAt,
       snapshot = r.current
     check(r.status === 'active', 'Review complete')
-    let s = this.snap(args.historical ? r.base : r.current)
+    let s = this.cachedSnapshot(args.historical ? r.base : r.current)
     if (!r.readOnly && !args.historical) {
       const entry = s.files[p]
       // Reuse a verified snapshot for an unchanged target. Other paths are refreshed
@@ -687,8 +687,10 @@ export class Reviews extends Store {
         : change,
       'Outside review',
     )
-    const a = this.snap(t ? (sinceRepair ? t.after! : t.payload.beforeSnapshotId) : r.base),
-      b = this.snap(original ? r.initial : t && !sinceRepair ? t.after! : r.current)
+    const a = this.cachedSnapshot(t ? (sinceRepair ? t.after! : t.payload.beforeSnapshotId) : r.base)
+    const target = original ? r.initial : t && !sinceRepair ? t.after! : r.current
+    // The working-tree overlay below must never change a cached review snapshot.
+    const b = sinceRepair && r.readOnly ? this.snap(target) : this.cachedSnapshot(target)
     if (sinceRepair && r.readOnly) {
       const entry = git.workingEntry(this.sourceRoot(r), p, this.put, a.files[p]?.mode)
       if (entry) b.files[p] = entry

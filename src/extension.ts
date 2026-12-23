@@ -21,7 +21,8 @@ import { canContinue, followTargets } from './followUp'
 import { pickRepairs, singleDraft } from './repairSelection'
 import { functionsIn } from './editorPreview'
 import { preview, type Bounds } from './sourcePreview'
-import { RepairWorker } from './repairWorker'
+import { interactiveOps } from './interactiveOps'
+import { RepairWorker, ReviewWorker } from './repairWorker'
 import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
@@ -72,7 +73,8 @@ export function activate(context: v.ExtensionContext) {
   context.subscriptions.push(commits)
   const projectAI = new ProjectAI(context)
   const worker = new RepairWorker()
-  context.subscriptions.push(worker)
+  const interactive = new ReviewWorker()
+  context.subscriptions.push(worker, interactive)
   const chat = new FixChat(context, {
     review(taskId, commentId) {
       if (queue.get(commentId)?.task.id === taskId) void command('comments', { id: commentId }).catch(fail)
@@ -302,8 +304,10 @@ export function activate(context: v.ExtensionContext) {
     return { env, node: config.get<string>('node', 'node'), cli: context.asAbsolutePath('dist/cli.js') }
   }
   function rpc(op: string, data: any = {}, repo = root?.fsPath, progress?: Progress): Promise<any> {
+    const { node, env, cli } = runtime()
+    const request = { op, id: r?.id, ...data }
+    if (repo && !progress && interactiveOps.has(op)) return interactive.run(node, cli, repo, env, request)
     return new Promise((resolve, reject) => {
-      const { node, env, cli } = runtime()
       const child = spawn(node, [cli, 'rpc', ...(repo ? ['--repo', repo] : [])], {
         env,
         windowsHide: true,
@@ -338,7 +342,7 @@ export function activate(context: v.ExtensionContext) {
         }
       })
       child.stdin.on('error', () => {})
-      child.stdin.end(JSON.stringify({ op, id: r?.id, ...data }))
+      child.stdin.end(JSON.stringify(request))
     })
   }
   function aiRoot(current: Review) {
@@ -612,7 +616,7 @@ export function activate(context: v.ExtensionContext) {
     editor.setDecorations(sourceComments, diff ? [] : lines)
     editor.setDecorations(diffComments, diff ? lines : [])
   }
-  const syncThreads = () => {
+  const syncThreads = (changed?: Comment) => {
     if (!r) {
       tabs.clear()
       for (const thread of threads.keys()) thread.dispose()
@@ -638,8 +642,15 @@ export function activate(context: v.ExtensionContext) {
     const byId = new Map([...threads].map(([thread, id]) => [id, thread]))
     const openDocs = new Map(ws.textDocuments.map((d) => [d.uri.toString(), d]))
     const hashes = new Map<string, string>()
-    for (const e of win.visibleTextEditors) paintComments(e, hashes)
-    for (const c of r.comments) {
+    for (const e of win.visibleTextEditors) {
+      if (
+        !changed ||
+        (virtualSources.get(e.document.uri.toString())?.path ?? relative(e.document.uri)) ===
+          latest(changed).path
+      )
+        paintComments(e, hashes)
+    }
+    for (const c of changed ? [changed] : r.comments) {
       const a = latest(c)
       const stale = ['outdated', 'ambiguous'].includes(a.status)
       const frozen = stale || r.readOnly || a.status === 'historical'
@@ -680,7 +691,7 @@ export function activate(context: v.ExtensionContext) {
       renderThread(thread, c)
     }
     for (const [thread, id] of threads)
-      if (!keep.has(id)) {
+      if ((!changed || changed.id === id) && !keep.has(id)) {
         thread.dispose()
         threads.delete(thread)
       }
@@ -762,11 +773,10 @@ export function activate(context: v.ExtensionContext) {
         ? data.comment
         : data.review.comments.find((c) => c.id === (write.op === 'add' ? data.commentId : write.id))
     ensure(saved, '评论已变化，请重新打开讨论。')
-    try {
-      await dispatch([saved])
-    } catch (e) {
+    // The comment is durable now. Don't hold the input open during AI configuration or enqueue.
+    void dispatch([saved]).catch((e) => {
       void win.showWarningMessage('评论已保存。' + (e instanceof Error ? zh(e.message) : '未能派发修复。'))
-    }
+    })
   }
 
   async function applyComment(data: CommentUpdate) {
@@ -780,6 +790,7 @@ export function activate(context: v.ExtensionContext) {
     const c = data.comment
     const index = r.comments.findIndex((x) => x.id === c.id)
     r.updatedAt = data.updatedAt
+    const previousQueue = queue
     if (index < 0) {
       r.comments.push(c)
       for (const row of reviewTree.appendComment(c)) change.fire(row)
@@ -791,7 +802,7 @@ export function activate(context: v.ExtensionContext) {
     diffView.update(r)
     updateStatus(r)
     if (index >= 0) chat.update(r, tasks)
-    syncThreads()
+    syncThreads(previousQueue === queue ? c : undefined)
   }
   function projectSettings(project: Pick<Review, 'root' | 'repositoryId'>, folder?: string) {
     const ai = projectAI.get(project)
@@ -947,6 +958,7 @@ export function activate(context: v.ExtensionContext) {
   async function activateReview(next: Review, base: v.Uri, initial?: ReviewState) {
     if (next.id !== r?.id) {
       diffView.dispose()
+      interactive.dispose()
       worker.dispose()
       tabs.clear()
       questions.dispose()
@@ -1305,13 +1317,15 @@ export function activate(context: v.ExtensionContext) {
           const action = page.action(message, r)
           switch (action.type) {
             case 'back':
-              return diffView.back(r)
+            case 'forward':
+              diffRequest++
+              return diffView.navigate(r, action.type === 'forward')
             case 'locate':
               return revealPath(p, true)
             case 'toggleOriginal':
               return diff(p, { original: action.original })
             case 'refresh':
-              if (source) return diffView.back(r)
+              if (source) return diffView.navigate(r)
               return diff(p, {
                 ...options,
                 background: action.automatic ? page : undefined,
@@ -1325,7 +1339,23 @@ export function activate(context: v.ExtensionContext) {
             case 'mark': {
               ensure(reviewTree?.file(p), '文件已不在审查中。')
               const reviewed = r.files.find((f) => f.path === p)?.progress === 'reviewed'
-              return command(reviewed ? 'unreviewed' : 'reviewed', { path: p })
+              const beforeMark = diffRequest
+              await command(reviewed ? 'unreviewed' : 'reviewed', { path: p })
+              if (
+                reviewed ||
+                !diffView.current(page) ||
+                beforeMark !== diffRequest ||
+                r?.id !== page.reviewId
+              )
+                return
+              if (r.files.find((f) => f.path === p)?.progress !== 'reviewed') return
+              const next = nextFile(
+                r.files.filter((f) => f.path === p || f.progress !== 'reviewed'),
+                p,
+                1,
+              )
+              if (next) await diff(next)
+              return
             }
             case 'jump':
               return jumpFromDiff(
@@ -1821,6 +1851,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function clearReview() {
     diffView.dispose()
+    interactive.dispose()
     worker.dispose()
     r = undefined
     watchBranch()

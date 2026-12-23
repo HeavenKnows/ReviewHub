@@ -1,18 +1,25 @@
+import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { Progress } from './codexSession'
 import type { Task } from './model'
 
 // The CLI lives on the workspace host (including Remote SSH). The protocol is private stdio.
-function connect(node: string, cli: string, root: string, env: NodeJS.ProcessEnv) {
-  const child = spawn(node, [cli, 'repair-worker', '--repo', root], {
+function connect<T>(
+  node: string,
+  cli: string,
+  root: string,
+  env: NodeJS.ProcessEnv,
+  mode: 'repair-worker' | 'review-worker',
+) {
+  const child = spawn(node, [cli, mode, '--repo', root], {
     env,
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'],
   })
   const requests = new Map<
     string,
-    { progress: Progress; resolve: (t: Task) => void; reject: (e: Error) => void }
+    { progress: Progress; resolve: (t: T) => void; reject: (e: Error) => void }
   >()
   let timer: NodeJS.Timeout | undefined
   let closed = false
@@ -23,7 +30,14 @@ function connect(node: string, cli: string, root: string, env: NodeJS.ProcessEnv
   }
   const fail = () => {
     retire()
-    for (const req of requests.values()) req.reject(Error('修复进程已断开，请核对任务状态。'))
+    for (const req of requests.values())
+      req.reject(
+        Error(
+          mode === 'repair-worker'
+            ? '修复进程已断开，请核对任务状态。'
+            : '审查进程已断开，请刷新确认保存结果。',
+        ),
+      )
     requests.clear()
   }
   child.once('error', fail)
@@ -49,12 +63,12 @@ function connect(node: string, cli: string, root: string, env: NodeJS.ProcessEnv
     get closed() {
       return closed
     },
-    run(id: string, progress: Progress) {
+    run(id: string, progress: Progress, request?: object) {
       if (requests.has(id)) throw Error('任务已在运行。')
       clearTimeout(timer)
-      return new Promise<Task>((resolve, reject) => {
+      return new Promise<T>((resolve, reject) => {
         requests.set(id, { progress, resolve, reject })
-        child.stdin.write(JSON.stringify({ id }) + '\n')
+        child.stdin.write(JSON.stringify({ id, request }) + '\n')
       })
     },
   }
@@ -62,7 +76,7 @@ function connect(node: string, cli: string, root: string, env: NodeJS.ProcessEnv
 
 export class RepairWorker {
   private key = ''
-  private client?: ReturnType<typeof connect>
+  private client?: ReturnType<typeof connect<Task>>
   run(
     node: string,
     cli: string,
@@ -83,10 +97,30 @@ export class RepairWorker {
     ])
     if (!this.client || this.client.closed || this.key !== key) {
       this.dispose()
-      this.client = connect(node, cli, owner, env)
+      this.client = connect<Task>(node, cli, owner, env, 'repair-worker')
       this.key = key
     }
     return this.client.run(t.id, progress)
+  }
+  dispose() {
+    this.client?.retire()
+    this.client = undefined
+  }
+}
+
+// Short interactive operations share a process, separate from long-running model calls.
+// Never replay an interrupted write. Each request still validates the worktree and revision.
+export class ReviewWorker {
+  private key = ''
+  private client?: ReturnType<typeof connect<unknown>>
+  run(node: string, cli: string, root: string, env: NodeJS.ProcessEnv, request: object) {
+    const key = JSON.stringify([node, cli, root, env.REVIEWHUB_HOME])
+    if (!this.client || this.client.closed || this.key !== key) {
+      this.dispose()
+      this.client = connect<unknown>(node, cli, root, env, 'review-worker')
+      this.key = key
+    }
+    return this.client.run(randomUUID(), () => {}, request)
   }
   dispose() {
     this.client?.retire()

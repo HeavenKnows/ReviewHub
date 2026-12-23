@@ -95,4 +95,4 @@ function paint(path, lines) {
     }
   }
 }
-module.exports = { paint }
+module.exports = { paint, functionLines: require('./diffContext').functionLines }

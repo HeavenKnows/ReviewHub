@@ -71,6 +71,7 @@ button:disabled {
   outline-offset: -1px;
 }
 header,
+.fileNav,
 .tools,
 .files,
 .bar,
@@ -105,7 +106,15 @@ header {
   text-align: left;
   unicode-bidi: plaintext;
 }
+.fileNav {
+  margin-left: 5px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  gap: 2px;
+}
 .tools {
+  flex-wrap: wrap;
+  justify-content: flex-end;
   overflow: auto;
   max-width: 100%;
   margin-left: auto;
@@ -122,7 +131,8 @@ small,
 }
 #mark,
 .primary,
-#back {
+#back,
+#forward {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 11%, transparent);
 }

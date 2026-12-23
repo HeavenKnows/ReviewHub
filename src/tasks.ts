@@ -138,7 +138,8 @@ export class Tasks extends Reviews {
     }
     // For managed IDE dispatch the claim always takes a fresh full snapshot.
     // Validate the target files here without scanning the entire repository twice.
-    const cached = mode !== 'manual' && ids?.length && expected?.length ? this.snap(r.current) : undefined
+    const cached =
+      mode !== 'manual' && ids?.length && expected?.length ? this.cachedSnapshot(r.current) : undefined
     if (cached) this.verify(r)
     const s: Snapshot = r.readOnly
       ? { ...cached!, id: uid(), reason: 'repair targets', files: Object.create(null) }

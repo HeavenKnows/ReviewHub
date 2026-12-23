@@ -70,6 +70,7 @@ function activate(t, setup = () => {}) {
     },
     OverviewRulerLane: {},
     StatusBarAlignment: {},
+    ProgressLocation: { Window: 1 },
     env: {},
     Range: class {
       constructor(...points) {
@@ -383,8 +384,13 @@ test('Diff uses the same panel by default, returns to the original and honors th
   assert.equal(shown, undefined)
   await receive({ id: source.id, type: 'back' })
   assert.equal(eventsFromHost.at(-1).id, initial.id)
+  assert.equal(eventsFromHost.at(-1).canForward, true)
+  await receive({ id: initial.id, type: 'forward' })
+  assert.equal(eventsFromHost.at(-1).id, source.id)
+  await receive({ id: source.id, type: 'back' })
   external = true
   await receive(jump)
+  assert.equal(eventsFromHost.at(-1).canForward, false)
   const library = eventsFromHost.at(-1)
   assert.equal(library.file, 'header.hpp', library.message)
   assert.equal(library.external, true)
@@ -648,4 +654,57 @@ test('Branch picker automatically reviews a linked worktree from its creation po
   assert.deepEqual(state().files, r.files)
   assert.equal(git('branch', '--show-current'), 'main')
   assert.equal(fs.readFileSync(path.join(repo, 'src/中文.ts'), 'utf8'), 'base only')
+})
+
+test('Diff mark advances to the next unread file, preserves history and stays on the last one', async (t) => {
+  const { f, commands, tree, eventsFromHost, receive } = activate(t)
+  for (const name of ['a.ts', 'b.ts', 'c.ts']) f.write(name, 'int target();')
+  await commands.get('reviewhub.working')()
+  const files = () => tree.getChildren().find((x) => x.icon === 'files').children
+  await commands.get('reviewhub.reviewed')(files()[1])
+  await commands.get('reviewhub.diff')(files()[0])
+  await receive({ type: 'ready' })
+  const initial = eventsFromHost.at(-1)
+  assert.equal(initial.file, 'a.ts')
+  await receive({ type: 'mark', id: initial.id })
+  const last = eventsFromHost.at(-1)
+  assert.equal(last.file, 'c.ts', last.message)
+  assert.equal(last.canBack, true)
+  await receive({ type: 'back', id: last.id })
+  assert.equal(eventsFromHost.at(-1).reviewed, true)
+  await receive({ type: 'forward', id: initial.id })
+  assert.equal(eventsFromHost.at(-1).id, last.id)
+  await receive({ type: 'mark', id: last.id })
+  assert.equal(eventsFromHost.at(-1).type, 'done')
+  assert.ok(files().every((f) => f.viewKind === 'reviewedFile'))
+  await receive({ type: 'mark', id: last.id })
+  assert.equal(eventsFromHost.at(-1).id, last.id)
+  assert.equal(files()[2].viewKind, 'file')
+})
+
+test('Immediate fix acknowledges a saved comment before dispatch completes and reports failure', async (t) => {
+  const { f, api, commands, tree, eventsFromHost, receive } = activate(t)
+  f.write('main.ts', 'int target();')
+  await commands.get('reviewhub.working')()
+  const row = tree.getChildren().find((x) => x.icon === 'files').children[0]
+  await commands.get('reviewhub.diff')(row)
+  await receive({ type: 'ready' })
+  const { id } = eventsFromHost.at(-1)
+  let rejectDispatch, warning
+  api.window.withProgress = () =>
+    new Promise((_, reject) => {
+      rejectDispatch = reject
+    })
+  api.window.showWarningMessage = (msg) => {
+    warning = msg
+  }
+  await receive({ id, type: 'comment', side: 'after', first: 0, last: 0, body: 'durable', fix: true })
+  assert.equal(eventsFromHost.at(-1).type, 'done')
+  assert.equal(eventsFromHost.at(-2).comments[0].body, 'durable')
+  assert.equal(typeof rejectDispatch, 'function')
+  rejectDispatch(Error('test error'))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.match(warning, /评论已保存/)
+  const [review] = f.rpc('list', null, { repo: f.repo })
+  assert.equal(f.rpc('comments', review.id)[0].status, 'draft')
 })
