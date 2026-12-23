@@ -287,3 +287,28 @@ test('Git identity survives creation, reopening, nested paths and Windows drive 
   f.comment(review)
   assert.equal(f.rpc('refresh', review.id).comments.length, 1)
 })
+
+test('Git worktrees handle locked and detached checkouts, skip prunable paths and keep review metadata separate', (t) => {
+  const f = sample(t)
+  const linked = path.join(f.dir, '中文 linked')
+  const gone = path.join(f.dir, 'gone')
+  f.git('worktree', 'add', '-q', '--detach', linked)
+  f.git('worktree', 'lock', '--reason', 'offline copy', linked)
+  f.git('worktree', 'add', '-q', '--detach', gone)
+  fs.rmSync(gone, { recursive: true })
+  const main = f.create()
+  const before = f.git('status', '--porcelain')
+  const { repositoryId, trees } = f.rpc('worktrees', null, { repo: path.join(linked, 'src') })
+  assert.equal(repositoryId, main.repositoryId)
+  assert.equal(trees.length, 2)
+  const current = trees.find((w) => w.current)
+  assert.equal(current.root, linked)
+  assert.equal(current.locked, true)
+  assert.equal(current.branch, undefined)
+  assert.equal(current.head, f.git('rev-parse', 'HEAD').slice(0, 8))
+  assert.deepEqual(current.reviews, [])
+  assert.deepEqual(trees.find((w) => !w.current).reviews, [
+    { id: main.id, title: main.title, status: 'active' },
+  ])
+  assert.equal(f.git('status', '--porcelain'), before)
+})

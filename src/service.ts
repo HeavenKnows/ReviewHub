@@ -3,13 +3,25 @@ import type { CodexSession } from './codexSession'
 import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, followUpSchema } from './model'
-import { hunks, historyPage, historyRefs, identify, safePath, scopePaths } from './git'
+import { hunks, historyPage, historyRefs, identify, safePath, scopePaths, worktrees } from './git'
 import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
 export function execute(core: Tasks, q: Request, root?: string, session?: CodexSession) {
   const id = q.id!
   const worktree = root ? identify(root, core.host) : undefined
+  if (q.op === 'worktrees' || q.op === 'project') {
+    const project = worktree ?? identify(q.repo!, core.host)
+    // Only fetch navigation metadata. Switching trees must not read file snapshots or refresh Git status.
+    const query = core.db.prepare(`
+      SELECT id, json_extract(data, '$.title') AS title, json_extract(data, '$.status') AS status
+      FROM reviews WHERE worktree=? ORDER BY json_extract(data, '$.updatedAt') DESC, rowid DESC`)
+    if (q.op === 'project') return { ...project, reviews: query.all(project.worktreeId) }
+    return {
+      repositoryId: project.repositoryId,
+      trees: worktrees(project).map((tree) => ({ ...tree, reviews: query.all(tree.worktreeId) })),
+    }
+  }
   // History navigation never locks the review database or reads file snapshots.
   if (q.op === 'history' || q.op === 'history.refs') {
     const dir = worktree?.root ?? identify(q.repo!, core.host).root
@@ -36,7 +48,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
   return core.tx(() => {
     switch (q.op) {
       case 'identity':
-        return identify(q.repo!, core.host)
+        return worktree ?? identify(q.repo!, core.host)
       case 'scopePaths':
         return scopePaths(identify(q.repo!, core.host).root)
       case 'snapshotSource': {

@@ -76,7 +76,47 @@ export function identify(dir: string, host: string) {
     absolute ? paths[1] : path.resolve(root, line(root, 'rev-parse', '--git-common-dir')),
   )
   const repositoryId = hash(JSON.stringify([host, commonDir]))
-  return { root, commonDir, repositoryId, worktreeId: hash(JSON.stringify([repositoryId, root])) }
+  return { root, commonDir, repositoryId, worktreeId: treeId(repositoryId, root) }
+}
+function treeId(repositoryId: string, root: string) {
+  return hash(JSON.stringify([repositoryId, root]))
+}
+export function worktrees(project: ReturnType<typeof identify>) {
+  const records = git(project.root, ['worktree', 'list', '--porcelain', '-z']).toString().split('\0\0')
+  return records.flatMap((record) => {
+    const fields = record.split('\0')
+    if (
+      !fields[0].startsWith('worktree ') ||
+      fields.includes('bare') ||
+      fields.some((s) => s === 'prunable' || s.startsWith('prunable '))
+    )
+      return []
+    const location = fields[0].slice('worktree '.length)
+    if (!path.isAbsolute(location)) return []
+    let root: string
+    try {
+      root = fs.realpathSync(location)
+    } catch {
+      // A locked worktree may be on a currently unmounted drive.
+      return []
+    }
+    const worktreeId = treeId(project.repositoryId, root)
+    const branch = fields
+      .find((s) => s.startsWith('branch '))
+      ?.slice(7)
+      .replace(/^refs\/heads\//, '')
+    const head = fields.find((s) => s.startsWith('HEAD '))?.slice(5, 13)
+    return [
+      {
+        root,
+        worktreeId,
+        branch,
+        head,
+        current: worktreeId === project.worktreeId,
+        locked: fields.some((s) => s === 'locked' || s.startsWith('locked ')),
+      },
+    ]
+  })
 }
 export function resolveOid(root: string, ref: string) {
   check(ref, 'Missing ref')

@@ -5,7 +5,7 @@ const path = require('node:path')
 const fixture = require('./fixture.cjs')
 const noop = () => {}
 
-function activate(t) {
+function activate(t, setup = () => {}) {
   const f = fixture()
   t.after(f.cleanup)
   const { repositoryId } = f.rpc('identity', null, { repo: f.repo })
@@ -13,6 +13,8 @@ function activate(t) {
     ['reviewhub.ai.' + repositoryId, { provider: 'codex', model: 'sample-model', effort: 'high' }],
     ['reviewhub.standard.' + repositoryId, { skills: 'cpp-standard' }],
   ])
+  const workspaceState = new Map()
+  for (const map of [saved, workspaceState]) map.update = async (k, v) => map.set(k, v)
   const messages = [],
     commands = new Map(),
     subscriptions = []
@@ -36,7 +38,7 @@ function activate(t) {
       return this.path
     }
     with({ path }) {
-      return new Uri(path)
+      return Object.assign(new Uri(path), { scheme: this.scheme, authority: this.authority })
     }
   }
   let tree, receive
@@ -143,6 +145,7 @@ function activate(t) {
       },
     }),
   }
+  setup({ f, api, folder, saved, workspaceState })
   const mock = path.join(f.dir, 'node_modules', 'vscode')
   fs.mkdirSync(mock, { recursive: true })
   fs.writeFileSync(path.join(mock, 'index.js'), 'module.exports={}')
@@ -156,7 +159,7 @@ function activate(t) {
     extension: { packageJSON: require('../package.json') },
     subscriptions,
     globalState: saved,
-    workspaceState: { get: noop, update: noop },
+    workspaceState,
     asAbsolutePath: (p) => path.resolve(p),
   })
   return {
@@ -166,6 +169,7 @@ function activate(t) {
     tree,
     threads,
     session,
+    workspaceState,
     saved,
     repositoryId,
     messages,
@@ -193,6 +197,7 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   assert.equal(label('standard'), 'Skill · cpp-standard')
   assert.equal(label('new'), undefined)
   const [r] = f.rpc('list', null, { repo: f.repo })
+  assert.equal(saved.get('reviewhub.lastReview.' + r.worktreeId), r.id)
   const files = () => tree.getChildren().find((g) => g.icon === 'files').children
   session.selection = files()
   await commands.get('reviewhub.reviewed')(files()[0])
@@ -361,3 +366,79 @@ test('Diff uses the same panel by default, returns to the original and honors th
   await receive(jump)
   assert.equal(shown, -2)
 })
+
+test('Worktree picker opens the selected SSH root in a new window and validates stale entries', async (t) => {
+  const opened = []
+  const { f, api, commands, tree, messages } = activate(t, ({ api, folder }) => {
+    Object.assign(folder.uri, { scheme: 'vscode-remote', authority: 'ssh-remote+host' })
+    api.commands.executeCommand = async (name, ...args) => {
+      if (name === 'vscode.openFolder') opened.push(args)
+    }
+  })
+  const other = path.join(f.dir, '功能 分支')
+  f.git('worktree', 'add', '-q', '-b', 'feature/test', other)
+  f.rpc('create', null, { repo: other, title: '模块审核', scopes: [{ kind: 'directory', path: 'src' }] })
+  await commands.get('reviewhub.refresh')()
+  const row = tree.getChildren().find((r) => r.action === 'switchWorktree')
+  assert.ok(row)
+  const select = commands.get('reviewhub.switchWorktree')
+  api.window.showQuickPick = async (items) => items.find((i) => i.tree.current)
+  await select(row)
+  assert.equal(opened.length, 0)
+  const pickOther = (items) => items.find((i) => i.label.includes('feature/test'))
+  api.window.showQuickPick = async (items) => {
+    const item = pickOther(items)
+    assert.match(item.description, /1 个进行中.*模块审核/)
+    return item
+  }
+  await select(row)
+  assert.deepEqual(messages, [])
+  assert.equal(opened[0][0].scheme, 'vscode-remote')
+  assert.equal(opened[0][0].authority, 'ssh-remote+host')
+  assert.equal(opened[0][0].fsPath, other)
+  assert.deepEqual(opened[0][1], { forceNewWindow: true })
+  const config = api.workspace.getConfiguration()
+  api.workspace.getConfiguration = () => ({
+    get: (k, d) => (k === 'worktreeOpenInNewWindow' ? false : config.get(k, d)),
+  })
+  await select()
+  assert.deepEqual(opened[1][1], { forceReuseWindow: true })
+  api.window.showQuickPick = async (items) => {
+    f.git('worktree', 'remove', other)
+    return pickOther(items)
+  }
+  await select()
+  assert.equal(opened.length, 2)
+  assert.match(messages.at(-1), /工作树已移动或不可用/)
+})
+
+for (const mode of ['remembered', 'legacy', 'stale']) {
+  test('Worktree restore keeps review selection isolated · ' + mode, async (t) => {
+    let expected, folderPath
+    const { session, messages, workspaceState, saved } = activate(
+      t,
+      ({ f, folder, saved, workspaceState }) => {
+        const main = f.create()
+        const repo = path.join(f.dir, 'topic')
+        f.git('worktree', 'add', '-q', '--detach', repo)
+        const scopes = [{ kind: 'directory', path: 'src' }]
+        const first = f.rpc('create', null, { repo, scopes, title: '第一次' })
+        const second = f.rpc('create', null, { repo, scopes, title: '第二次' })
+        folderPath = path.join(repo, 'src')
+        folder.uri = folder.uri.with({ path: folderPath })
+        saved.set('reviewhub.lastReview.' + main.worktreeId, main.id)
+        if (mode !== 'legacy')
+          saved.set('reviewhub.lastReview.' + first.worktreeId, mode === 'stale' ? main.id : first.id)
+        workspaceState.set('review', { folder: folderPath, id: mode === 'legacy' ? first.id : main.id })
+        expected = mode === 'stale' ? second : first
+      },
+    )
+    const deadline = Date.now() + 15000
+    while (!session.title && !messages.length && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.deepEqual(messages, [])
+    assert.ok(session.title?.startsWith(expected.title), session.title)
+    assert.deepEqual(workspaceState.get('review'), { id: expected.id, folder: folderPath })
+    assert.equal(saved.get('reviewhub.lastReview.' + expected.worktreeId), expected.id)
+  })
+}

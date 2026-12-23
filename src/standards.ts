@@ -14,7 +14,7 @@ const win = v.window
 const key = (project: Project) => 'reviewhub.standard.' + project.repositoryId
 
 // Older versions stored a document URI. Skills only need their names.
-type Setting = string | { skills: string }
+type Setting = string | { skills: string; document?: never } | { document: string; skills?: never }
 
 function projectPath(root: v.Uri, document: v.Uri) {
   const relative = path.posix.relative(root.path, document.path)
@@ -38,7 +38,8 @@ export class Standards implements v.Disposable {
   }
   linked(project: Project) {
     const setting = this.setting(project)
-    return typeof setting === 'string' ? path.posix.basename(v.Uri.parse(setting).path) : setting?.skills
+    if (typeof setting === 'string') return path.posix.basename(v.Uri.parse(setting).path)
+    return setting?.document ? path.posix.basename(setting.document) : setting?.skills
   }
   skills(project: Project) {
     const setting = this.setting(project)
@@ -81,8 +82,7 @@ export class Standards implements v.Disposable {
     })
     const uri = selected?.[0]
     if (!uri) return
-    projectPath(root, uri)
-    await this.context.globalState.update(key(project), uri.toString())
+    await this.context.globalState.update(key(project), { document: projectPath(root, uri) })
   }
   async run(review: Review, root: v.Uri, rpc: RPC, current: () => string | undefined, ai: AI) {
     if (this.running) throw Error('初审正在进行，请等待完成或取消。')
@@ -92,7 +92,12 @@ export class Standards implements v.Disposable {
     try {
       const setting = this.setting(review)
       const skills = this.skills(review)
-      const uri = typeof setting === 'string' ? v.Uri.parse(setting) : undefined
+      const uri =
+        typeof setting === 'string'
+          ? v.Uri.parse(setting)
+          : setting?.document
+            ? v.Uri.joinPath(root, relativePath.parse(setting.document))
+            : undefined
       const document = uri && projectPath(root, uri)
       const label = skills ? 'Skill · ' + skills : (document ?? '通用代码审查')
       const verifyDocument = async () => {

@@ -31,6 +31,14 @@ ReviewHub 是一款在 **VS Code 和 Cursor** 中使用的 Git 代码审查工�
 
 打开 **代码审查** 时，首页会显示项目已选的 AI、模型、思考强度，以及 Skill 名称或规范文件名。点对应行即可修改。多根工作区按文件夹分别显示设置。
 
+### 切换 Git 工作树
+
+在 ReviewHub 首页或审查中点击 **切换工作树**，也可以按 `Ctrl+Shift+P` 搜索 **ReviewHub: 切换工作树 (Worktree)**。列表显示当前仓库已有的工作树，可按分支、目录和上次审查名称搜索。选中当前工作树或按 Esc 取消。
+
+- 默认在新窗口打开目标目录，原窗口的分支和未提交改动保持原样。关闭设置 `reviewhub.worktreeOpenInNewWindow` 即可复用当前窗口。Remote SSH 会沿用当前连接。
+- 每棵工作树分别记住上次打开的审查。记录缺失或已删除时，优先恢复该工作树最近更新的进行中审查。如果没有可恢复的审查，显示首页。
+- 同一仓库共享 AI、Skill 和规范设置。新选的规范文件以仓库相对路径保存，从当前工作树读取。旧版绑定的绝对路径若指向另一棵工作树，请重新选择一次。
+
 ## 审查范围
 
 | 新建审查 选项 | 适用场景 |
@@ -188,7 +196,7 @@ macOS 把 Ctrl+Alt 换成 Cmd+Option。若和已有键位冲突，在键盘快�
 
 ## 服务端与 CLI
 
-独立部署包 `reviewhub-server-0.2.23.tgz` 包含已打包的 Node 入口与协议，无运行时 npm 依赖。可与扩展分开安装。详见[部署方案和远程命令](docs/deployment.md)。
+独立部署包 `reviewhub-server-0.2.24.tgz` 包含已打包的 Node 入口与协议，无运行时 npm 依赖。可与扩展分开安装。详见[部署方案和远程命令](docs/deployment.md)。
 
 - **独立服务端**：在仓库所在机器运行 `reviewhub serve --repo /path/to/repo`，可通过 SSH 标准输入输出访问，无需开放额外的 HTTP 端口。
 - **MCP**：使用 `reviewhub mcp --repo /path/to/repo`，让兼容客户端查询审查、领取任务、回复评论和提交修复报告。MCP 接口不提供最终验收操作。

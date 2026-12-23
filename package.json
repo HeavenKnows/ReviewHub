@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.23",
+  "version": "0.2.24",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -136,6 +136,12 @@
         "title": "移除审查范围",
         "category": "ReviewHub",
         "icon": "$(close)"
+      },
+      {
+        "command": "reviewhub.switchWorktree",
+        "title": "切换工作树 (Worktree)",
+        "category": "ReviewHub",
+        "icon": "$(git-branch)"
       },
       {
         "command": "reviewhub.switch",
@@ -498,6 +504,11 @@
     "configuration": {
       "title": "ReviewHub",
       "properties": {
+        "reviewhub.worktreeOpenInNewWindow": {
+          "type": "boolean",
+          "default": true,
+          "description": "切换 Git 工作树时在新窗口打开。关闭后复用当前窗口。"
+        },
         "reviewhub.diffJumpTarget": {
           "type": "string",
           "enum": ["inline", "beside"],
@@ -587,6 +598,11 @@
           "command": "reviewhub.new",
           "when": "view == reviewhub.session",
           "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.switchWorktree",
+          "when": "view == reviewhub.session",
+          "group": "navigation@3"
         },
         {
           "command": "reviewhub.switch",

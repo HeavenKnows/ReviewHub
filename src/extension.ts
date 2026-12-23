@@ -1,6 +1,7 @@
 import * as v from 'vscode'
 import { zh } from './labels'
 import { ReviewTree, item, type Item } from './reviewTree'
+import { WorktreeSessions } from './worktrees'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -62,6 +63,7 @@ export function activate(context: v.ExtensionContext) {
     status = win.createStatusBarItem(v.StatusBarAlignment.Left, 5)
   const controller = v.comments.createCommentController('reviewhub', 'ReviewHub')
   const standards = new Standards(context)
+  const worktrees = new WorktreeSessions(context, rpc)
   const commits = new CommitPicker(context)
   context.subscriptions.push(commits)
   const projectAI = new ProjectAI(context)
@@ -766,6 +768,11 @@ export function activate(context: v.ExtensionContext) {
     const ai = projectAI.get(project)
     const linked = standards.linked(project)
     return [
+      item('worktree', '切换工作树', 'git-branch', {
+        action: 'switchWorktree',
+        folder,
+        detail: path.basename(project.root),
+      }),
       item('ai', ai ? displayAI(ai) : '设置项目 AI 与模型', 'settings-gear', {
         action: 'configureAI',
         folder,
@@ -895,7 +902,7 @@ export function activate(context: v.ExtensionContext) {
     r = next
     tasks = []
     queue.clear()
-    await context.workspaceState.update('review', { id: r.id, folder: base.toString() })
+    await worktrees.remember(r, base)
     await reload(!initial, initial)
     await cmd.executeCommand('reviewhub.session.focus')
   }
@@ -1862,6 +1869,7 @@ export function activate(context: v.ExtensionContext) {
     thread.label = question ? '只读问答' : '评论'
   }
   async function command(k: string, x?: any, multi?: any[] | string): Promise<any> {
+    if (k === 'switchWorktree') return worktrees.switch(await settingsFolder(x))
     if (k === 'configureAI' || k === 'deleteReview') {
       const folder = await settingsFolder(x)
       if (k === 'configureAI') {
@@ -2334,22 +2342,23 @@ export function activate(context: v.ExtensionContext) {
     ws.onDidChangeWorkspaceFolders(() => void showHome()),
     ws.onDidGrantWorkspaceTrust(() => void showHome()),
   )
-  const saved = context.workspaceState.get<{ id: string; folder: string }>('review')
-  const folder = ws.workspaceFolders?.find((f) => f.uri.toString() === saved?.folder)
-  if (saved && folder)
-    void rpc('state', { id: saved.id }, folder.uri.fsPath)
-      .then(async (data) => {
-        if (r) return
-        r = data.review
-        root = folder.uri.with({ path: v.Uri.file(data.review.root).path })
-        await reload(true)
-      })
-      .catch((error) => {
-        if (error.message === 'Unknown reviews ID' && !r)
-          void context.workspaceState.update('review', undefined)
-        else fail(error)
-      })
-      .finally(() => showHome())
-  else void showHome()
+  async function restoreReview() {
+    const resume = await worktrees.restore()
+    if (!resume || r) return
+    const { base, review } = resume
+    const data: ReviewState = await rpc(
+      review.status === 'active' ? 'refresh' : 'state',
+      { id: review.id, includeSources: true },
+      base.fsPath,
+    )
+    if (r || !ws.workspaceFolders?.some((f) => f.uri.toString() === base.toString())) return
+    r = data.review
+    root = base.with({ path: v.Uri.file(r.root).path })
+    await reload(true, data)
+    if (r?.id === review.id) await worktrees.remember(r, base)
+  }
+  void restoreReview()
+    .catch(fail)
+    .finally(() => showHome())
   log.appendLine('Workspace host ' + process.platform + ' · ' + (v.env.remoteName || 'local'))
 }
