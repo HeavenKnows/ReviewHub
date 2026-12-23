@@ -442,3 +442,42 @@ for (const mode of ['remembered', 'legacy', 'stale']) {
     assert.equal(saved.get('reviewhub.lastReview.' + expected.worktreeId), expected.id)
   })
 }
+
+test('Sidebar offers multi-select file types and directories, cancel preserves rules and clearing restores files', async (t) => {
+  const { f, commands, api, tree, messages } = activate(t, ({ api }) => {
+    api.QuickPickItemKind = { Separator: -1 }
+  })
+  f.write('a.md', 'text')
+  f.write('src/b.ts', 'source')
+  f.write('main.ts', 'changed')
+  await commands.get('reviewhub.working')()
+  const row = () =>
+    tree
+      .getChildren()
+      .find((x) => x.kind === 'scopeGroup')
+      .children.find((x) => x.kind === 'exclusions')
+  const files = () =>
+    tree
+      .getChildren()
+      .find((x) => x.icon === 'files')
+      .children.map((x) => x.path)
+  const choose = () => commands.get('reviewhub.exclusions')(row())
+  api.window.showQuickPick = async (items, options) => {
+    assert.equal(options.canPickMany, true)
+    return items.filter((x) => x.label === '*.md' || x.label === 'src/')
+  }
+  await choose()
+  assert.deepEqual(messages, [])
+  assert.deepEqual(files(), ['main.ts'])
+  assert.match(row().detail, /已排除 2 个文件/)
+  api.window.showQuickPick = async (items) => {
+    assert.equal(items.filter((x) => x.picked).length, 2)
+    return undefined
+  }
+  await choose()
+  assert.deepEqual(files(), ['main.ts'])
+  api.window.showQuickPick = async () => []
+  await choose()
+  assert.deepEqual(messages, [])
+  assert.equal(files().length, 3)
+})

@@ -180,6 +180,8 @@ export type Review = {
   status: 'active' | 'complete'
   initialScopes: Scope[]
   scopes: Scope[]
+  exclusions?: import('./exclusions').Exclusions
+  excludedCount?: number
   base: string
   initial: string
   current: string

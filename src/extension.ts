@@ -2,6 +2,7 @@ import * as v from 'vscode'
 import { zh } from './labels'
 import { ReviewTree, item, type Item } from './reviewTree'
 import { WorktreeSessions } from './worktrees'
+import { exclusionFilter, extensionLabel, type exclusionChoices, type Exclusions } from './exclusions'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -214,6 +215,7 @@ export function activate(context: v.ExtensionContext) {
   const repositoryChange = new v.EventEmitter<void>()
   let repository: RepositoryIndex | undefined
   let included = new Set<string>()
+  let excluded = exclusionFilter()
   const browser = win.createTreeView<RepositoryEntry>('reviewhub.repository', {
     treeDataProvider: {
       onDidChangeTreeData: repositoryChange.event,
@@ -228,9 +230,12 @@ export function activate(context: v.ExtensionContext) {
         i.id = reviewId + '/' + p
         i.tooltip = p
         i.iconPath = directory ? v.ThemeIcon.Folder : v.ThemeIcon.File
+        const filtered = excluded(p, directory)
+        if (filtered) i.description = '已排除'
         if (!r?.readOnly) i.resourceUri = uri(p)
         if (
           directory &&
+          !filtered &&
           r?.status === 'active' &&
           !r.readOnly &&
           !r.scopes.some((s) => s.kind === 'directory' && s.path === p)
@@ -239,9 +244,11 @@ export function activate(context: v.ExtensionContext) {
         }
         if (!directory) {
           const inReview = included.has(p)
-          i.description = !sources.has(p) ? '已删除' : inReview ? '已加入审查' : undefined
+          i.description = !sources.has(p) ? '已删除' : inReview ? '已加入审查' : i.description
           i.contextValue =
-            !inReview && r?.status === 'active' && !r.readOnly ? 'repositoryCandidate' : 'repositoryFile'
+            !filtered && !inReview && r?.status === 'active' && !r.readOnly
+              ? 'repositoryCandidate'
+              : 'repositoryFile'
           i.command = {
             command: sources.has(p) ? 'reviewhub.browse' : 'reviewhub.source',
             title: '打开仓库文件',
@@ -848,9 +855,13 @@ export function activate(context: v.ExtensionContext) {
       void win.showInformationMessage('ReviewHub · 已审文件发生变化，请检查标记为「需复审」的文件。')
     }
     const refreshRanges =
-      r.current !== data.review.current || r.status !== data.review.status || sources.size === 0
+      r.current !== data.review.current ||
+      r.status !== data.review.status ||
+      sources.size === 0 ||
+      JSON.stringify(r.exclusions) !== JSON.stringify(data.review.exclusions)
     if (r.updatedAt > data.review.updatedAt) return
     r = data.review
+    excluded = exclusionFilter(r.exclusions)
     sources = new Set(data.sources)
     if (refreshRanges) controller.commentingRangeProvider = ranges
     if (refreshRanges || repository?.reviewId !== r.id || refresh) {
@@ -1304,7 +1315,7 @@ export function activate(context: v.ExtensionContext) {
   async function findFile() {
     const choices = (repository?.files ?? []).map((entry) => ({
       label: entry.path,
-      description: included.has(entry.path) ? '已加入审查' : undefined,
+      description: included.has(entry.path) ? '已加入审查' : excluded(entry.path) ? '已排除' : undefined,
       entry,
     }))
     const pick = await win.showQuickPick(choices, {
@@ -1871,6 +1882,46 @@ export function activate(context: v.ExtensionContext) {
     thread.contextValue = question ? 'newQuestion' : 'newComment'
     thread.label = question ? '只读问答' : '评论'
   }
+  async function chooseExclusions(current: Review) {
+    ensure(current.status === 'active', '审查已完成。')
+    const choices: ReturnType<typeof exclusionChoices> = await rpc('exclusionOptions', { id: current.id })
+    type Pick = v.QuickPickItem & { group?: keyof Exclusions; value?: string }
+    const items: Pick[] = []
+    for (const group of ['extensions', 'directories'] as const) {
+      if (!choices[group].length) continue
+      const types = group === 'extensions'
+      items.push({ label: types ? '文件类型' : '目录（含子目录）', kind: v.QuickPickItemKind.Separator })
+      for (const { value, count, picked } of choices[group]) {
+        items.push({
+          group,
+          value,
+          picked,
+          label: types ? extensionLabel(value) : value + '/',
+          description: count + ' 个文件',
+        })
+      }
+    }
+    ensure(items.length, '当前审查范围内没有可排除的文件。')
+    const picked = await win.showQuickPick(items, {
+      title: '排除文件 · 仅本次审查',
+      placeHolder: '搜索后缀或项目相对目录，勾选排除，取消勾选恢复，Enter 保存',
+      canPickMany: true,
+    })
+    if (!picked) return
+    const exclusions: Exclusions = { extensions: [], directories: [] }
+    for (const item of picked)
+      if (item.group && item.value !== undefined) exclusions[item.group].push(item.value)
+    ensure(r?.id === current.id, '审查已切换。')
+    const updated: Review = await rpc('setExclusions', {
+      id: current.id,
+      human: true,
+      previous: current.exclusions,
+      exclusions,
+    })
+    if (r?.id !== current.id) return
+    if (r.current !== updated.current) return reload()
+    await reload(false, { review: updated, sources, tasks })
+  }
   async function command(k: string, x?: any, multi?: any[] | string): Promise<any> {
     if (k === 'switchWorktree') return worktrees.switch(await settingsFolder(x))
     if (k === 'configureAI' || k === 'deleteReview') {
@@ -1947,6 +1998,10 @@ export function activate(context: v.ExtensionContext) {
       return
     }
     const current = review()
+    if (k === 'exclusions') {
+      ensure(!x?.id || current.id === x.id, '审查已切换。')
+      return chooseExclusions(current)
+    }
     if (k === 'findFile') return findFile()
     if (k === 'browse') return browse(x)
     if (k === 'includeFile') {

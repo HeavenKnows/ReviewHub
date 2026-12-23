@@ -42,6 +42,8 @@ async function serve(core: Tasks, mcp: boolean) {
         check(
           ![
             'deleteReview',
+            'exclusionOptions',
+            'setExclusions',
             'project',
             'worktrees',
             'history',

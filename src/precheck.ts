@@ -1,11 +1,18 @@
 import type { Reviews } from './reviews'
 import { aiReport, check, frozen, hash, last, now, relativePath, uid, type Comment } from './model'
 import { anchor } from './anchors'
+import { exclusionFilter, type Exclusions } from './exclusions'
 import type { z } from 'zod'
 
 export type Finding = z.infer<typeof aiReport>['findings'][number]
 export type ReviewFile = { path: string; status: string; text: string; historical: boolean }
-export type Plan = { token: string; files: ReviewFile[]; skipped: number; revision?: string }
+export type Plan = {
+  token: string
+  files: ReviewFile[]
+  skipped: number
+  revision?: string
+  exclusions?: Exclusions
+}
 
 // Only export text already admitted by the review snapshot. Deleted files use the base.
 export function reviewPlan(core: Reviews, id: string): Plan {
@@ -33,7 +40,8 @@ export function reviewPlan(core: Reviews, id: string): Plan {
           ? 'combined:' + base.head
           : (target.head ?? undefined)
       : undefined,
-    token: hash(JSON.stringify([r.id, r.scopes, r.base, target.id])),
+    token: hash(JSON.stringify([r.id, r.scopes, r.base, target.id, r.exclusions])),
+    exclusions: r.exclusions,
     files,
     skipped: r.files.length - files.length,
   }
@@ -57,10 +65,16 @@ export function importFindings(
     base = core.snap(r.base)
   const paths = new Map(plan.files.map((f) => [f.path, f]))
   const known = new Set(r.comments.map((c) => c.ai?.key))
+  const excluded = exclusionFilter(r.exclusions)
+  let ignored = 0
   let added = 0
   for (const finding of findings) {
     const { path, startLine, endLine, severity } = finding
     relativePath.parse(path)
+    if (excluded(path)) {
+      ignored++
+      continue
+    }
     let file = paths.get(path)
     if (!file) {
       // The token covers the complete worktree (or frozen target). Never
@@ -103,7 +117,7 @@ export function importFindings(
     added++
   }
   if (added) core.save(r)
-  return { added, duplicates: findings.length - added }
+  return { added, duplicates: findings.length - added - ignored, ...(ignored ? { ignored } : {}) }
 }
 
 export function moderateFinding(core: Reviews, id: string, action: string, revision: number) {
@@ -124,7 +138,11 @@ export function moderateFinding(core: Reviews, id: string, action: string, revis
     c.revision++
     c.updatedAt = now()
     const a = last(c)
-    if (!r.files.some((f) => f.path === a.path) && a.status !== 'historical') {
+    if (
+      !r.files.some((f) => f.path === a.path) &&
+      a.status !== 'historical' &&
+      !exclusionFilter(r.exclusions)(a.path)
+    ) {
       const target = core.snap(r.current)
       check(target.files[a.path]?.hash === a.contentHash, '关联文件已变化，请刷新审查。')
       r.scopes.push({ kind: 'file', path: a.path })

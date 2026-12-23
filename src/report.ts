@@ -17,7 +17,12 @@ export function reportPrompt(review: Review) {
     }
   })
   if (!comments.length) throw Error('本次审查还没有评论。')
-  const data = JSON.stringify({ title: review.title, scopes: review.scopes, comments })
+  const data = JSON.stringify({
+    title: review.title,
+    scopes: review.scopes,
+    exclusions: review.exclusions,
+    comments,
+  })
   if (data.length > 160000) throw Error('评论及回复总长度超过 16 万字符，无法在一次请求中生成完整报告。')
   return [
     '请仅根据下列审查信息编写中文 Markdown 代码审查报告，直接输出 Markdown 正文。',

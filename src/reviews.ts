@@ -1,6 +1,7 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { fillSizes } from './size'
+import { exclusionChoices, exclusionFilter, normalizeExclusions } from './exclusions'
 import { Store } from './store'
 import * as git from './git'
 import { expandSubmodules } from './submodules'
@@ -167,14 +168,11 @@ export class Reviews extends Store {
     this.update(r, target)
     return r
   }
-  update(r: Review, s: Snapshot) {
-    const base = this.snap(r.base)
+  private *candidates(r: Review, base: Snapshot, s: Snapshot) {
     const changed = differences(base, s)
     const changes = new Map(changed.map((c) => [c.path, c]))
     const includeDiff = r.scopes.some((o) => !['directory', 'file', 'repository'].includes(o.kind))
     const paths = new Set([...Object.keys(s.files), ...changes.keys()])
-    const sizes = new Map(r.files.map((f) => [f.path, f.size]))
-    r.files = []
     const modulePaths = new Set(r.submodules?.map((m) => m.path))
     for (const path of paths) {
       if (modulePaths.has(path)) continue
@@ -192,15 +190,42 @@ export class Reviews extends Store {
       )
         continue
       if (!requested && f?.skip === 'dependency/generated') continue
+      yield {
+        ...(change || { path, status: 'unchanged' as const }),
+        skip: f?.mode === '120000' ? 'symlink' : f?.skip,
+      }
+    }
+  }
+  exclusionOptions(id: string) {
+    const r = this.review(id)
+    // Include hidden paths when replacing one set of filters with another.
+    const paths = r.exclusions ? this.candidates(r, this.snap(r.base), this.snap(r.current)) : r.files
+    return exclusionChoices(
+      paths,
+      r.exclusions,
+      r.submodules?.filter((m) => m.note).map((m) => m.path),
+    )
+  }
+  update(r: Review, s: Snapshot) {
+    const base = this.snap(r.base)
+    const sizes = new Map(r.files.map((f) => [f.path, f.size]))
+    const excluded = exclusionFilter(r.exclusions)
+    r.files = []
+    r.excludedCount = 0
+    for (const file of this.candidates(r, base, s)) {
+      const path = file.path
+      if (excluded(path)) {
+        r.excludedCount++
+        continue
+      }
       const prev = r.reviewed[path]
       r.files.push({
-        ...(change || { path, status: 'unchanged' }),
+        ...file,
         progress: !prev
           ? 'unreviewed'
           : prev.hash === fingerprint(s.files[path])
             ? 'reviewed'
             : 'needs_rereview',
-        skip: f?.mode === '120000' ? 'symlink' : f?.skip,
         size: sizes.get(path),
       })
     }
@@ -305,6 +330,16 @@ export class Reviews extends Store {
     const r = this.review(id)
     this.verify(r)
     check(r.status === 'active', 'Review complete')
+    if (operation === 'setExclusions') {
+      check(args.human === true, 'Requires human review')
+      check(JSON.stringify(args.previous) === JSON.stringify(r.exclusions), '排除规则已变化，请重新选择。')
+      const next = normalizeExclusions(args.exclusions)
+      if (JSON.stringify(next) === JSON.stringify(r.exclusions)) return r
+      r.exclusions = next
+      // Reproject the saved snapshot, including frozen comparisons. No live scan or new baseline.
+      this.update(r, this.snap(r.current))
+      return r
+    }
     if (operation === 'addScope') {
       validate(r.root, args.scopes)
       for (const s of args.scopes as Scope[]) {
@@ -397,7 +432,7 @@ export class Reviews extends Store {
     const a = anchor(s, p, this.blob(args.hash), args.range, args.version)
     if (args.historical) a.status = 'historical'
     const inside = r.files.some((f) => f.path === p)
-    if (!args.historical && !inside) {
+    if (!args.historical && !inside && !exclusionFilter(r.exclusions)(p)) {
       r.scopes.push({ kind: 'file', path: p })
       this.update(r, s)
     }

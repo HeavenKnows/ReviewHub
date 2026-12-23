@@ -160,7 +160,7 @@ export class Standards implements v.Disposable {
               executable,
               this.context.asAbsolutePath('schemas/precheck.v1.json'),
               review.root,
-              { skills, document, revision: plan.revision },
+              { skills, document, revision: plan.revision, exclusions: plan.exclusions },
               groups,
               controller.signal,
               (message) => progress.report({ message }),
@@ -178,7 +178,12 @@ export class Standards implements v.Disposable {
       const report = { token: plan.token, document: label, findings }
       const result = await rpc('ai.import', { id: review.id, report }, review.root)
       void win.showInformationMessage(
-        'AI 初审完成 · 新增 ' + result.added + ' 条待确认问题，忽略 ' + result.duplicates + ' 条重复结果。',
+        'AI 初审完成 · 新增 ' +
+          result.added +
+          ' 条待确认问题，忽略 ' +
+          result.duplicates +
+          ' 条重复结果。' +
+          (result.ignored ? '已过滤 ' + result.ignored + ' 条排除范围内的问题。' : ''),
       )
     } catch (error) {
       if (!controller.signal.aborted) throw error

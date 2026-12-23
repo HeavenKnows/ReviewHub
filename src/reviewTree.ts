@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { zh, fileDescription } from './labels'
+import { exclusionFilter, extensionLabel } from './exclusions'
 import { dispatchable } from './followUp'
 import { last as latest, type Review, type Task, type Comment } from './model'
 
@@ -51,34 +52,57 @@ function groupModules(files: Item[], modules: NonNullable<Review['submodules']>)
 }
 
 function scopeGroup(r: Review) {
+  const rules = r.exclusions
+  const detail = rules
+    ? '已排除 ' +
+      (r.excludedCount ?? 0) +
+      ' 个文件 · ' +
+      [...rules.extensions.map(extensionLabel), ...rules.directories.map((p) => p + '/')].join('、')
+    : '按类型或目录'
+  const filters =
+    r.status === 'active' || rules
+      ? [
+          item('exclusions', '排除文件', 'filter', {
+            action: r.status === 'active' ? 'exclusions' : undefined,
+            id: r.id,
+            detail,
+          }),
+        ]
+      : []
   return item(
     r.status === 'active' && !r.readOnly ? 'scopeGroup' : 'group',
     '审查范围 · ' + r.scopes.length,
     'target',
     {
-      children: r.scopes.map((s, index) =>
-        item(
-          'scope',
-          s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
-          s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
-          {
-            viewKind: r.readOnly ? 'group' : 'scope',
-            index,
-            detail: s.path ? zh(s.kind) : undefined,
-          },
+      children: [
+        ...r.scopes.map((s, index) =>
+          item(
+            'scope',
+            s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
+            s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
+            {
+              viewKind: r.readOnly ? 'group' : 'scope',
+              index,
+              detail: s.path ? zh(s.kind) : undefined,
+            },
+          ),
         ),
-      ),
+        ...filters,
+      ],
     },
   )
 }
 function overrideGroup(r: Review) {
-  const overrides = r.overrides ?? []
+  const excluded = exclusionFilter(r.exclusions)
+  const overrides = (r.overrides ?? [])
+    .map((mark, index) => ({ mark, index }))
+    .filter(({ mark }) => !excluded(mark.path))
   if (!overrides.length) return []
   return [
     group(
       '合并覆盖 · 采用后一组',
       'warning',
-      overrides.map((mark, index) => {
+      overrides.map(({ mark, index }) => {
         const location =
           'L' +
           mark.line +
@@ -98,8 +122,13 @@ function overrideGroup(r: Review) {
 function fileGroup(r: Review) {
   const counts = new Map<string, number>()
   const overrides = r.overrides ?? []
+  const excluded = exclusionFilter(r.exclusions)
   const modules = (r.submodules ?? []).filter(
-    (m) => m.note || m.combined || m.from !== m.to || r.files.some((f) => f.path.startsWith(m.path + '/')),
+    (m) =>
+      !excluded(m.path, true) &&
+      (m.note ||
+        (!r.exclusions && (m.combined || m.from !== m.to)) ||
+        r.files.some((f) => f.path.startsWith(m.path + '/'))),
   )
   const overrideCounts = new Map<string, number>()
   for (const mark of overrides) overrideCounts.set(mark.path, (overrideCounts.get(mark.path) || 0) + 1)
