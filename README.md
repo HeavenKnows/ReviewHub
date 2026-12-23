@@ -246,12 +246,19 @@ reviewhub comments reopen COMMENT_ID
 
 ## 构建与验证
 
-推送代码到 GitHub 后，[ReviewHub 工作流](https://github.com/HeavenKnows/ReviewHub/actions/workflows/test.yml) 会在 Linux、Windows 和 macOS 上测试并打包。仅在本地执行 `git commit` 不会触发云端构建。
+目前由维护者在 Mac 上打包，直接上传到[私有发行页](https://github.com/HeavenKnows/ReviewHub/releases)。Windows、macOS 和 Linux 使用同一份 `reviewhub.vsix`。推送分支或标签不会自动消耗 Actions 分钟数。需要跨平台测试时，可在 [ReviewHub 工作流](https://github.com/HeavenKnows/ReviewHub/actions/workflows/test.yml) 手动运行 **Run workflow**，从 **Artifacts** 下载测试包。
 
-- **试用开发版**。打开对应提交的工作流运行记录，在 **Artifacts** 下载 `ReviewHub`，解压后安装其中的 `reviewhub.vsix`。
-- **发布正式版**。确认 `package.json` 和锁文件中的版本号已更新，将对应提交的 `v<版本号>` 标签推送到 GitHub。三个平台测试通过且标签与插件版本一致后，工作流会在 [Releases](https://github.com/HeavenKnows/ReviewHub/releases) 发布同一份 Linux 构建的插件、独立服务端包和 `SHA256SUMS`。普通分支推送不会创建发行版。
+### 本地发布
 
-也可以在本地构建和验证。
+发布前准备 Node.js 24、Git、GitHub CLI，确认 `origin` 使用本仓库的 SSH 地址并通过 `gh auth login` 登录。更新 `package.json` 和 `package-lock.json` 中的版本号，完成测试并提交到 `main`。
+
+- `npm run release:local -- --build-only` 只打包当前提交，在 `release/v<版本号>/` 生成插件、服务端包和 `SHA256SUMS`。这一步无需登录 GitHub。
+- `npm run release:local` 从干净的 `main` 构建和校验安装包，推送提交和版本标签，随后创建 Release 并上传三个文件。脚本不自动提交或覆盖已有版本。
+- `npm run release:local -- v0.2.28` 从本地已有标签重建并补发缺失的 Release。标签必须和远端一致。换成其他版本时替换末尾的标签即可。
+
+发布脚本仅校验安装包。要恢复自动测试和按标签发布，在 `.github/workflows/test.yml` 的 `on` 列表中加回 `push` 和 `pull_request`。
+
+### 本地构建与测试
 
 ```sh
 npm ci --ignore-scripts

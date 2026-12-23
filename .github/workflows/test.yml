@@ -1,5 +1,6 @@
 name: ReviewHub
-on: [push, pull_request, workflow_dispatch]
+# Local releases while hosted minutes are exhausted. Restore push and pull_request to resume CI.
+on: [workflow_dispatch]
 permissions:
   contents: read
 jobs:

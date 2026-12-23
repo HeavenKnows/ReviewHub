@@ -29,7 +29,8 @@
     "test": "npm run build && node --test tests/*.test.cjs",
     "package": "npm run build && vsce package --allow-missing-repository --no-rewrite-relative-links --no-dependencies -o reviewhub.vsix",
     "smoke": "node scripts/smoke.cjs",
-    "server": "npm run build && node scripts/server.cjs"
+    "server": "npm run build && node scripts/server.cjs",
+    "release:local": "bash scripts/release.sh"
   },
   "devDependencies": {
     "@types/node": "22.15.30",
