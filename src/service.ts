@@ -3,7 +3,16 @@ import type { CodexSession } from './codexSession'
 import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, followUpSchema } from './model'
-import { hunks, historyPage, historyRefs, identify, safePath, scopePaths, worktrees } from './git'
+import {
+  branchRefs,
+  hunks,
+  historyPage,
+  historyRefs,
+  identify,
+  safePath,
+  scopePaths,
+  worktrees,
+} from './git'
 import { reviewPlan, importFindings, moderateFinding } from './precheck'
 
 export type Request = { op: string; id?: string; repo?: string; [key: string]: any }
@@ -23,8 +32,9 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
     }
   }
   // History navigation never locks the review database or reads file snapshots.
-  if (q.op === 'history' || q.op === 'history.refs') {
+  if (q.op === 'history' || q.op === 'history.refs' || q.op === 'branches') {
     const dir = worktree?.root ?? identify(q.repo!, core.host).root
+    if (q.op === 'branches') return branchRefs(dir)
     return q.op === 'history.refs' ? historyRefs(dir) : historyPage(dir, q.ref, q.offset)
   }
   // add validates the same identity inside its write transaction.

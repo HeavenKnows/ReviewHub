@@ -48,6 +48,7 @@ async function serve(core: Tasks, mcp: boolean) {
             'worktrees',
             'history',
             'history.refs',
+            'branches',
             'comment.source',
             'task.source',
             'task.context',

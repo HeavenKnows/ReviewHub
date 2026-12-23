@@ -180,6 +180,7 @@ export type Review = {
   status: 'active' | 'complete'
   initialScopes: Scope[]
   scopes: Scope[]
+  branch?: { base: string; target: string }
   exclusions?: import('./exclusions').Exclusions
   excludedCount?: number
   base: string
@@ -193,6 +194,11 @@ export type Review = {
   })[]
   reviewed: Record<string, { hash: string; snapshot: string; at: string }>
   comments: Comment[]
+}
+export function removableScope(review: Review, scope: Scope) {
+  return (
+    review.status === 'active' && (!review.readOnly || scope.kind === 'file' || scope.kind === 'directory')
+  )
 }
 export type Evidence = {
   links: {

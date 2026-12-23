@@ -123,7 +123,12 @@ export function resolveOid(root: string, ref: string) {
   return line(root, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
 }
 export function mergeBase(root: string, a: string, b: string) {
-  return line(root, 'merge-base', a, b)
+  try {
+    return line(root, 'merge-base', a, b)
+  } catch (error: any) {
+    if (error.status === 1) throw Error('未找到共同祖先，请检查基准分支或本地提交历史是否完整。')
+    throw error
+  }
 }
 export type Comparison = { base: string; target: string }
 
@@ -836,6 +841,32 @@ export function historyPage(root: string, ref: string, offset = 0): HistoryPage 
     more: rows.length > 100,
   }
 }
+
+export function branchRefs(root: string) {
+  const rows = git(root, [
+    'for-each-ref',
+    '--sort=-committerdate',
+    '--format=%(refname)%00%(symref)%00%(HEAD)%00%(objectname)%00%(worktreepath)%00',
+    'refs/heads',
+    'refs/remotes',
+  ])
+    .toString()
+    .split(/\0\r?\n/)
+    .map((row) => row.split('\0'))
+  const defaultRef = rows.find(([ref]) => ref === 'refs/remotes/origin/HEAD')?.[1]
+  return rows
+    .filter(([ref, symbolic]) => ref && !symbolic)
+    .map(([ref, , head, oid, worktree]) => ({
+      ref,
+      name: ref.replace(/^refs\/(heads|remotes)\//, ''),
+      oid,
+      remote: ref.startsWith('refs/remotes/'),
+      current: head === '*',
+      worktree,
+      defaultBase: ref === defaultRef,
+    }))
+}
+export type Branch = ReturnType<typeof branchRefs>[number]
 
 export function historyRefs(root: string) {
   return line(

@@ -20,6 +20,7 @@ import {
   fingerprint,
   last,
   relativePath,
+  removableScope,
   frozen,
   active,
 } from './model'
@@ -34,10 +35,28 @@ function inProject(r: Review, p: string) {
 function explicit(r: Review) {
   return r.scopes.filter((s) => s.kind === 'file').map((s) => s.path!)
 }
-function validate(root: string, scopes: Scope[]) {
+function validate(root: string, scopes: Scope[], snapshot?: Snapshot) {
+  // A frozen review may contain paths that no longer exist in the current checkout.
+  const directories = new Set<string>()
+  if (snapshot && scopes.some((s) => s.kind === 'directory')) {
+    for (const [path, entry] of Object.entries(snapshot.files)) {
+      if (entry.skip) continue
+      for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+        directories.add(path.slice(0, i))
+    }
+  }
   for (const s of scopes) {
     scope.parse(s)
-    if (['file', 'directory'].includes(s.kind)) git.safePath(root, relativePath.parse(s.path))
+    if (snapshot) {
+      const p = relativePath.parse(s.path)
+      const file = snapshot.files[p]
+      check(
+        s.kind === 'directory' ? directories.has(p) : s.kind === 'file' && file && !file.skip,
+        '请从目标快照中选择可读文件或目录。',
+      )
+    } else if (s.kind === 'directory' || s.kind === 'file') {
+      git.safePath(root, relativePath.parse(s.path))
+    }
   }
 }
 export class Reviews extends Store {
@@ -110,6 +129,14 @@ export class Reviews extends Store {
     check(scopes.length, 'Choose a scope')
     validate(root, scopes)
     const special = scopes.find((s) => ['staged', 'commit', 'branch'].includes(s.kind))
+    const branch =
+      special?.kind === 'branch' &&
+      scopes.length === 1 &&
+      special.mergeBase &&
+      special.base &&
+      special.target
+        ? { base: special.base, target: special.target }
+        : undefined
     const overrides: MergeOverride[] = []
     const links = new Map<string, git.Comparison[]>()
     let base: Snapshot, target: Snapshot
@@ -148,6 +175,7 @@ export class Reviews extends Store {
     const { modules } = expandSubmodules(root, base, target, scopes, !special, this.put, overrides, links)
     const r: Review = {
       ...identity,
+      ...(branch ? { branch } : {}),
       ...(modules ? { submodules: modules } : {}),
       ...(overrides.length ? { overrides } : {}),
       id: uid(),
@@ -341,7 +369,8 @@ export class Reviews extends Store {
       return r
     }
     if (operation === 'addScope') {
-      validate(r.root, args.scopes)
+      const snapshot = r.readOnly ? this.snap(r.current) : undefined
+      validate(r.root, args.scopes, snapshot)
       for (const s of args.scopes as Scope[]) {
         check(
           ['directory', 'file', 'working', 'repository'].includes(s.kind),
@@ -349,10 +378,19 @@ export class Reviews extends Store {
         )
         if (!r.scopes.some((o) => o.kind === s.kind && o.path === s.path)) r.scopes.push(s)
       }
+      if (snapshot) {
+        this.update(r, snapshot)
+        return r
+      }
     }
     if (operation === 'removeScope') {
       check(Number.isInteger(args.index) && r.scopes[args.index], 'Unknown scope')
+      check(removableScope(r, r.scopes[args.index]), '原始对比范围不能移除。')
       r.scopes.splice(args.index, 1)
+      if (r.readOnly) {
+        this.update(r, this.snap(r.current))
+        return r
+      }
     }
     if (operation === 'reviewed' || operation === 'unreviewed') {
       const paths: unknown[] = args.paths ?? [args.path]

@@ -29,12 +29,14 @@ import { FixChat } from './chat'
 import { DiffView } from './diffView'
 import { DiffPage, type Comparison } from './diffPage'
 import { CommitPicker } from './commitPicker'
+import { chooseBranch, reviewModes } from './reviewModes'
 import { Standards } from './standards'
 import { ThreadTabs } from './threadTabs'
 import { QuestionPanel } from './questions'
 import {
   hash,
   check as ensure,
+  removableScope,
   last as latest,
   type AddComment,
   type Review,
@@ -237,7 +239,6 @@ export function activate(context: v.ExtensionContext) {
           directory &&
           !filtered &&
           r?.status === 'active' &&
-          !r.readOnly &&
           !r.scopes.some((s) => s.kind === 'directory' && s.path === p)
         ) {
           i.contextValue = 'repositoryCandidate'
@@ -246,9 +247,7 @@ export function activate(context: v.ExtensionContext) {
           const inReview = included.has(p)
           i.description = !sources.has(p) ? '已删除' : inReview ? '已加入审查' : i.description
           i.contextValue =
-            !filtered && !inReview && r?.status === 'active' && !r.readOnly
-              ? 'repositoryCandidate'
-              : 'repositoryFile'
+            !filtered && !inReview && r?.status === 'active' ? 'repositoryCandidate' : 'repositoryFile'
           i.command = {
             command: sources.has(p) ? 'reviewhub.browse' : 'reviewhub.source',
             title: '打开仓库文件',
@@ -879,6 +878,7 @@ export function activate(context: v.ExtensionContext) {
     queue = acceptanceQueue(r, tasks)
     chat.update(r, tasks)
     void cmd.executeCommand('setContext', 'reviewhub.canAdd', !r.readOnly && r.status === 'active')
+    void cmd.executeCommand('setContext', 'reviewhub.canExtend', r.status === 'active')
     updateStatus(r)
     status.command = 'reviewhub.session.focus'
     status.show()
@@ -922,7 +922,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function start(kind: string, u?: v.Uri, selection?: v.Uri[]) {
     const adding = kind === 'add' ? review() : undefined
-    if (adding) ensure(!adding.readOnly && adding.status === 'active', '只能向进行中的工作树审查添加范围。')
+    if (adding) ensure(adding.status === 'active', '只能向进行中的审查添加范围。')
     const base = kind === 'add' ? root! : await chooseRoot(u instanceof v.Uri ? u : undefined)
     if (kind === 'switch') {
       const list = await rpc('list', {}, base.fsPath)
@@ -957,26 +957,27 @@ export function activate(context: v.ExtensionContext) {
         )
     }
     if (kind === 'new') {
-      const choice = await win.showQuickPick(
-        [
-          { label: '工作树改动', value: 'working' },
-          { label: '模块', description: '跨目录勾选多个文件夹和文件', value: 'module' },
-          { label: '指定文件', description: '可跨目录多选', value: 'files' },
-          { label: '工作树改动 + 模块', value: 'combined' },
-          { label: '整个仓库', value: 'repository' },
-          { label: '暂存区', value: 'staged' },
-          { label: '对比两次提交', description: '在提交图中选择一组或合并多组 Diff', value: 'commit' },
-          { label: '从分支共同祖先对比', value: 'branch' },
-        ] as const,
-        { title: '新建审查', placeHolder: '选择审查范围' },
-      )
+      const choice = await win.showQuickPick(reviewModes, {
+        title: '新建审查',
+        placeHolder: '选择审查方式',
+        matchOnDescription: true,
+      })
       if (!choice) return
       kind = choice.value
-      if (choice.value === 'combined') {
-        scopes.push({ kind: 'working' })
-        kind = 'module'
-      } else if (choice.value === 'repository' || choice.value === 'staged') {
-        scopes.push({ kind: choice.value })
+      if (choice.value === 'local') {
+        const local = await win.showQuickPick(
+          [
+            {
+              label: '全部未提交改动',
+              description: '包含已暂存、未暂存及未忽略的新文件',
+              value: 'working',
+            },
+            { label: '仅暂存区', description: '只看准备提交的内容，创建时固定快照', value: 'staged' },
+          ] as const,
+          { title: '本地改动', placeHolder: '选择要审查的本地改动' },
+        )
+        if (!local) return
+        return openCreated(await create([{ kind: local.value }], zh(local.value)))
       } else if (choice.value === 'commit') {
         let data
         await commits.choose(
@@ -992,11 +993,15 @@ export function activate(context: v.ExtensionContext) {
         )
         return openCreated(data)
       } else if (choice.value === 'branch') {
-        const a = await win.showInputBox({ prompt: '基准分支或提交' })
-        if (!a) return
-        const b = await win.showInputBox({ prompt: '目标分支或提交' })
-        if (!b) return
-        scopes.push({ kind: choice.value, base: a, target: b, mergeBase: choice.value === 'branch' })
+        const pair = await chooseBranch(await rpc('branches', {}, base.fsPath))
+        if (!pair) return
+        const scope: Scope = {
+          kind: 'branch',
+          base: pair.base.ref,
+          target: pair.target.ref,
+          mergeBase: true,
+        }
+        return openCreated(await create([scope], pair.target.name + ' 相对 ' + pair.base.name))
       }
     }
     if (kind === 'working') scopes.push({ kind: 'working' })
@@ -1020,27 +1025,40 @@ export function activate(context: v.ExtensionContext) {
             '请选择同一个 Git 仓库内的文件或文件夹。',
           )
           const p = rel.split(path.sep).join('/')
-          const dir = (await ws.fs.stat(file)).type === v.FileType.Directory
+          const dir = adding?.readOnly
+            ? repository?.find(p)?.directory
+            : (await ws.fs.stat(file)).type === v.FileType.Directory
           scopes.push(!p ? { kind: 'repository' } : { kind: dir ? 'directory' : 'file', path: p })
         }
       } else {
-        const paths: string[] = await rpc('scopePaths', {}, base.fsPath)
+        const paths: string[] = adding?.readOnly ? [...sources] : await rpc('scopePaths', {}, base.fsPath)
         const choices = moduleChoices(paths, adding?.scopes, kind === 'files')
-        ensure(choices.length, '仓库中没有可添加的路径。')
-        const picked = await win.showQuickPick(
-          choices.map((scope) => ({
-            label: scope.path + (scope.kind === 'directory' ? '/' : ''),
-            iconPath: scope.kind === 'directory' ? v.ThemeIcon.Folder : v.ThemeIcon.File,
-            scope,
-          })),
-          {
-            canPickMany: true,
-            title: adding ? '添加审查范围' : kind === 'files' ? '选择文件' : '选择模块范围',
-            placeHolder: '搜索路径并勾选，可清空搜索继续选，按 Enter 确认',
-          },
-        )
+        ensure(choices.length, '没有可添加的路径。')
+        const items: (v.QuickPickItem & { scope: Scope })[] = choices.map((scope) => ({
+          label: scope.path + (scope.kind === 'directory' ? '/' : ''),
+          iconPath: scope.kind === 'directory' ? v.ThemeIcon.Folder : v.ThemeIcon.File,
+          scope,
+        }))
+        if (kind === 'module')
+          items.unshift({
+            label: '整个仓库',
+            description: '包含所有可审查文件，单独勾选即可',
+            scope: { kind: 'repository' },
+          })
+        const picked = await win.showQuickPick(items, {
+          canPickMany: true,
+          title: adding?.readOnly
+            ? '从目标快照添加范围'
+            : adding
+              ? '添加审查范围'
+              : kind === 'files'
+                ? '选择文件'
+                : '模块审查',
+          placeHolder: '搜索路径并勾选，可清空搜索继续选，按 Enter 确认',
+        })
         if (!picked?.length) return
-        for (const entry of picked) scopes.push(entry.scope)
+        if (picked.some((entry) => entry.scope.kind === 'repository')) scopes.push({ kind: 'repository' })
+        else for (const entry of picked) scopes.push(entry.scope)
       }
     }
     if (adding) {
@@ -1745,6 +1763,7 @@ export function activate(context: v.ExtensionContext) {
     await context.workspaceState.update('review', undefined)
     await cmd.executeCommand('setContext', 'reviewhub.hasReview', false)
     await cmd.executeCommand('setContext', 'reviewhub.canAdd', false)
+    await cmd.executeCommand('setContext', 'reviewhub.canExtend', false)
     await showHome()
   }
   async function acceptAction(k: string, c: Comment) {
@@ -2007,7 +2026,6 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'includeFile') {
       ensure(
         x?.reviewId === current.id &&
-          !current.readOnly &&
           current.status === 'active' &&
           (x.directory ? repository?.children(x).length : sources.has(x.path)),
         '请选择当前工作树中的文件或文件夹。',
@@ -2023,7 +2041,9 @@ export function activate(context: v.ExtensionContext) {
         x?.index ??
         (
           await win.showQuickPick(
-            current.scopes.map((s, index) => ({ label: s.path || zh(s.kind), index })),
+            current.scopes.flatMap((s, index) =>
+              removableScope(current, s) ? [{ label: s.path || zh(s.kind), index }] : [],
+            ),
           )
         )?.index
       if (index === undefined) return

@@ -481,3 +481,134 @@ test('Sidebar offers multi-select file types and directories, cancel preserves r
   assert.deepEqual(messages, [])
   assert.equal(files().length, 3)
 })
+
+test('New review offers four modes, with local options and a unified module picker', async (t) => {
+  const { api, f, commands, messages } = activate(t, ({ api }) => {
+    api.ThemeIcon = { Folder: {}, File: {} }
+  })
+  const start = commands.get('reviewhub.new')
+  const list = () => f.rpc('list', null, { repo: f.repo })
+  const last = () => f.rpc('state', list()[0].id).review
+  let mode = 'local',
+    local = 'staged',
+    all = false
+  api.window.showQuickPick = async (items, options) => {
+    if (options.title === '新建审查') {
+      assert.deepEqual(
+        items.map((i) => i.label),
+        ['本地改动', '提交对比', '分支对比', '模块审查'],
+      )
+      return items.find((i) => i.value === mode)
+    }
+    if (options.title === '本地改动') {
+      assert.deepEqual(
+        items.map((i) => i.value),
+        ['working', 'staged'],
+      )
+      return items.find((i) => i.value === local)
+    }
+    assert.equal(options.title, '模块审查')
+    assert.equal(options.canPickMany, true)
+    return items.filter(
+      (i) => (all && i.scope.kind === 'repository') || ['src/', 'main.ts'].includes(i.label),
+    )
+  }
+  f.write('main.ts', 'staged')
+  f.git('add', 'main.ts')
+  f.write('other.md', 'untracked')
+  await start()
+  assert.deepEqual(messages, [])
+  assert.deepEqual(
+    last().files.map((f) => f.path),
+    ['main.ts'],
+  )
+  assert.equal(last().readOnly, true)
+  local = 'working'
+  await start()
+  assert.deepEqual(
+    last().files.map((f) => f.path),
+    ['main.ts', 'other.md'],
+  )
+  mode = 'module'
+  await start()
+  assert.deepEqual(messages, [])
+  assert.deepEqual(last().scopes, [
+    { kind: 'directory', path: 'src' },
+    { kind: 'file', path: 'main.ts' },
+  ])
+  all = true
+  await start()
+  assert.deepEqual(last().scopes, [{ kind: 'repository' }])
+  assert.deepEqual(messages, [])
+})
+
+test('Branch picker uses the merge base, lists worktrees, and appends only frozen target paths', async (t) => {
+  const { api, f, commands, messages, tree } = activate(t, ({ api }) => {
+    api.ThemeIcon = { Folder: {}, File: {} }
+  })
+  const { git, repo, write, rpc } = f
+  git('branch', '-M', 'main')
+  const ancestor = git('rev-parse', 'HEAD')
+  git('checkout', '-qb', 'feature/login')
+  write('main.ts', 'feature content')
+  git('commit', '-qam', 'feature')
+  const tip = git('rev-parse', 'HEAD')
+  git('checkout', '-q', 'main')
+  write('src/中文.ts', 'base only')
+  git('commit', '-qam', 'advance base')
+  git('worktree', 'add', '-q', path.join(f.dir, 'AI checkout'), 'feature/login')
+  git('tag', 'not-a-branch')
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+  write('local-only.txt', 'local')
+  const seen = []
+  api.window.showQuickPick = async (items, options) => {
+    seen.push(options.title)
+    if (options.title === '新建审查') return items.find((i) => i.value === 'branch')
+    if (options.title.includes('1/2')) {
+      assert.ok(items.every((i) => !['origin/HEAD', 'not-a-branch'].includes(i.label)))
+      assert.ok(items.find((i) => i.label === 'main').branch.current)
+      const feature = items.find((i) => i.label === 'feature/login')
+      assert.match(feature.detail, /AI checkout/)
+      return feature
+    }
+    if (options.title.includes('2/2')) {
+      assert.equal(items[0].label, 'origin/main')
+      assert.ok(!items.some((i) => i.label === 'feature/login'))
+      return items[0]
+    }
+    assert.equal(options.title, '从目标快照添加范围')
+    assert.ok(!items.some((i) => i.label === 'local-only.txt'))
+    return items.filter((i) => i.label === 'src/')
+  }
+  api.window.showInputBox = async ({ value }) => value
+  await commands.get('reviewhub.new')()
+  assert.deepEqual(messages, [])
+  assert.equal(seen.length, 3)
+  const [row] = rpc('list', null, { repo })
+  const state = () => rpc('state', row.id).review
+  const r = state()
+  assert.equal(r.title, 'feature/login 相对 origin/main')
+  assert.equal(r.scopes[0].base, ancestor)
+  assert.equal(r.scopes[0].target, tip)
+  assert.deepEqual(
+    r.files.map((f) => f.path),
+    ['main.ts'],
+  )
+  const group = () => tree.getChildren().find((x) => x.kind === 'scopeGroup')
+  assert.equal(group().children[0].viewKind, 'group')
+  assert.match(group().children[0].detail, /feature\/login 相对 origin\/main/)
+  await commands.get('reviewhub.add')(group())
+  assert.deepEqual(messages, [])
+  assert.equal(state().current, r.current)
+  assert.equal(group().children[1].viewKind, 'scope')
+  assert.equal(state().files.find((x) => x.path === 'src/中文.ts').status, 'unchanged')
+  assert.match(rpc('snapshotSource', r.id, { path: 'src/中文.ts' }), /export const/)
+  assert.throws(() => rpc('addScope', r.id, { scopes: [{ kind: 'file', path: 'local-only.txt' }] }))
+  assert.throws(() => rpc('removeScope', r.id, { index: 0 }))
+  await commands.get('reviewhub.remove')(group().children[1])
+  assert.deepEqual(messages, [])
+  assert.deepEqual(state().files, r.files)
+  assert.equal(git('branch', '--show-current'), 'main')
+  assert.equal(fs.readFileSync(path.join(repo, 'src/中文.ts'), 'utf8'), 'base only')
+})

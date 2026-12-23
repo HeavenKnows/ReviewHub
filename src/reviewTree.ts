@@ -2,7 +2,7 @@ import path from 'node:path'
 import { zh, fileDescription } from './labels'
 import { exclusionFilter, extensionLabel } from './exclusions'
 import { dispatchable } from './followUp'
-import { last as latest, type Review, type Task, type Comment } from './model'
+import { last as latest, removableScope, type Review, type Task, type Comment } from './model'
 
 type Queue = ReadonlyMap<string, { label: string }>
 
@@ -69,28 +69,30 @@ function scopeGroup(r: Review) {
           }),
         ]
       : []
-  return item(
-    r.status === 'active' && !r.readOnly ? 'scopeGroup' : 'group',
-    '审查范围 · ' + r.scopes.length,
-    'target',
-    {
-      children: [
-        ...r.scopes.map((s, index) =>
-          item(
-            'scope',
-            s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
-            s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
-            {
-              viewKind: r.readOnly ? 'group' : 'scope',
-              index,
-              detail: s.path ? zh(s.kind) : undefined,
-            },
-          ),
+  return item(r.status === 'active' ? 'scopeGroup' : 'group', '审查范围 · ' + r.scopes.length, 'target', {
+    children: [
+      ...r.scopes.map((s, index) =>
+        item(
+          'scope',
+          s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
+          s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
+          {
+            viewKind: removableScope(r, s) ? 'scope' : 'group',
+            index,
+            detail:
+              s.kind === 'branch' && r.branch
+                ? r.branch.target.replace(/^refs\/(heads|remotes)\//, '') +
+                  ' 相对 ' +
+                  r.branch.base.replace(/^refs\/(heads|remotes)\//, '')
+                : s.path
+                  ? zh(s.kind)
+                  : undefined,
+          },
         ),
-        ...filters,
-      ],
-    },
-  )
+      ),
+      ...filters,
+    ],
+  })
 }
 function overrideGroup(r: Review) {
   const excluded = exclusionFilter(r.exclusions)
