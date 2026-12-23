@@ -216,8 +216,8 @@ export function submoduleRoot(root: string, name: string) {
   } else if (!st.isDirectory()) return
   if (fs.realpathSync(line(dir, 'rev-parse', '--show-toplevel')) === dir) return dir
 }
-export function changedPaths(root: string, base: string, target?: string) {
-  const paths = list(root, [
+function trackedChanges(root: string, base: string, target?: string) {
+  return list(root, [
     'diff',
     '--no-ext-diff',
     '--no-textconv',
@@ -228,6 +228,9 @@ export function changedPaths(root: string, base: string, target?: string) {
     ...(target ? [target] : []),
     '--',
   ])
+}
+export function changedPaths(root: string, base: string, target?: string) {
+  const paths = trackedChanges(root, base, target)
   if (!target)
     for (const p of list(root, ['ls-files', '--others', '--exclude-standard', '-z'])) paths.push(p)
   return paths.filter((p) => relativePath.safeParse(p).success)
@@ -586,7 +589,14 @@ export function stillMatches(root: string, p: string, expected?: Entry) {
     fs.closeSync(fd)
   }
 }
-export function disk(root: string, reason: string, put: Put, explicit: string[] = [], only?: Set<string>) {
+export function disk(
+  root: string,
+  reason: string,
+  put: Put,
+  explicit: string[] = [],
+  only?: Set<string>,
+  branchBase?: string,
+) {
   function capture() {
     const snap = blank(reason, currentHead(root))
     if (only?.size === 0) return snap
@@ -608,7 +618,7 @@ export function disk(root: string, reason: string, put: Put, explicit: string[] 
       paths.set(p, row.slice(0, 6))
       if (row.startsWith('160000 ')) links.set(p, row.split(' ', 2)[1])
     }
-    for (const p of list(root, [
+    const untracked = list(root, [
       '--literal-pathspecs',
       'ls-files',
       '--others',
@@ -616,7 +626,14 @@ export function disk(root: string, reason: string, put: Put, explicit: string[] 
       '-z',
       '--',
       ...filter,
-    ]))
+    ])
+    // Git accounts for clean filters, EOL conversions, sparse checkouts and
+    // core.fileMode. Keep the full raw snapshot for navigation and anchors.
+    if (branchBase)
+      snap.branchPaths = [...new Set([...trackedChanges(root, branchBase), ...untracked])].filter(
+        (p) => relativePath.safeParse(p).success,
+      )
+    for (const p of untracked)
       if (!paths.has(p) && !p.endsWith('/') && (!only || only.has(p))) paths.set(p, '')
     for (const [p, mode] of paths) {
       relativePath.parse(p)
@@ -669,7 +686,12 @@ export function disk(root: string, reason: string, put: Put, explicit: string[] 
   let a = capture()
   for (let i = 0; i < 2; i++) {
     const b = capture()
-    if (a.head === b.head && JSON.stringify(a.files) === JSON.stringify(b.files)) return b
+    if (
+      a.head === b.head &&
+      JSON.stringify(a.branchPaths) === JSON.stringify(b.branchPaths) &&
+      JSON.stringify(a.files) === JSON.stringify(b.files)
+    )
+      return b
     a = b
   }
   a.complete = false
@@ -846,7 +868,7 @@ export function branchRefs(root: string) {
   const rows = git(root, [
     'for-each-ref',
     '--sort=-committerdate',
-    '--format=%(refname)%00%(symref)%00%(HEAD)%00%(objectname)%00%(worktreepath)%00',
+    '--format=%(refname)%00%(symref)%00%(HEAD)%00%(objectname)%00%(worktreepath)%00%(upstream)%00',
     'refs/heads',
     'refs/remotes',
   ])
@@ -856,13 +878,14 @@ export function branchRefs(root: string) {
   const defaultRef = rows.find(([ref]) => ref === 'refs/remotes/origin/HEAD')?.[1]
   return rows
     .filter(([ref, symbolic]) => ref && !symbolic)
-    .map(([ref, , head, oid, worktree]) => ({
+    .map(([ref, , head, oid, worktree, upstream]) => ({
       ref,
       name: ref.replace(/^refs\/(heads|remotes)\//, ''),
       oid,
       remote: ref.startsWith('refs/remotes/'),
       current: head === '*',
       worktree,
+      upstream,
       defaultBase: ref === defaultRef,
     }))
 }
@@ -897,32 +920,67 @@ export function branchStart(root: string, ref: string, manual?: string) {
         (from === b.ref || from === b.name) &&
         b.name.slice(b.name.indexOf('/') + 1) === target.name,
     )
-  if (created && from && !trackingCopy && ancestor(root, created, target.oid))
-    return { oid: created, base: from, method: 'created' as const }
+  const creation =
+    created && from && !trackingCopy && ancestor(root, created, target.oid)
+      ? { oid: created, base: from, method: 'created' as const }
+      : undefined
+  // A creation record can predate a merge from the base branch. Only move
+  // forward along the target's own history. Never count the mainline tip
+  // itself as the base unless Git proves it is present in the target.
   const available = refs.filter(
     (b) => b.ref !== ref && !(b.remote && b.name.slice(b.name.indexOf('/') + 1) === target.name),
   )
+  const byRef = new Map(available.map((b) => [b.ref, b]))
+  const source = available.find((b) => b.ref === from || b.name === from)
   const candidates = [
+    source,
+    byRef.get(target.upstream),
     available.find((b) => b.defaultBase),
-    ...[
-      'refs/heads/main',
-      'refs/heads/master',
-      'refs/remotes/origin/main',
-      'refs/remotes/origin/master',
-    ].map((name) => available.find((b) => b.ref === name)),
-    available.find((b) => b.current),
+    ...['trunk', 'main', 'master'].flatMap((name) => [
+      byRef.get('refs/remotes/origin/' + name),
+      byRef.get('refs/heads/' + name),
+    ]),
   ]
-  const candidate = candidates.find((b) => b !== undefined)
-  if (candidate) {
+  let inferred: { oid: string; base: string; method: 'inferred' } | undefined
+  for (const candidate of new Set(candidates)) {
+    if (!candidate) continue
+    let oid: string
     try {
-      const oid = line(root, 'merge-base', candidate.oid, target.oid)
-      return { oid, base: candidate.ref, method: 'inferred' as const }
+      oid = line(root, 'merge-base', candidate.oid, target.oid)
     } catch (error: any) {
-      if (error.status !== 1) throw error
+      if (error.status === 1) continue
+      throw error
     }
+    if (!inferred || (oid !== inferred.oid && ancestor(root, inferred.oid, oid)))
+      inferred = { oid, base: candidate.ref, method: 'inferred' }
+    // An explicitly named non-default parent (e.g. a stacked feature)
+    // takes precedence over unrelated guesses about the integration branch.
+    if (
+      (candidate === source || candidate.ref === target.upstream) &&
+      !/^(?:[^/]+\/)?(?:trunk|main|master)$/.test(candidate.name)
+    )
+      break
   }
-  return undefined
+  if (
+    creation &&
+    (!inferred || inferred.oid === creation.oid || !ancestor(root, creation.oid, inferred.oid))
+  )
+    return creation
+  return inferred
 }
+
+export function branchPreview(root: string, target: string, host: string, manual?: string) {
+  const start = branchStart(root, target, manual)
+  if (!start) return null
+  const tree = branchCheckout(identify(root, host), target, host)
+  return {
+    ...start,
+    subject: line(root, 'log', '-1', '--format=%s', start.oid, '--').slice(0, 90),
+    count: new Set(changedPaths(tree.root, start.oid)).size,
+    root: tree.root,
+  }
+}
+export type BranchPreview = NonNullable<ReturnType<typeof branchPreview>>
 
 export function branchCheckout(project: ReturnType<typeof identify>, target: string, host: string) {
   const tree = worktrees(project).find((w) => w.branch && 'refs/heads/' + w.branch === target)

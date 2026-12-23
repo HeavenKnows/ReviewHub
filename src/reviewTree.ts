@@ -86,18 +86,22 @@ function scopeGroup(r: Review) {
           s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
           {
             viewKind: removableScope(r, s) ? 'scope' : 'group',
+            ...(s.kind === 'branch' && r.branch?.checkout && r.status === 'active'
+              ? { id: r.id, action: 'adjustBranch' }
+              : {}),
             index,
             detail:
               s.kind === 'branch' && r.branch?.checkout
                 ? (r.branch.method === 'created'
                     ? '分支创建点'
-                    : (r.branch.method === 'manual' ? '手动指定' : '推断自') +
+                    : (r.branch.method === 'manual' ? '手动指定' : '共同祖先 ·') +
                       ' ' +
                       r.branch.base.replace(/^refs\/(heads|remotes)\//, '')) +
                   ' · ' +
                   r.branch.checkout.root
                 : s.kind === 'branch' && r.branch
-                  ? r.branch.target.replace(/^refs\/(heads|remotes)\//, '') +
+                  ? '固定快照 · ' +
+                    r.branch.target.replace(/^refs\/(heads|remotes)\//, '') +
                     ' 相对 ' +
                     r.branch.base.replace(/^refs\/(heads|remotes)\//, '')
                   : s.path
@@ -246,20 +250,27 @@ export class ReviewTree {
     )
     if (queue.size) this.comments.detail = queue.size + ' 条待核对'
     if (r.status === 'active') this.comments.viewKind = 'commentsGroup'
+    const model = (kind: string) => settings.find((row) => row.kind === kind)?.detail
+    const status = tasks.some((t) => t.state === 'running')
+      ? '执行中'
+      : tasks.some((t) => t.state === 'queued')
+        ? '排队中'
+        : tasks.length
+          ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
+          : undefined
     this.rows = [
-      ...settings,
+      ...settings.filter((row) => row.kind !== 'ai' && row.kind !== 'questionAI'),
       ...(r.status === 'active'
-        ? [item('ask', '问答详情', 'comment-discussion', { action: 'questionHistory' })]
+        ? [
+            item('ask', '问答详情', 'comment-discussion', {
+              action: 'questionHistory',
+              detail: model('questionAI'),
+            }),
+          ]
         : []),
       item('chat', '修复详情', 'comment-discussion', {
         action: 'chat',
-        detail: tasks.some((t) => t.state === 'running')
-          ? '执行中'
-          : tasks.some((t) => t.state === 'queued')
-            ? '排队中'
-            : tasks.length
-              ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
-              : undefined,
+        detail: [status, model('ai')].filter(Boolean).join(' · ') || undefined,
       }),
       ...(pendingAI.length
         ? [

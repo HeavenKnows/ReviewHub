@@ -53,12 +53,18 @@ function notice(text) {
 }
 function state() {
   const mark = el('mark')
-  mark.hidden = (page.source && !page.stale) || page.task || (!page.stale && !page.writable)
+  mark.hidden =
+    page.outsideBranch || (page.source && !page.stale) || page.task || (!page.stale && !page.writable)
   mark.textContent = page.stale ? '刷新差异' : page.reviewed ? '✓ 已审' : '标记已审'
   mark.title = page.stale ? '内容已变化，重新打开' : page.reviewed ? '改回未审' : '标记为已审'
   mark.onclick = () => post(page.stale ? 'refresh' : 'mark')
   mark.classList.toggle('checked', page.reviewed)
-  if (page.stale) notice('审查快照已变化，请刷新差异后继续。')
+  if (page.outsideBranch) {
+    notice('此文件已不在当前审查差异中。请从文件列表查看剩余改动。')
+    if (!box) rows.hidden = true
+    el('open').disabled = el('prev').disabled = el('next').disabled = true
+    el('number').textContent = '无待审差异'
+  } else if (page.stale) notice('审查快照已变化，请刷新差异后继续。')
   document.body.classList.toggle('readonly', !page.writable)
   for (const c of rows.querySelectorAll('.cell[data-line]')) decorate(c)
 }
@@ -477,7 +483,7 @@ el('locate').onclick = () => post('locate')
 el('original').onclick = () => post('toggleOriginal')
 el('open').onclick = () => post('open', cursor)
 window.addEventListener('keydown', (e) => {
-  if (!page) return
+  if (!page || (page.outsideBranch && !box)) return
   if (e.key === 'Escape' && !sending) {
     closeBox()
     main.focus()
@@ -524,6 +530,7 @@ function display(m) {
   el('loading').hidden = true
   document.querySelector('header').hidden = false
   main.hidden = false
+  rows.hidden = false
   if (page && m.source) {
     positions.set(page.id, { scroll: main.scrollTop, hunk, cursor })
     if (positions.size > 12) positions.delete(positions.keys().next().value)
@@ -582,7 +589,14 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (!page || m.id !== page.id) return
   if (m.type === 'state') {
-    if (m.stale && m.refreshable && !page.stale && !box && !sending && !drag) {
+    if (
+      m.stale &&
+      m.refreshable &&
+      (!page.stale || page.outsideBranch) &&
+      (!box || !box.querySelector('textarea')?.value) &&
+      !sending &&
+      !drag
+    ) {
       post('refresh', { automatic: true, line: cursor.first + 1 })
     }
     const changed =

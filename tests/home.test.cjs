@@ -214,6 +214,24 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   assert.deepEqual(messages, [])
   assert.equal(label('standard'), 'Skill · cpp-standard')
   assert.equal(rowFor('new'), undefined)
+  assert.equal(rowFor('configureAI'), undefined)
+  assert.equal(rowFor('configureQuestionAI'), undefined)
+  assert.match(label('questionHistory'), /CodeBuddy CLI.*fast-model/)
+  assert.match(label('chat'), /sample-model.*思考强度 高/)
+  const menus = require('../package.json').contributes.menus['view/item/context']
+  for (const [row, action] of [
+    ['chat', 'configureAI'],
+    ['questionHistory', 'configureQuestionAI'],
+  ]) {
+    assert.ok(
+      menus.some(
+        (m) =>
+          m.command === 'reviewhub.' + action &&
+          m.group.startsWith('inline') &&
+          m.when.endsWith('viewItem == ' + rowFor(row).kind),
+      ),
+    )
+  }
   const [r] = f.rpc('list', null, { repo: f.repo })
   assert.equal(saved.get('reviewhub.lastReview.' + r.worktreeId), r.id)
   const files = () => tree.getChildren().find((g) => g.icon === 'files').children
@@ -614,6 +632,7 @@ test('Branch picker automatically reviews a linked worktree from its creation po
   )
   const group = () => tree.getChildren().find((x) => x.kind === 'scopeGroup')
   assert.equal(group().children[0].viewKind, 'group')
+  assert.equal(group().children[0].action, 'adjustBranch')
   assert.match(group().children[0].detail, /分支创建点/)
   assert.match(group().children[0].label, /feature\/login · 当前工作树/)
   await commands.get('reviewhub.add')(group())

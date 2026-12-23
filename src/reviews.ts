@@ -127,7 +127,14 @@ export class Reviews extends Store {
   live(r: Review, reason: string) {
     this.verify(r)
     const root = this.sourceRoot(r)
-    const s = git.disk(root, reason, this.put, explicit(r))
+    const s = git.disk(
+      root,
+      reason,
+      this.put,
+      explicit(r),
+      undefined,
+      r.branch?.checkout ? r.scopes[0].base : undefined,
+    )
     check(s.complete, 'Incomplete snapshot. Files changed during capture. Retry.')
     if (r.submodules || Object.values(s.files).some((e) => e.mode === '160000')) {
       const base = this.snap(r.base)
@@ -170,7 +177,7 @@ export class Reviews extends Store {
     let base: Snapshot, target: Snapshot
     if (branch?.checkout && start) {
       base = git.tree(root, start.oid, this.put)
-      target = git.disk(branch.checkout.root, 'branch', this.put)
+      target = git.disk(branch.checkout.root, 'branch', this.put, [], undefined, start.oid)
       check(target.head, '目标分支还没有提交。')
       scopes = [{ kind: 'branch', base: start.oid, target: target.head, mergeBase: true }]
     } else if (special && special.kind !== 'staged') {
@@ -241,7 +248,7 @@ export class Reviews extends Store {
     return r
   }
   private *candidates(r: Review, base: Snapshot, s: Snapshot) {
-    const changed = differences(base, s)
+    const changed = differences(base, s, s.branchPaths)
     const changes = new Map(changed.map((c) => [c.path, c]))
     const includeDiff = r.scopes.some((o) => !['directory', 'file', 'repository'].includes(o.kind))
     const paths = new Set([...Object.keys(s.files), ...changes.keys()])
@@ -361,7 +368,11 @@ export class Reviews extends Store {
     const s = frozen ? this.snap(r.current) : this.live(r, 'refresh')
     if (frozen) this.retryModules(r, s)
     const current = this.snap(r.current)
-    if (current.head === s.head && JSON.stringify(current.files) === JSON.stringify(s.files))
+    if (
+      current.head === s.head &&
+      JSON.stringify(current.branchPaths) === JSON.stringify(s.branchPaths) &&
+      JSON.stringify(current.files) === JSON.stringify(s.files)
+    )
       s.id = current.id
     this.update(r, s)
     return s
@@ -417,6 +428,29 @@ export class Reviews extends Store {
     const r = this.review(id)
     this.verify(r)
     check(r.status === 'active', 'Review complete')
+    if (operation === 'adjustBranch') {
+      check(
+        args.human === true && r.branch?.checkout && r.scopes[0]?.kind === 'branch',
+        '请在进行中的分支工作树审查中调整基准。',
+      )
+      check(args.snapshot === r.current && args.previous === r.base, '审查已刷新，请重新选择基准。')
+      check(!this.tasks(id).some(active), '请在修复任务结束后调整基准。')
+      const tree = this.sourceRoot(r)
+      const start = git.branchStart(r.root, r.branch.target, args.base)
+      check(start && start.oid === args.start && tree === args.root, '分支基准或工作树已变化，请重新选择。')
+      if (start.oid !== r.scopes[0].base) {
+        const base = git.tree(tree, start.oid, this.put)
+        r.base = this.saveSnapshot(base)
+        r.scopes[0].base = start.oid
+        // The left side changed, so cached line counts must be recomputed.
+        for (const file of r.files) delete file.size
+      }
+      r.branch.base = start.base
+      r.branch.method = start.method
+      // A fresh snapshot ID also invalidates open pages when only the base changed.
+      this.update(r, this.live(r, 'branch'))
+      return r
+    }
     if (operation === 'setExclusions') {
       check(args.human === true, 'Requires human review')
       check(JSON.stringify(args.previous) === JSON.stringify(r.exclusions), '排除规则已变化，请重新选择。')

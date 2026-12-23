@@ -51,6 +51,7 @@ async function serve(core: Tasks, mcp: boolean) {
             'branches',
             'branchStart',
             'createBranch',
+            'adjustBranch',
             'comment.source',
             'task.source',
             'task.context',

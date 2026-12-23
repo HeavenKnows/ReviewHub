@@ -7,6 +7,7 @@ import { check, followUpSchema } from './model'
 import {
   branchRefs,
   branchStart,
+  branchPreview,
   hunks,
   historyPage,
   historyRefs,
@@ -36,7 +37,10 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
   // History navigation never locks the review database or reads file snapshots.
   if (q.op === 'history' || q.op === 'history.refs' || q.op === 'branches' || q.op === 'branchStart') {
     const dir = worktree?.root ?? identify(q.repo!, core.host).root
-    if (q.op === 'branchStart') return branchStart(dir, q.target, q.base) ?? null
+    if (q.op === 'branchStart')
+      return q.preview
+        ? branchPreview(dir, q.target, core.host, q.base)
+        : (branchStart(dir, q.target, q.base) ?? null)
     if (q.op === 'branches') return branchRefs(dir)
     return q.op === 'history.refs' ? historyRefs(dir) : historyPage(dir, q.ref, q.offset)
   }
@@ -74,6 +78,9 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       case 'validate':
         safePath(core.sourceRoot(core.review(id)), q.path)
         return true
+      case 'adjustBranch':
+        core.change(id, q.op, q)
+        return core.state(id, true)
       case 'createBranch': {
         const start = branchStart(q.repo!, q.target, q.base)
         check(start && start.oid === q.start, '分支起点已变化，请重新选择。')

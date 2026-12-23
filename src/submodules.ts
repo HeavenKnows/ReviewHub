@@ -70,7 +70,10 @@ export function expandSubmodules(
           for (const range of pairs)
             for (const p of git.changedPaths(dir, range.base, range.target)) only.add(p)
         } else if (live || from !== to) {
-          for (const p of git.changedPaths(dir, from, live ? undefined : to)) only.add(p)
+          for (const p of git.changedPaths(dir, from, live ? undefined : to)) {
+            only.add(p)
+            target.branchPaths?.push(prefix + p)
+          }
         }
         if (selected.length) {
           for (const p of git.scopePaths(dir, false)) {
@@ -98,6 +101,10 @@ export function expandSubmodules(
             ? git.combinedTree(dir, pairs, put, localOverrides, undefined, filter)
             : git.tree(dir, to ?? null, put, false, filter)
       check(after.complete && (!live || !to || after.head === to), '子模块正在变化，请刷新。')
+      if (!filter && target.branchPaths) {
+        for (const p of new Set([...Object.keys(before.files), ...Object.keys(after.files)]))
+          target.branchPaths.push(prefix + p)
+      }
       if (pairs && pairs.length > 1) info.combined = true
       for (const mark of localOverrides) overrides.push({ ...mark, path: prefix + mark.path })
       for (const [p, e] of Object.entries(before.files)) {

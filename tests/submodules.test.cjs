@@ -130,3 +130,15 @@ test('Combined parent comparisons also exclude skipped commits inside submodules
   assert.equal(diff.before, 'original\n')
   assert.equal(diff.after, 'selected C\n')
 })
+
+test('Branch diff keeps unstaged and untracked submodule changes when the gitlink is unchanged', (t) => {
+  const { git, write, rpc, repo, start } = project(t)
+  git('branch', '-M', 'main')
+  git('checkout', '-qb', 'feature')
+  write(file, 'changed\n')
+  write(name + '/new.cpp', 'extra\n')
+  const r = rpc('createBranch', null, { repo, target: 'refs/heads/feature', start, title: 'child' })
+  assert.deepEqual(paths(r), [name + '/new.cpp', file])
+  write(file, 'original\n')
+  assert.deepEqual(paths(rpc('refresh', r.id)), [name + '/new.cpp'])
+})

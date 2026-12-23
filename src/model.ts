@@ -117,6 +117,7 @@ export type Snapshot = {
   reason: string
   files: Record<string, Entry>
   complete: boolean
+  branchPaths?: string[]
 }
 export type Change = {
   path: string
@@ -249,11 +250,11 @@ export type Task = {
 export const last = (c: Comment) => c.anchors[c.anchors.length - 1]
 export const active = (t: Task) => ['queued', 'running', 'interrupted'].includes(t.state)
 export const fingerprint = (e?: Entry) => (e ? e.mode + ':' + e.hash : 'absent')
-export function differences(a: Snapshot, b: Snapshot) {
+export function differences(a: Snapshot, b: Snapshot, paths?: string[]) {
   const changes: Change[] = []
   const added = new Map<string, string[]>(),
     removed = new Map<string, string[]>()
-  for (const p of new Set([...Object.keys(a.files), ...Object.keys(b.files)])) {
+  for (const p of new Set(paths ?? [...Object.keys(a.files), ...Object.keys(b.files)])) {
     const x = a.files[p],
       y = b.files[p]
     if (fingerprint(x) === fingerprint(y)) continue

@@ -124,6 +124,11 @@ if (process.env.GITHUB_ACTIONS && process.platform === 'linux') {
   check(sent.at(-1).type==='comment' && sent.at(-1).fix)
   el('back').click()
   check(sent.at(-1).type==='back')
+  send({...big,id:'updated',line:20,writable:true,comments:[]})
+  send({type:'state',id:'updated',outsideBranch:true,stale:true,writable:false,comments:[]})
+  check(rows.hidden && el('mark').hidden)
+  send({type:'state',id:'updated',outsideBranch:false,stale:true,refreshable:true,comments:[]})
+  check(sent.at(-1).type==='refresh' && sent.at(-1).automatic && sent.at(-1).line===20)
   check(!errors.length)
   document.documentElement.dataset.test='pass'
   </script></body></html>`,

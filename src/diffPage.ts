@@ -94,6 +94,7 @@ export class DiffPage {
     return {
       comments,
       stale,
+      outsideBranch: !!r.branch?.checkout && !file && !this.source && !this.comparisonOnly,
       refreshable: !!file && !file.skip && !this.source && !this.comparisonOnly,
       writable,
       fix: writable,

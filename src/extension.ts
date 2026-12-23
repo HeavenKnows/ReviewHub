@@ -29,7 +29,7 @@ import { FixChat } from './chat'
 import { DiffView } from './diffView'
 import { DiffPage, type Comparison } from './diffPage'
 import { CommitPicker } from './commitPicker'
-import { chooseBranch, reviewModes } from './reviewModes'
+import { branchSummary, chooseBase, chooseBranch, reviewModes } from './reviewModes'
 import { Standards } from './standards'
 import { ThreadTabs } from './threadTabs'
 import { QuestionPanel } from './questions'
@@ -1036,18 +1036,13 @@ export function activate(context: v.ExtensionContext) {
         return openCreated(data)
       } else if (choice.value === 'branch') {
         const pair = await chooseBranch(await rpc('branches', {}, base.fsPath), (target, ref) =>
-          rpc('branchStart', { target, base: ref }, base.fsPath),
+          rpc('branchStart', { target, base: ref, preview: true }, base.fsPath),
         )
         if (!pair) return
         const { target, start } = pair
-        const hint =
-          start.method === 'created'
-            ? '分支创建点'
-            : (start.method === 'manual' ? '指定基准' : '推断基准') +
-              ' · ' +
-              start.base.replace(/^refs\/(heads|remotes)\//, '')
         const title = await win.showInputBox({
-          prompt: hint + ' · ' + start.oid.slice(0, 8) + ' → 当前工作树 · ' + target.worktree,
+          title: branchSummary(start),
+          prompt: start.subject + ' · ' + start.root,
           value: target.name + ' · 分支审查',
         })
         if (!title?.trim()) return
@@ -2112,6 +2107,58 @@ export function activate(context: v.ExtensionContext) {
       return
     }
     const current = review()
+    if (k === 'adjustBranch') {
+      ensure(
+        current.branch?.checkout && current.status === 'active' && (!x?.id || x.id === current.id),
+        '请打开进行中的分支工作树审查。',
+      )
+      const { target } = current.branch
+      const resolve = (target: string, base?: string) =>
+        rpc('branchStart', { target, base, preview: true }, current.root)
+      const pair = await chooseBase(
+        await rpc('branches', {}, current.root),
+        target,
+        resolve,
+        '调整基准 · ' +
+          target.replace(/^refs\/heads\//, '') +
+          ' · 当前 ' +
+          current.scopes[0].base!.slice(0, 8),
+        await resolve(target),
+      )
+      if (!pair || r?.id !== current.id) return
+      const { start, base } = pair
+      if (
+        !(await win.showInformationMessage(
+          branchSummary(start),
+          {
+            modal: true,
+            detail: [
+              start.subject,
+              start.root,
+              '保留评论、附加范围和排除规则，按新基准重新计算差异。',
+            ].join('\n'),
+          },
+          '应用基准',
+        ))
+      )
+        return
+      ensure(r?.id === current.id, '审查已切换。')
+      const data = await rpc(
+        'adjustBranch',
+        {
+          id: current.id,
+          base,
+          start: start.oid,
+          root: start.root,
+          previous: current.base,
+          snapshot: current.current,
+          human: true,
+        },
+        current.root,
+      )
+      if (r?.id === current.id) await reload(true, data)
+      return
+    }
     if (k === 'exclusions') {
       ensure(!x?.id || current.id === x.id, '审查已切换。')
       return chooseExclusions(current)

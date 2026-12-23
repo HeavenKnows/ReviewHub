@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -58,6 +58,12 @@
         "title": "设置修复模型",
         "category": "ReviewHub",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "reviewhub.adjustBranch",
+        "title": "调整分支审查基准或跟随工作树",
+        "category": "ReviewHub",
+        "icon": "$(git-compare)"
       },
       {
         "command": "reviewhub.configureBuild",
@@ -699,6 +705,16 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "reviewhub.configureQuestionAI",
+          "when": "view == reviewhub.session && viewItem == ask",
+          "group": "inline@0"
+        },
+        {
+          "command": "reviewhub.configureAI",
+          "when": "view == reviewhub.session && viewItem == chat",
+          "group": "inline@0"
+        },
         {
           "command": "reviewhub.diff",
           "when": "view == reviewhub.session && viewItem == file",
