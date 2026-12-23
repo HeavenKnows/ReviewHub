@@ -33,13 +33,14 @@ export function reviewPlan(core: Reviews, id: string): Plan {
     files.push({ path: f.path, status: f.status, text, historical })
   }
   return {
-    revision: r.readOnly
-      ? r.scopes.some((s) => s.kind === 'staged')
-        ? 'index'
-        : target.reason === 'combined'
-          ? 'combined:' + base.head
-          : (target.head ?? undefined)
-      : undefined,
+    revision:
+      r.readOnly && !r.branch?.checkout
+        ? r.scopes.some((s) => s.kind === 'staged')
+          ? 'index'
+          : target.reason === 'combined'
+            ? 'combined:' + base.head
+            : (target.head ?? undefined)
+        : undefined,
     token: hash(JSON.stringify([r.id, r.scopes, r.base, target.id, r.exclusions])),
     exclusions: r.exclusions,
     files,

@@ -36,6 +36,7 @@ import { QuestionPanel } from './questions'
 import {
   hash,
   check as ensure,
+  checkout,
   removableScope,
   last as latest,
   type AddComment,
@@ -326,12 +327,20 @@ export function activate(context: v.ExtensionContext) {
       child.stdin.end(JSON.stringify({ op, id: r?.id, ...data }))
     })
   }
+  function aiRoot(current: Review) {
+    ensure(!current.branch?.unavailable, '请恢复目标分支工作树并刷新，再使用 AI。')
+    return checkout(current).root
+  }
+  function sourceRoot() {
+    const location = r?.branch?.checkout
+    return location ? root!.with({ path: v.Uri.file(location.root).path }) : root!
+  }
   function uri(p: string) {
-    return v.Uri.joinPath(root!, p)
+    return v.Uri.joinPath(sourceRoot(), p)
   }
   function relative(u?: v.Uri) {
     if (!u || !root || u.scheme !== root.scheme || u.authority !== root.authority) return
-    const p = path.relative(root.fsPath, u.fsPath)
+    const p = path.relative(sourceRoot().fsPath, u.fsPath)
     if (p && !p.startsWith('..' + path.sep) && p !== '..' && !path.isAbsolute(p))
       return p.split(path.sep).join('/')
   }
@@ -860,6 +869,7 @@ export function activate(context: v.ExtensionContext) {
       JSON.stringify(r.exclusions) !== JSON.stringify(data.review.exclusions)
     if (r.updatedAt > data.review.updatedAt) return
     r = data.review
+    watchBranch(r)
     excluded = exclusionFilter(r.exclusions)
     sources = new Set(data.sources)
     if (refreshRanges) controller.commentingRangeProvider = ranges
@@ -870,7 +880,16 @@ export function activate(context: v.ExtensionContext) {
     }
     const scopeChanged = included.size !== r.files.length || r.files.some((f) => !included.has(f.path))
     included = new Set(r.files.map((f) => f.path))
-    browser.description = (r.readOnly ? '快照 · ' : '') + sources.size + ' 个文件'
+    browser.description =
+      (r.branch?.checkout
+        ? r.branch.unavailable
+          ? '上次快照 · '
+          : '分支工作树 · '
+        : r.readOnly
+          ? '快照 · '
+          : '') +
+      sources.size +
+      ' 个文件'
     void cmd.executeCommand('setContext', 'reviewhub.hasReview', true)
     if (scopeChanged || refreshRanges || refresh || !supplied) repositoryChange.fire()
     editorContext(active())
@@ -993,15 +1012,35 @@ export function activate(context: v.ExtensionContext) {
         )
         return openCreated(data)
       } else if (choice.value === 'branch') {
-        const pair = await chooseBranch(await rpc('branches', {}, base.fsPath))
+        const pair = await chooseBranch(await rpc('branches', {}, base.fsPath), (target, ref) =>
+          rpc('branchStart', { target, base: ref }, base.fsPath),
+        )
         if (!pair) return
-        const scope: Scope = {
-          kind: 'branch',
-          base: pair.base.ref,
-          target: pair.target.ref,
-          mergeBase: true,
-        }
-        return openCreated(await create([scope], pair.target.name + ' 相对 ' + pair.base.name))
+        const { target, start } = pair
+        const hint =
+          start.method === 'created'
+            ? '分支创建点'
+            : (start.method === 'manual' ? '指定基准' : '推断基准') +
+              ' · ' +
+              start.base.replace(/^refs\/(heads|remotes)\//, '')
+        const title = await win.showInputBox({
+          prompt: hint + ' · ' + start.oid.slice(0, 8) + ' → 当前工作树 · ' + target.worktree,
+          value: target.name + ' · 分支审查',
+        })
+        if (!title?.trim()) return
+        return openCreated(
+          await rpc(
+            'createBranch',
+            {
+              title: title.trim(),
+              target: target.ref,
+              base: pair.base,
+              start: start.oid,
+              includeSources: true,
+            },
+            base.fsPath,
+          ),
+        )
       }
     }
     if (kind === 'working') scopes.push({ kind: 'working' })
@@ -1013,7 +1052,7 @@ export function activate(context: v.ExtensionContext) {
             ? [u]
             : []
       if (selected.length) {
-        const info = await rpc('identity', {}, base.fsPath)
+        const info = adding?.branch?.checkout ?? (await rpc('identity', {}, base.fsPath))
         for (const file of selected) {
           ensure(
             file.authority === base.authority && file.scheme === base.scheme,
@@ -1047,13 +1086,15 @@ export function activate(context: v.ExtensionContext) {
           })
         const picked = await win.showQuickPick(items, {
           canPickMany: true,
-          title: adding?.readOnly
-            ? '从目标快照添加范围'
-            : adding
-              ? '添加审查范围'
-              : kind === 'files'
-                ? '选择文件'
-                : '模块审查',
+          title: adding?.branch?.checkout
+            ? '从分支工作树添加范围'
+            : adding?.readOnly
+              ? '从目标快照添加范围'
+              : adding
+                ? '添加审查范围'
+                : kind === 'files'
+                  ? '选择文件'
+                  : '模块审查',
           placeHolder: '搜索路径并勾选，可清空搜索继续选，按 Enter 确认',
         })
         if (!picked?.length) return
@@ -1258,7 +1299,7 @@ export function activate(context: v.ExtensionContext) {
             )
           case 'ask':
             return questions.show(
-              r.root,
+              aiRoot(r),
               action.source,
               projectAI.get(r) ?? defaultAI,
               undefined,
@@ -1376,8 +1417,8 @@ export function activate(context: v.ExtensionContext) {
     if (input && tab && threads.has(input.thread) && (!doc || virtualSources.has(doc.uri.toString()))) {
       ensure(tab.source.text.length <= 16000, '选区最多支持 16,000 个字符。')
       const ai = projectAI.get(current) ?? defaultAI
-      if (full) return questions.show(current.root, tab.source, ai)
-      questions.inline(current.root, { source: tab.source }, ai, input.text.trim())
+      if (full) return questions.show(aiRoot(current), tab.source, ai)
+      questions.inline(aiRoot(current), { source: tab.source }, ai, input.text.trim())
       tabs.questionsTab(input.thread, tab)
       return
     }
@@ -1404,8 +1445,8 @@ export function activate(context: v.ExtensionContext) {
     const source = { path: p, line: selection.start.line + 1, end, text }
     const ai = projectAI.get(current) ?? defaultAI
     if (!input || full)
-      return questions.show(current.root, source, ai, editor.viewColumn, undefined, display)
-    questions.inline(current.root, { source, column: editor.viewColumn, display }, ai, question ?? '')
+      return questions.show(aiRoot(current), source, ai, editor.viewColumn, undefined, display)
+    questions.inline(aiRoot(current), { source, column: editor.viewColumn, display }, ai, question ?? '')
     let thread = input.thread
     if (!tab) {
       const existing = [...threads.keys(), ...tabs.temporary()].find(
@@ -1446,7 +1487,7 @@ export function activate(context: v.ExtensionContext) {
       if (t.mode !== 'codex') worker.dispose()
       const result: Task =
         t.mode === 'codex'
-          ? await worker.run(node, cli, env, t, progress)
+          ? await worker.run(node, cli, env, t, progress, target.root)
           : await rpc('task.run', { id: t.id }, target.root, progress)
       if (r?.id === t.reviewId) {
         const index = tasks.findIndex((x) => x.id === t.id)
@@ -1663,7 +1704,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function runInspection() {
     try {
-      await standards.run(review(), root!, rpc, () => r?.id, projectAI.get(review()) ?? defaultAI)
+      await standards.run(review(), sourceRoot(), rpc, () => r?.id, projectAI.get(review()) ?? defaultAI)
     } finally {
       await reload()
     }
@@ -1740,6 +1781,7 @@ export function activate(context: v.ExtensionContext) {
     diffView.dispose()
     worker.dispose()
     r = undefined
+    watchBranch()
     root = undefined
     repository = undefined
     tasks = []
@@ -1834,7 +1876,7 @@ export function activate(context: v.ExtensionContext) {
           try {
             return await ask(
               executableFor(ai),
-              current.root,
+              aiRoot(current),
               verificationPrompt(c, task),
               AbortSignal.any([cancel.signal, AbortSignal.timeout(180000)]),
               (message) => progress.report({ message }),
@@ -2057,7 +2099,7 @@ export function activate(context: v.ExtensionContext) {
     if (k === 'reanchor') return save(k)
     if (['save', 'send', 'reply', 'replyFix'].includes(k)) return save(k, x)
     if (k === 'questionHistory' || (k === 'ask' && !canComment(active()?.document.uri))) {
-      return questions.show(current.root, undefined, projectAI.get(current) ?? defaultAI)
+      return questions.show(aiRoot(current), undefined, projectAI.get(current) ?? defaultAI)
     }
     if (k === 'ask') return askSelection()
     if (k === 'historyTab' || k === 'questionTab' || k === 'commentsTab') {
@@ -2115,7 +2157,7 @@ export function activate(context: v.ExtensionContext) {
       const selected = new Set(paths)
       ensure(
         k === 'unreviewed' ||
-          current.readOnly ||
+          (current.readOnly && !current.branch?.checkout) ||
           !ws.textDocuments.some((d) => d.isDirty && selected.has(relative(d.uri) ?? '')),
         '标记为已审前请先保存选中的文件。',
       )
@@ -2267,7 +2309,7 @@ export function activate(context: v.ExtensionContext) {
             ' · ' +
             displayModel(t) +
             '？ ' +
-            current.root +
+            t.payload.repositoryRoot +
             '。仅在运行后检查修改范围。',
           {
             modal: true,
@@ -2328,9 +2370,32 @@ export function activate(context: v.ExtensionContext) {
     )
   }
   let timer: NodeJS.Timeout
+  let branchWatcher: v.FileSystemWatcher | undefined
+  let watched: string | undefined
+  function watchBranch(current?: Review) {
+    const tree = current?.branch?.checkout
+    const next =
+      tree &&
+      tree.worktreeId !== current?.worktreeId &&
+      current?.status === 'active' &&
+      !current.branch?.unavailable
+        ? tree.root
+        : undefined
+    if (watched === next) return
+    branchWatcher?.dispose()
+    branchWatcher = undefined
+    watched = next
+    clearTimeout(timer)
+    if (!next) return
+    branchWatcher = ws.createFileSystemWatcher(new v.RelativePattern(sourceRoot(), '**/*'))
+    branchWatcher.onDidChange(onSourceChange)
+    branchWatcher.onDidCreate(schedule)
+    branchWatcher.onDidDelete(schedule)
+  }
+  context.subscriptions.push({ dispose: () => branchWatcher?.dispose() })
   function schedule(u: v.Uri) {
     const p = relative(u)
-    if (!r || r.readOnly || r.status !== 'active' || !p) return
+    if (!r || (r.readOnly && !r.branch?.checkout) || r.status !== 'active' || !p) return
     if (
       !included.has(p) &&
       /(^|\/)(\.git|node_modules|vendor|dist|build|coverage|\.venv|\.next)(\/|$)/.test(p)
@@ -2339,21 +2404,22 @@ export function activate(context: v.ExtensionContext) {
     clearTimeout(timer)
     timer = setTimeout(() => reload(true).catch(fail), 800)
   }
+  function onSourceChange(u: v.Uri) {
+    // Changes to ignored logs and build outputs must not queue full repository scans.
+    const file = relative(u)
+    if (
+      file &&
+      (sources.has(file) ||
+        included.has(file) ||
+        path.posix.basename(file) === '.gitignore' ||
+        r?.submodules?.some((m) => file.startsWith(m.path + '/')))
+    )
+      schedule(u)
+  }
   const watcher = ws.createFileSystemWatcher('**/*')
   context.subscriptions.push(
     watcher,
-    watcher.onDidChange((u) => {
-      // Changes to ignored logs and build outputs must not queue full repository scans.
-      const file = relative(u)
-      if (
-        file &&
-        (sources.has(file) ||
-          included.has(file) ||
-          path.posix.basename(file) === '.gitignore' ||
-          r?.submodules?.some((m) => file.startsWith(m.path + '/')))
-      )
-        schedule(u)
-    }),
+    watcher.onDidChange(onSourceChange),
     watcher.onDidCreate(schedule),
     watcher.onDidDelete(schedule),
     win.onDidChangeVisibleTextEditors((editors) => {

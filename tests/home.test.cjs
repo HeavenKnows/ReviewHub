@@ -62,6 +62,12 @@ function activate(t, setup = () => {}) {
       fire() {}
     },
     ThemeColor: class {},
+    RelativePattern: class {
+      constructor(baseUri, pattern) {
+        this.baseUri = baseUri
+        this.pattern = pattern
+      }
+    },
     OverviewRulerLane: {},
     StatusBarAlignment: {},
     env: {},
@@ -542,7 +548,7 @@ test('New review offers four modes, with local options and a unified module pick
   assert.deepEqual(messages, [])
 })
 
-test('Branch picker uses the merge base, lists worktrees, and appends only frozen target paths', async (t) => {
+test('Branch picker automatically reviews a linked worktree from its creation point without a base prompt', async (t) => {
   const { api, f, commands, messages, tree } = activate(t, ({ api }) => {
     api.ThemeIcon = { Folder: {}, File: {} }
   })
@@ -557,6 +563,7 @@ test('Branch picker uses the merge base, lists worktrees, and appends only froze
   write('src/中文.ts', 'base only')
   git('commit', '-qam', 'advance base')
   git('worktree', 'add', '-q', path.join(f.dir, 'AI checkout'), 'feature/login')
+  fs.writeFileSync(path.join(f.dir, 'AI checkout', 'main.ts'), 'uncommitted feature')
   git('tag', 'not-a-branch')
   git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
@@ -565,30 +572,27 @@ test('Branch picker uses the merge base, lists worktrees, and appends only froze
   api.window.showQuickPick = async (items, options) => {
     seen.push(options.title)
     if (options.title === '新建审查') return items.find((i) => i.value === 'branch')
-    if (options.title.includes('1/2')) {
+    if (options.title === '分支对比 · 选择功能分支') {
       assert.ok(items.every((i) => !['origin/HEAD', 'not-a-branch'].includes(i.label)))
       assert.ok(items.find((i) => i.label === 'main').branch.current)
       const feature = items.find((i) => i.label === 'feature/login')
       assert.match(feature.detail, /AI checkout/)
       return feature
     }
-    if (options.title.includes('2/2')) {
-      assert.equal(items[0].label, 'origin/main')
-      assert.ok(!items.some((i) => i.label === 'feature/login'))
-      return items[0]
-    }
-    assert.equal(options.title, '从目标快照添加范围')
+    assert.equal(options.title, '从分支工作树添加范围')
     assert.ok(!items.some((i) => i.label === 'local-only.txt'))
     return items.filter((i) => i.label === 'src/')
   }
   api.window.showInputBox = async ({ value }) => value
   await commands.get('reviewhub.new')()
   assert.deepEqual(messages, [])
-  assert.equal(seen.length, 3)
+  assert.equal(seen.length, 2)
   const [row] = rpc('list', null, { repo })
   const state = () => rpc('state', row.id).review
   const r = state()
-  assert.equal(r.title, 'feature/login 相对 origin/main')
+  assert.equal(r.title, 'feature/login · 分支审查')
+  assert.equal(r.branch.method, 'created')
+  assert.equal(rpc('compare', r.id, { path: 'main.ts' }).after, 'uncommitted feature')
   assert.equal(r.scopes[0].base, ancestor)
   assert.equal(r.scopes[0].target, tip)
   assert.deepEqual(
@@ -597,7 +601,8 @@ test('Branch picker uses the merge base, lists worktrees, and appends only froze
   )
   const group = () => tree.getChildren().find((x) => x.kind === 'scopeGroup')
   assert.equal(group().children[0].viewKind, 'group')
-  assert.match(group().children[0].detail, /feature\/login 相对 origin\/main/)
+  assert.match(group().children[0].detail, /分支创建点/)
+  assert.match(group().children[0].label, /feature\/login · 当前工作树/)
   await commands.get('reviewhub.add')(group())
   assert.deepEqual(messages, [])
   assert.equal(state().current, r.current)

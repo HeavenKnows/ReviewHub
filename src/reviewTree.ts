@@ -74,19 +74,34 @@ function scopeGroup(r: Review) {
       ...r.scopes.map((s, index) =>
         item(
           'scope',
-          s.base && s.target ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8) : s.path || zh(s.kind),
+          s.kind === 'branch' && r.branch?.checkout
+            ? s.base!.slice(0, 8) +
+                ' → ' +
+                r.branch.target.replace(/^refs\/heads\//, '') +
+                (r.branch.unavailable ? ' · 上次快照' : ' · 当前工作树')
+            : s.base && s.target
+              ? s.base.slice(0, 8) + ' → ' + s.target.slice(0, 8)
+              : s.path || zh(s.kind),
           s.base ? 'git-compare' : s.kind === 'file' ? 'file' : 'folder',
           {
             viewKind: removableScope(r, s) ? 'scope' : 'group',
             index,
             detail:
-              s.kind === 'branch' && r.branch
-                ? r.branch.target.replace(/^refs\/(heads|remotes)\//, '') +
-                  ' 相对 ' +
-                  r.branch.base.replace(/^refs\/(heads|remotes)\//, '')
-                : s.path
-                  ? zh(s.kind)
-                  : undefined,
+              s.kind === 'branch' && r.branch?.checkout
+                ? (r.branch.method === 'created'
+                    ? '分支创建点'
+                    : (r.branch.method === 'manual' ? '手动指定' : '推断自') +
+                      ' ' +
+                      r.branch.base.replace(/^refs\/(heads|remotes)\//, '')) +
+                  ' · ' +
+                  r.branch.checkout.root
+                : s.kind === 'branch' && r.branch
+                  ? r.branch.target.replace(/^refs\/(heads|remotes)\//, '') +
+                    ' 相对 ' +
+                    r.branch.base.replace(/^refs\/(heads|remotes)\//, '')
+                  : s.path
+                    ? zh(s.kind)
+                    : undefined,
           },
         ),
       ),

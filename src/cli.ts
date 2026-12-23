@@ -49,6 +49,8 @@ async function serve(core: Tasks, mcp: boolean) {
             'history',
             'history.refs',
             'branches',
+            'branchStart',
+            'createBranch',
             'comment.source',
             'task.source',
             'task.context',
@@ -180,7 +182,7 @@ async function main() {
         body,
         severity: flag('severity'),
         range: { startLine, startColumn, endLine, endColumn },
-        hash: flag('hash') || hash(readFileSync(safePath(r.root, path))),
+        hash: flag('hash') || hash(readFileSync(safePath(core.sourceRoot(r), path))),
       }
     } else {
       q.op = 'comment.' + action

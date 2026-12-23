@@ -21,6 +21,7 @@ import {
   last,
   relativePath,
   removableScope,
+  checkout,
   frozen,
   active,
 } from './model'
@@ -59,6 +60,7 @@ function validate(root: string, scopes: Scope[], snapshot?: Snapshot) {
     }
   }
 }
+export class BranchUnavailable extends Error {}
 export class Reviews extends Store {
   list(repo?: string) {
     const id = repo ? git.identify(repo, this.host).worktreeId : undefined
@@ -111,36 +113,67 @@ export class Reviews extends Store {
   verify(r: Review) {
     check(git.identify(r.root, this.host).worktreeId === r.worktreeId, 'Wrong host or worktree')
   }
+  sourceRoot(r: Review) {
+    const tree = r.branch?.checkout
+    if (tree) {
+      try {
+        git.verifyBranch(tree.root, r.branch!.target, tree.worktreeId, this.host)
+      } catch {
+        throw new BranchUnavailable('目标工作树不可用或已切换分支，已保留上次快照。请恢复原工作树后刷新。')
+      }
+    }
+    return checkout(r).root
+  }
   live(r: Review, reason: string) {
     this.verify(r)
-    const s = git.disk(r.root, reason, this.put, explicit(r))
+    const root = this.sourceRoot(r)
+    const s = git.disk(root, reason, this.put, explicit(r))
     check(s.complete, 'Incomplete snapshot. Files changed during capture. Retry.')
-    if (!r.submodules && !Object.values(s.files).some((e) => e.mode === '160000')) return s
-    const base = this.snap(r.base)
-    const { modules, grew } = expandSubmodules(r.root, base, s, r.scopes, true, this.put)
-    if (r.readOnly) return s
-    r.submodules = modules
-    if (grew) r.base = this.saveSnapshot({ ...base, id: uid() })
+    if (r.submodules || Object.values(s.files).some((e) => e.mode === '160000')) {
+      const base = this.snap(r.base)
+      const { modules, grew } = expandSubmodules(root, base, s, r.scopes, true, this.put)
+      if (!r.readOnly || r.branch?.checkout) {
+        r.submodules = modules
+        if (grew) r.base = this.saveSnapshot({ ...base, id: uid() })
+      }
+    }
+    if (r.branch?.checkout) this.sourceRoot(r)
     return s
   }
-  create(repo: string, title: string, scopes: Scope[]) {
+  create(
+    repo: string,
+    title: string,
+    scopes: Scope[],
+    start?: NonNullable<ReturnType<typeof git.branchStart>>,
+  ) {
     const identity = git.identify(repo, this.host),
       root = identity.root
     check(scopes.length, 'Choose a scope')
     validate(root, scopes)
     const special = scopes.find((s) => ['staged', 'commit', 'branch'].includes(s.kind))
-    const branch =
+    const branch: Review['branch'] =
       special?.kind === 'branch' &&
       scopes.length === 1 &&
       special.mergeBase &&
       special.base &&
       special.target
-        ? { base: special.base, target: special.target }
+        ? {
+            base: start?.base ?? special.base,
+            target: special.target,
+            ...(start
+              ? { method: start.method, checkout: git.branchCheckout(identity, special.target, this.host) }
+              : {}),
+          }
         : undefined
     const overrides: MergeOverride[] = []
     const links = new Map<string, git.Comparison[]>()
     let base: Snapshot, target: Snapshot
-    if (special && special.kind !== 'staged') {
+    if (branch?.checkout && start) {
+      base = git.tree(root, start.oid, this.put)
+      target = git.disk(branch.checkout.root, 'branch', this.put)
+      check(target.head, '目标分支还没有提交。')
+      scopes = [{ kind: 'branch', base: start.oid, target: target.head, mergeBase: true }]
+    } else if (special && special.kind !== 'staged') {
       check(
         scopes.every((s) => s.kind === 'commit' || s.kind === 'branch'),
         '只能合并提交或分支对比。',
@@ -172,7 +205,18 @@ export class Reviews extends Store {
           )
     }
     check(target.complete, 'Incomplete snapshot. Retry.')
-    const { modules } = expandSubmodules(root, base, target, scopes, !special, this.put, overrides, links)
+    const { modules } = expandSubmodules(
+      branch?.checkout?.root ?? root,
+      base,
+      target,
+      scopes,
+      !special || !!branch?.checkout,
+      this.put,
+      overrides,
+      links,
+    )
+    if (branch?.checkout)
+      git.verifyBranch(branch.checkout.root, branch.target, branch.checkout.worktreeId, this.host)
     const r: Review = {
       ...identity,
       ...(branch ? { branch } : {}),
@@ -235,6 +279,7 @@ export class Reviews extends Store {
     )
   }
   update(r: Review, s: Snapshot) {
+    if (r.branch?.checkout && s.head) r.scopes[0].target = s.head
     const base = this.snap(r.base)
     const sizes = new Map(r.files.map((f) => [f.path, f.size]))
     const excluded = exclusionFilter(r.exclusions)
@@ -310,8 +355,9 @@ export class Reviews extends Store {
     s.id = uid()
   }
   refresh(r: Review) {
-    const s = r.readOnly ? this.snap(r.current) : this.live(r, 'refresh')
-    if (r.readOnly) this.retryModules(r, s)
+    const frozen = r.readOnly && !r.branch?.checkout
+    const s = frozen ? this.snap(r.current) : this.live(r, 'refresh')
+    if (frozen) this.retryModules(r, s)
     const current = this.snap(r.current)
     if (current.head === s.head && JSON.stringify(current.files) === JSON.stringify(s.files))
       s.id = current.id
@@ -320,6 +366,13 @@ export class Reviews extends Store {
   }
   state(id: string, includeSources = false) {
     const r = this.review(id)
+    if (r.branch?.checkout) {
+      try {
+        this.sourceRoot(r)
+      } catch {
+        r.branch.unavailable = true
+      }
+    }
     const snapshot = this.snap(r.current)
     const { head, files } = snapshot
     if (r.files.some((f) => !f.skip && !f.size))
@@ -333,7 +386,11 @@ export class Reviews extends Store {
         try {
           disk.set(
             file.path,
-            fingerprint(git.workingEntry(r.root, file.path, () => {}, file.fingerprint.split(':')[0])),
+            r.branch?.unavailable
+              ? 'unavailable'
+              : fingerprint(
+                  git.workingEntry(checkout(r).root, file.path, () => {}, file.fingerprint.split(':')[0]),
+                ),
           )
         } catch {
           disk.set(file.path, 'unavailable')
@@ -398,15 +455,13 @@ export class Reviews extends Store {
       check(args.snapshot === r.current, 'File list changed. Refresh first.')
       const files = new Map(r.files.map((file) => [file.path, file]))
       const snapshot = operation === 'reviewed' ? this.snap(r.current) : undefined
+      const root = snapshot && (!r.readOnly || r.branch?.checkout) ? this.sourceRoot(r) : undefined
       for (const value of new Set(paths)) {
         const p = relativePath.parse(value)
         const file = files.get(p)
         check(file && !file.skip, 'Unknown or skipped file')
         if (snapshot) {
-          check(
-            r.readOnly || git.stillMatches(r.root, p, snapshot.files[p]),
-            'File list changed. Refresh first.',
-          )
+          check(!root || git.stillMatches(root, p, snapshot.files[p]), 'File list changed. Refresh first.')
           r.reviewed[p] = { snapshot: snapshot.id, hash: fingerprint(snapshot.files[p]), at: now() }
           file.progress = 'reviewed'
         } else {
@@ -548,9 +603,10 @@ export class Reviews extends Store {
           files.every((f) => fingerprint(current.files[f.path]) === f.fingerprint)),
       '请先检查最新代码并确认验收。',
     )
+    const root = this.sourceRoot(r)
     for (const f of files)
       check(
-        git.stillMatches(r.root, f.path, current.files[f.path]) ||
+        git.stillMatches(root, f.path, current.files[f.path]) ||
           (r.readOnly &&
             confirmed &&
             Array.isArray(observed) &&
@@ -558,7 +614,7 @@ export class Reviews extends Store {
               (x) =>
                 x.path === f.path &&
                 x.fingerprint ===
-                  fingerprint(git.workingEntry(r.root, f.path, () => {}, current.files[f.path]?.mode)),
+                  fingerprint(git.workingEntry(root, f.path, () => {}, current.files[f.path]?.mode)),
             )),
         '文件已变化，请刷新快照后重新验收 · ' + f.path,
       )
@@ -596,7 +652,7 @@ export class Reviews extends Store {
     const a = this.snap(t ? (sinceRepair ? t.after! : t.payload.beforeSnapshotId) : r.base),
       b = this.snap(t && !sinceRepair ? t.after! : r.current)
     if (sinceRepair && r.readOnly) {
-      const entry = git.workingEntry(r.root, p, this.put, a.files[p]?.mode)
+      const entry = git.workingEntry(this.sourceRoot(r), p, this.put, a.files[p]?.mode)
       if (entry) b.files[p] = entry
       else delete b.files[p]
     }

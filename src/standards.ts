@@ -119,7 +119,7 @@ export class Standards implements v.Disposable {
         controller.signal.throwIfAborted()
         if (current() !== review.id || JSON.stringify(this.setting(review)) !== JSON.stringify(setting))
           throw Error('审查或规范关联已切换，请重新初审。')
-        if (!review.readOnly) {
+        if (!review.readOnly || review.branch?.checkout) {
           const paths = new Set(
             [...plan.files.map((f) => f.path), ...related].map((p) => v.Uri.joinPath(root, p).toString()),
           )
@@ -130,7 +130,7 @@ export class Standards implements v.Disposable {
       verify()
       const executable = executableFor(ai)
       const detail = [
-        review.root,
+        root.fsPath,
         label,
         displayAI(ai) +
           ' 将在项目根目录运行，可使用工具查阅和评论整个项目的关联源码。初审只要求报告问题，可能发送源码并产生费用。',
@@ -159,7 +159,7 @@ export class Standards implements v.Disposable {
             return await inspect(
               executable,
               this.context.asAbsolutePath('schemas/precheck.v1.json'),
-              review.root,
+              root.fsPath,
               { skills, document, revision: plan.revision, exclusions: plan.exclusions },
               groups,
               controller.signal,

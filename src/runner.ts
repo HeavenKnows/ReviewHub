@@ -19,7 +19,9 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
   const cwd = queued.payload.repositoryRoot
   const activity = (a: Activity) => progress?.('', a)
   activity({ phase: '正在检查工作树' })
-  core.verify(core.review(queued.reviewId))
+  const review = core.review(queued.reviewId)
+  core.verify(review)
+  check(core.sourceRoot(review) === cwd, '修复目标已变化，请重新派发。')
   if (session && codex) activity({ phase: '正在连接 Codex' })
   const connection = session && codex ? await session.prepare(executable, queued) : 'cli'
   const probe = (args: string[]) =>

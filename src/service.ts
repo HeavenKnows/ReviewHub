@@ -1,10 +1,12 @@
 import { Tasks, markdown } from './tasks'
+import { BranchUnavailable } from './reviews'
 import type { CodexSession } from './codexSession'
 import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, followUpSchema } from './model'
 import {
   branchRefs,
+  branchStart,
   hunks,
   historyPage,
   historyRefs,
@@ -32,15 +34,16 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
     }
   }
   // History navigation never locks the review database or reads file snapshots.
-  if (q.op === 'history' || q.op === 'history.refs' || q.op === 'branches') {
+  if (q.op === 'history' || q.op === 'history.refs' || q.op === 'branches' || q.op === 'branchStart') {
     const dir = worktree?.root ?? identify(q.repo!, core.host).root
+    if (q.op === 'branchStart') return branchStart(dir, q.target, q.base) ?? null
     if (q.op === 'branches') return branchRefs(dir)
     return q.op === 'history.refs' ? historyRefs(dir) : historyPage(dir, q.ref, q.offset)
   }
   // add validates the same identity inside its write transaction.
   if (root && worktree && q.op !== 'add') {
     const wt = worktree.worktreeId
-    if (['list', 'create', 'identity', 'scopePaths'].includes(q.op)) q.repo = root
+    if (['list', 'create', 'createBranch', 'identity', 'scopePaths'].includes(q.op)) q.repo = root
     else {
       const review = q.op.startsWith('task.')
         ? core.task(id).reviewId
@@ -69,8 +72,19 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         return core.blob(entry.hash)
       }
       case 'validate':
-        safePath(core.review(id).root, q.path)
+        safePath(core.sourceRoot(core.review(id)), q.path)
         return true
+      case 'createBranch': {
+        const start = branchStart(q.repo!, q.target, q.base)
+        check(start && start.oid === q.start, '分支起点已变化，请重新选择。')
+        const review = core.create(
+          q.repo!,
+          q.title,
+          [{ kind: 'branch', base: start.oid, target: q.target, mergeBase: true }],
+          start,
+        )
+        return q.includeSources === true ? core.state(review.id, true) : review
+      }
       case 'create': {
         const review = core.create(q.repo!, q.title, q.scopes)
         return q.includeSources === true ? core.state(review.id, true) : review
@@ -111,7 +125,11 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         return true
       case 'refresh':
         if (q.includeSources === true) {
-          core.change(id, q.op, q)
+          try {
+            core.change(id, q.op, q)
+          } catch (error) {
+            if (!(error instanceof BranchUnavailable)) throw error
+          }
           return core.state(id, true)
         }
         return core.change(id, q.op, q)

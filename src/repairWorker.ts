@@ -63,7 +63,14 @@ function connect(node: string, cli: string, root: string, env: NodeJS.ProcessEnv
 export class RepairWorker {
   private key = ''
   private client?: ReturnType<typeof connect>
-  run(node: string, cli: string, env: NodeJS.ProcessEnv, t: Task, progress: Progress) {
+  run(
+    node: string,
+    cli: string,
+    env: NodeJS.ProcessEnv,
+    t: Task,
+    progress: Progress,
+    owner = t.payload.repositoryRoot,
+  ) {
     const root = t.payload.repositoryRoot
     const key = JSON.stringify([
       root,
@@ -76,7 +83,7 @@ export class RepairWorker {
     ])
     if (!this.client || this.client.closed || this.key !== key) {
       this.dispose()
-      this.client = connect(node, cli, root, env)
+      this.client = connect(node, cli, owner, env)
       this.key = key
     }
     return this.client.run(t.id, progress)

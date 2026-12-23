@@ -180,7 +180,13 @@ export type Review = {
   status: 'active' | 'complete'
   initialScopes: Scope[]
   scopes: Scope[]
-  branch?: { base: string; target: string }
+  branch?: {
+    base: string
+    target: string
+    method?: 'created' | 'inferred' | 'manual'
+    checkout?: { root: string; worktreeId: string }
+    unavailable?: boolean
+  }
   exclusions?: import('./exclusions').Exclusions
   excludedCount?: number
   base: string
@@ -195,6 +201,8 @@ export type Review = {
   reviewed: Record<string, { hash: string; snapshot: string; at: string }>
   comments: Comment[]
 }
+// The review belongs to the opening window even if its source is another linked checkout.
+export const checkout = (review: Review) => review.branch?.checkout ?? review
 export function removableScope(review: Review, scope: Scope) {
   return (
     review.status === 'active' && (!review.readOnly || scope.kind === 'file' || scope.kind === 'directory')

@@ -868,6 +868,83 @@ export function branchRefs(root: string) {
 }
 export type Branch = ReturnType<typeof branchRefs>[number]
 
+export function branchStart(root: string, ref: string, manual?: string) {
+  const refs = branchRefs(root)
+  const target = refs.find((b) => b.ref === ref)
+  check(target && !target.remote && target.worktree, '该分支没有可用的工作树，请先检出分支。')
+  if (manual) {
+    check(manual !== ref, '请指定不同的基准。')
+    const oid = resolveOid(root, manual)
+    return { oid: mergeBase(root, oid, target.oid), base: manual, method: 'manual' as const }
+  }
+  // Only an explicit creation event is evidence of the start. A truncated
+  // reflog's oldest ordinary commit is not a reliable fork point.
+  const prefix = 'branch: Created from '
+  let oldest: string | undefined
+  try {
+    oldest = line(root, 'reflog', 'show', '--format=%H%x00%gs', ref, '--').split(/\r?\n/).at(-1)
+  } catch {
+    // The reflog may be disabled or no longer available in this clone.
+  }
+  const [created, subject] = oldest?.split('\0') ?? []
+  const from = subject?.startsWith(prefix) ? subject.slice(prefix.length) : undefined
+  // Checking out an existing remote feature creates a local ref at its tip, not its fork.
+  const trackingCopy =
+    from &&
+    refs.some(
+      (b) =>
+        b.remote &&
+        (from === b.ref || from === b.name) &&
+        b.name.slice(b.name.indexOf('/') + 1) === target.name,
+    )
+  if (created && from && !trackingCopy && ancestor(root, created, target.oid))
+    return { oid: created, base: from, method: 'created' as const }
+  const available = refs.filter(
+    (b) => b.ref !== ref && !(b.remote && b.name.slice(b.name.indexOf('/') + 1) === target.name),
+  )
+  const candidates = [
+    available.find((b) => b.defaultBase),
+    ...[
+      'refs/heads/main',
+      'refs/heads/master',
+      'refs/remotes/origin/main',
+      'refs/remotes/origin/master',
+    ].map((name) => available.find((b) => b.ref === name)),
+    available.find((b) => b.current),
+  ]
+  const candidate = candidates.find((b) => b !== undefined)
+  if (candidate) {
+    try {
+      const oid = line(root, 'merge-base', candidate.oid, target.oid)
+      return { oid, base: candidate.ref, method: 'inferred' as const }
+    } catch (error: any) {
+      if (error.status !== 1) throw error
+    }
+  }
+  return undefined
+}
+
+export function branchCheckout(project: ReturnType<typeof identify>, target: string, host: string) {
+  const tree = worktrees(project).find((w) => w.branch && 'refs/heads/' + w.branch === target)
+  check(tree, '目标分支已切换或工作树已移除。')
+  const actual = identify(tree.root, host)
+  check(
+    actual.worktreeId === tree.worktreeId &&
+      actual.repositoryId === project.repositoryId &&
+      line(actual.root, 'symbolic-ref', '--quiet', 'HEAD') === target,
+    '目标工作树与分支不匹配，请重新选择。',
+  )
+  return { root: actual.root, worktreeId: actual.worktreeId }
+}
+
+export function verifyBranch(root: string, target: string, worktreeId: string, host: string) {
+  check(
+    identify(root, host).worktreeId === worktreeId &&
+      line(root, 'symbolic-ref', '--quiet', 'HEAD') === target,
+    '目标工作树或分支已变化，操作已停止。',
+  )
+}
+
 export function historyRefs(root: string) {
   return line(
     root,

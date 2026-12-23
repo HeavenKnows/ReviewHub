@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.26",
+  "version": "0.2.27",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",

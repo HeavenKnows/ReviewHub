@@ -17,6 +17,7 @@ import {
   check,
   uid,
   differences,
+  checkout,
 } from './model'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -104,6 +105,7 @@ export class Tasks extends Reviews {
   ) {
     const r = this.review(id)
     check(r.status === 'active', '审查已结束。')
+    const root = this.sourceRoot(r)
     if (r.readOnly)
       check(
         worktreeRepair && ids?.length && expected?.length && mode !== 'manual',
@@ -207,7 +209,7 @@ export class Tasks extends Reviews {
           '请从目标侧选择代码。',
         )
         if (!s.files[a.path]) {
-          const file = workingEntry(r.root, a.path, this.put, cached.files[a.path].mode)
+          const file = workingEntry(root, a.path, this.put, cached.files[a.path].mode)
           check(file && !file.skip, '当前工作树中没有可修复的文件 · ' + a.path)
           s.files[a.path] = file
         }
@@ -269,15 +271,15 @@ export class Tasks extends Reviews {
     })
     const allowedPaths = [...new Set([...comments.map((c) => c.path), ...extra])]
     if (r.readOnly) this.saveSnapshot(s)
-    for (const p of allowedPaths) safePath(r.root, p)
+    for (const p of allowedPaths) safePath(root, p)
     const taskId = uid()
     const payload = taskSchema.parse({
       schemaVersion: 1,
       taskId,
       attempt: 1,
       reviewId: id,
-      worktreeId: r.worktreeId,
-      repositoryRoot: r.root,
+      worktreeId: checkout(r).worktreeId,
+      repositoryRoot: root,
       beforeSnapshotId: s.id,
       // No flag on legacy, manual or explicitly restricted tasks.
       fixScope:
@@ -310,12 +312,17 @@ export class Tasks extends Reviews {
     check(agent && agent.length <= 128, 'Agent name required')
     check(
       !this.writers().some(
-        (x) => x.payload.worktreeId === r.worktreeId && ['running', 'interrupted'].includes(x.state),
+        (x) =>
+          x.payload.worktreeId === t.payload.worktreeId && ['running', 'interrupted'].includes(x.state),
       ),
       'Worktree busy. Check running or interrupted tasks.',
     )
+    check(
+      t.payload.worktreeId === checkout(r).worktreeId && t.payload.repositoryRoot === checkout(r).root,
+      '修复目标已变化，请重新派发。',
+    )
     const s = this.live(r, 'before')
-    for (const p of t.payload.fixScope.allowedPaths) safePath(r.root, p)
+    for (const p of t.payload.fixScope.allowedPaths) safePath(t.payload.repositoryRoot, p)
     for (const item of t.payload.comments) {
       const c = r.comments.find((c) => c.id === item.id)!
       check(
@@ -419,7 +426,7 @@ export class Tasks extends Reviews {
       unsafe = t.warnings.length > 0
       t.warnings.push('Unverified attribution. May include concurrent edits. Tests are agent-reported.')
       if (report) t.evidence = buildEvidence(t, report, before, after, this.blob)
-      if (r.readOnly) this.saveSnapshot(after)
+      if (r.readOnly && !r.branch?.checkout) this.saveSnapshot(after)
       else this.update(r, after)
     }
     let attention = unsafe
