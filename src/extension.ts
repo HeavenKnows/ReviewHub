@@ -788,14 +788,17 @@ export function activate(context: v.ExtensionContext) {
     ]
   }
   let homeRequest = 0
-  async function showHome() {
+  async function showHome(known?: { base: v.Uri; project: Pick<Review, 'root' | 'repositoryId'> }) {
     if (r || !tree.visible || !ws.isTrusted) return
     const request = ++homeRequest
     const folders = ws.workspaceFolders ?? []
     const rows = await Promise.all(
       folders.map(async (folder) => {
         try {
-          const project = await rpc('identity', {}, folder.uri.fsPath)
+          const project =
+            known?.base.toString() === folder.uri.toString()
+              ? known.project
+              : await rpc('identity', {}, folder.uri.fsPath)
           const settings = projectSettings(project, folder.uri.toString())
           return folders.length > 1
             ? [item('group', folder.name, 'repo', { children: settings, detail: project.root })]
@@ -2344,7 +2347,12 @@ export function activate(context: v.ExtensionContext) {
   )
   async function restoreReview() {
     const resume = await worktrees.restore()
-    if (!resume || r) return
+    if (r) return
+    if (!resume?.review) {
+      // A manual refresh or visibility event already owns the home view if it started first.
+      if (!homeRequest) await showHome(resume)
+      return
+    }
     const { base, review } = resume
     const data: ReviewState = await rpc(
       review.status === 'active' ? 'refresh' : 'state',
@@ -2357,8 +2365,9 @@ export function activate(context: v.ExtensionContext) {
     await reload(true, data)
     if (r?.id === review.id) await worktrees.remember(r, base)
   }
-  void restoreReview()
-    .catch(fail)
-    .finally(() => showHome())
+  void restoreReview().catch((error) => {
+    fail(error)
+    if (!homeRequest) void showHome()
+  })
   log.appendLine('Workspace host ' + process.platform + ' · ' + (v.env.remoteName || 'local'))
 }

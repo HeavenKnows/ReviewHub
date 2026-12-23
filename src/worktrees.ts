@@ -47,7 +47,7 @@ export class WorktreeSessions {
       return
     }
     const review = this.last(project, saved?.folder === base.toString() ? saved.id : undefined)
-    if (review) return { base, review }
+    return { base, project, review }
   }
 
   async switch(base: v.Uri) {
