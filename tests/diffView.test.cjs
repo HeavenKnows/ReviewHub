@@ -51,6 +51,11 @@ if (browser) {
   check(document.querySelector('.after.changed').getBoundingClientRect().height>0)
   check(el('prev').innerText==='↑ 上一处' && el('next').innerText==='下一处 ↓')
   check(el('prevFile').innerText.includes('上一文件') && el('nextFile').innerText.includes('下一文件'))
+  check(el('open').innerText==='在编辑器打开' && !el('locate'))
+  el('open').click()
+  check(sent.at(-1).type==='open' && sent.at(-1).editor===true)
+  document.querySelector('.after.changed .line').click()
+  check(sent.at(-1).type==='open' && !sent.at(-1).editor)
   send({type:'diff',id:'r',writable:true,fix:false,comments:[],file:'timer.cpp',originalPath:'timer.cpp',before:'old\\nmid\\nend',after:'new\\nmid\\n<img src=x>',hunks:[{index:0,oldIndex:0,count:1,oldCount:1},{index:2,oldIndex:2,count:1,oldCount:1}]})
   check(!document.querySelector('img') && document.querySelectorAll('.hunk').length===2)
   el('next').click()
@@ -98,8 +103,6 @@ if (browser) {
   check(sent.at(-1).type==='file' && sent.at(-1).direction===1)
   el('layout').click()
   check(document.querySelectorAll('.row').length===5)
-  el('locate').click()
-  check(sent.at(-1).type==='locate')
   const big={type:'diff',id:'big',file:'big.cpp',originalPath:'big.cpp',before:'old\\n'.repeat(600),after:'new\\n'.repeat(600),hunks:[{index:0,oldIndex:0,count:600,oldCount:600}],line:301}
   send({...big,id:'folded',line:150,writable:true,comments:[]})
   key('ArrowDown',{shiftKey:true})
@@ -158,8 +161,12 @@ if (browser) {
   const draft=document.querySelector('textarea')
   draft.value='retain me'
   draft.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true}))
-  check(draft.disabled && document.querySelector('.discussion').textContent.includes('正在提交修复'))
-  send({type:'error',id:'fn',message:'save failed'})
+  const requestId=sent.at(-1).requestId
+  check(requestId && !document.querySelector('.discussion'))
+  rows.querySelector('.after[data-line="89"] .plus').click()
+  check(document.querySelector('textarea') && !document.querySelector('textarea').disabled)
+  key('Escape')
+  send({type:'error',id:'fn',requestId,message:'save failed'})
   check(!draft.disabled && draft.value==='retain me')
   const stable=rows.querySelector('.after[data-line="50"] .plus')
   const observer=new MutationObserver(()=>{})
@@ -176,6 +183,23 @@ if (browser) {
   send({...method,restore:true,canBack:false})
   check(cursor.first===savedLine && el('back').hidden && !el('forward').hidden)
   check(!window.dispatchEvent(new MouseEvent('mouseup',{button:3,cancelable:true})))
+  send({...method,id:'added',before:'',after:'int value;\\n'.repeat(200),hunks:[{oldIndex:0,oldCount:0,index:0,count:200}]})
+  check(!rows.querySelector('.before') && rows.querySelectorAll('.after').length===200 && el('layout').hidden)
+  const firstAdded = rows.querySelector('.after')
+  for (let width = 420; width <= 1020; width += 20) {
+    document.body.style.width = width+'px'
+    check(firstAdded.isConnected && firstAdded.clientWidth > width-40)
+  }
+  document.body.style.width=''
+  send({...method,id:'accept',task:true,inspection:{position:1,total:2,label:'待验收',location:'src/a.cpp',comment:'<i>text</i>',report:'fixed'}})
+  const inspect=el('inspection')
+  check(!inspect.hidden && !inspect.querySelector('i') && inspect.innerText.includes('fixed'))
+  inspect.querySelector('.primary').click()
+  check(sent.at(-1).type==='inspect' && sent.at(-1).command==='resolveNext' && inspect.querySelector('.primary').disabled)
+  send({type:'done',id:'accept',action:'inspect'})
+  check(!inspect.querySelector('.primary').disabled)
+  send({type:'state',id:'accept',comments:[],inspection:undefined})
+  check(inspect.hidden)
   check(!errors.length)
   document.documentElement.dataset.test='pass'
   </script></body></html>`,

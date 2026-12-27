@@ -1,3 +1,18 @@
+import type { Task } from './model'
+
+export function legacyHeartbeatFailure(t: Task) {
+  return (
+    t.state === 'cancelled' &&
+    !t.cancelRequested &&
+    t.warnings.includes('Check for surviving processes and partial edits.') &&
+    !t.events.some((e) => e.type === 'cancel requested')
+  )
+}
+
+export function repairStatus(t: Task) {
+  return legacyHeartbeatFailure(t) ? '状态更新失败' : zh(t.state)
+}
+
 // Keep protocol values, persisted review data and user-authored text unchanged.
 const labels = new Map(
   Object.entries({

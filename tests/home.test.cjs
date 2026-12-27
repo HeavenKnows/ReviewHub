@@ -75,12 +75,15 @@ function activate(t, setup = () => {}) {
     Range: class {
       constructor(...points) {
         this.points = points
+        this.start = points[0]
+        this.end = points[1]
       }
       isEqual(other) {
         return this.points.every((x, i) => x === other.points[i])
       }
     },
     CommentThreadState: {},
+    CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
     CommentMode: { Preview: 0, Editing: 1 },
     MarkdownString: class {},
     comments: {
@@ -318,7 +321,10 @@ test('Diff comments preserve tree rows until a concurrent change requires a full
   assert.equal(group.children[0], child)
   assert.equal(eventsFromHost.at(-2).comments[0].replies[0].body, 'reply')
   const [thread] = threads
-  await commands.get('reviewhub.reply')({ thread, text: 'inline reply' })
+  thread.collapsibleState = 1
+  const sending = commands.get('reviewhub.reply')({ thread, text: 'inline reply' })
+  assert.equal(thread.collapsibleState, 0)
+  await sending
   assert.equal(eventsFromHost.at(-1).comments[0].replies[1].body, 'inline reply')
   const editing = thread.comments.find((x) => x.id === c.id)
   editing.mode = 1
@@ -375,6 +381,14 @@ test('Diff uses the same panel by default, returns to the original and honors th
       ? [{ uri: external ? outside : uri, range: { start: { line: 0, character: 4 } } }]
       : undefined
   const jump = { id: initial.id, type: 'definition', side: 'after', first: 0, last: 0, column: 5 }
+  await receive({ ...jump, type: 'open', editor: true })
+  assert.equal(shown, 1, eventsFromHost.at(-1).message)
+  assert.equal(eventsFromHost.at(-1).type, 'done')
+  shown = undefined
+  await receive({ ...jump, type: 'open' })
+  assert.equal(shown, undefined)
+  assert.equal(eventsFromHost.at(-1).source, true)
+  await receive({ id: eventsFromHost.at(-1).id, type: 'back' })
   await receive(jump)
   const source = eventsFromHost.at(-1)
   assert.equal(source.source, true, source.message)
@@ -522,6 +536,9 @@ test('Sidebar offers multi-select file types and directories, cancel preserves r
   await choose()
   assert.deepEqual(messages, [])
   assert.equal(files().length, 3)
+  api.window.showQuickPick = async (items) => items.filter((x) => x.label === 'src/b.ts')
+  await choose()
+  assert.deepEqual(files(), ['a.md', 'main.ts'])
 })
 
 test('New review offers four modes, with local options and a unified module picker', async (t) => {
@@ -707,4 +724,46 @@ test('Immediate fix acknowledges a saved comment before dispatch completes and r
   assert.match(warning, /评论已保存/)
   const [review] = f.rpc('list', null, { repo: f.repo })
   assert.equal(f.rpc('comments', review.id)[0].status, 'draft')
+})
+
+test('Continuous acceptance opens the linked repair, skips without resolving, then advances on approval', async (t) => {
+  const { commands, f, receive, eventsFromHost, messages, tree } = activate(t)
+  const file = 'src/中文.ts'
+  f.write(file, 'export const text = "😀中文"\nexport const answer = 41\n')
+  await commands.get('reviewhub.working')()
+  const [review] = f.rpc('list', null, { repo: f.repo })
+  f.comment(review, 'first')
+  f.comment(review, 'second')
+  const task = f.rpc('enqueue', review.id)
+  f.rpc('task.claim', task.id, { agent: 'fixture' })
+  f.write(file, 'export const text = "updated"\nexport const answer = 41\n')
+  const result = f.report(task)
+  result.comments.forEach((c) => {
+    c.edits = [{ path: file, line: 1, side: 'after' }]
+    c.testIndices = []
+  })
+  f.rpc('task.report', task.id, { result })
+  await commands.get('reviewhub.refresh')()
+  await commands.get('reviewhub.inspectFixes')()
+  await receive({ type: 'ready' })
+  const first = eventsFromHost.at(-1)
+  assert.equal(first.inspection.comment, 'first')
+  assert.equal(first.inspection.report, 'done')
+  assert.equal(first.line, 1)
+  assert.ok(first.after.includes('updated'))
+  await receive({ type: 'inspect', id: first.id, command: 'nextFix' })
+  const second = eventsFromHost.at(-1)
+  assert.equal(second.inspection.comment, 'second')
+  assert.equal(second.inspection.total, 2)
+  await receive({ type: 'inspect', id: second.id, command: 'resolveNext' })
+  const remaining = eventsFromHost.at(-1)
+  assert.equal(remaining.inspection?.comment, 'first', JSON.stringify({ remaining, messages }))
+  assert.equal(remaining.inspection.total, 1)
+  await receive({ type: 'inspect', id: second.id, command: 'resolveNext' })
+  const state = () => f.rpc('state', review.id).review.comments.map((c) => c.status)
+  assert.deepEqual(state(), ['ready_for_review', 'resolved'])
+  await receive({ type: 'inspect', id: remaining.id, command: 'resolveNext' })
+  assert.deepEqual(state(), ['resolved', 'resolved'])
+  assert.match(tree.getChildren().find((row) => row.kind === 'chat').detail, /最近一轮 · 已解决/)
+  assert.equal(tree.getChildren().find((row) => row.icon === 'tasklist').children[0].detail, '已解决')
 })

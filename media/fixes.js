@@ -329,6 +329,10 @@ function turn(t, index, last) {
   section.ontoggle = () => contextFor(section)
   return section
 }
+function toBottom() {
+  window.scrollTo(0, document.documentElement.scrollHeight)
+  requestAnimationFrame(() => window.scrollTo(0, document.documentElement.scrollHeight))
+}
 let previous = []
 function renderTurns(turns) {
   if (!Array.isArray(turns)) return
@@ -343,7 +347,6 @@ function renderTurns(turns) {
     return
   }
   if (!previous.length) main.replaceChildren()
-  const appended = turns.length > previous.length
   const existing = main.querySelectorAll(':scope > .turn')
 
   turns.forEach((t, i) => {
@@ -368,8 +371,7 @@ function renderTurns(turns) {
   for (const extra of Array.from(existing).slice(turns.length)) extra.remove()
   previous = turns
   updateStatus()
-  if (appended) main.lastElementChild.scrollIntoView({ block: 'start' })
-  else if (bottom) window.scrollTo(0, document.documentElement.scrollHeight)
+  if (bottom) toBottom()
 }
 
 const form = document.querySelector('form'),
@@ -453,7 +455,9 @@ window.addEventListener('message', ({ data: m }) => {
     contexts.set(m.id, m.contexts)
     if (contexts.size > 12) contexts.delete(contexts.keys().next().value)
     const section = Array.from(main.children).find((e) => e.dataset.id === m.id)
+    const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 60
     if (section) contextFor(section)
+    if (pinned) toBottom()
     return
   }
   if (m.type === 'activity') {
@@ -489,7 +493,8 @@ window.addEventListener('message', ({ data: m }) => {
     form.hidden = !previous.length
     document.querySelector('.composer').hidden = !writable
     if (!draftIds && !pending && (m.focus || added || !scope)) scope = m.focus || previous.at(-1)?.id
-    if (m.focus) focusTurn(m.focus)
+    if (m.focus) requestAnimationFrame(() => focusTurn(m.focus))
+    else if (added) toBottom()
     controls()
     return
   }
@@ -499,7 +504,7 @@ window.addEventListener('message', ({ data: m }) => {
     scope = previous.at(-1)?.id
     input.value = ''
     draftIds = undefined
-    focusTurn(scope)
+    toBottom()
   } else {
     error.textContent = m.message
     error.hidden = false

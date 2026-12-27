@@ -19,6 +19,29 @@ export function acceptanceQueue(review: Review, tasks: Task[]) {
   }
   return queue
 }
+export function acceptanceLabel(
+  task: Task,
+  comments: ReadonlyMap<string, Comment>,
+  queue: ReadonlyMap<string, { task: Task; label: string }>,
+) {
+  const items = task.payload.comments
+  if (
+    items.every(({ id, revision }) => {
+      const c = comments.get(id)
+      return c?.status === 'resolved' && c.revision === revision + 1
+    })
+  )
+    return '已解决'
+  const labels = new Set(
+    items
+      .map(({ id }) => queue.get(id))
+      .filter((entry) => entry?.task.id === task.id)
+      .map((entry) => entry!.label),
+  )
+  if (!labels.size) return '历史记录'
+  if (labels.has('需重新验收')) return '需重新验收'
+  return labels.has('需检查') ? '需检查' : '待验收'
+}
 export function verificationPrompt(c: Comment, task: Task) {
   const item = task.payload.comments.find((x) => x.id === c.id)!
   const evidence = task.evidence?.[c.id]

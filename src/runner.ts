@@ -14,7 +14,17 @@ import {
 } from './providers'
 import { cliCommand } from './cliCommand'
 import type { CodexSession, Progress, Activity } from './codexSession'
-import { check } from './model'
+import { check, type Task } from './model'
+
+// Node's SQLite errors expose the (possibly extended) SQLite result code.
+function busy(error: unknown) {
+  const { errcode, code } = (error ?? {}) as { errcode?: number; code?: string }
+  return (
+    (typeof errcode === 'number' && [5, 6].includes(errcode & 255)) ||
+    code === 'SQLITE_BUSY' ||
+    code === 'SQLITE_LOCKED'
+  )
+}
 
 export async function run(core: Tasks, id: string, progress?: Progress, session?: CodexSession) {
   const queued = core.task(id)
@@ -69,6 +79,11 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
   let t
   while (!t) {
     core.tx(() => core.recover())
+    const available = !core
+      .writers()
+      .some((other) => other.payload.worktreeId === queued.payload.worktreeId)
+    if (available) activity({ phase: '正在记录修复前快照' })
+    const before = available ? core.prepareLive(queued.reviewId, 'before') : undefined
     t = core.tx(() => {
       const target = core.task(id)
       check(target.state === 'queued', 'Task no longer queued')
@@ -80,8 +95,10 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
             ['running', 'interrupted'].includes(other.state),
         )
       if (!busy) {
-        activity({ phase: '正在记录修复前快照' })
-        return core.claim(id, queued.mode, true)
+        if (!before) return
+        const claimed = core.claim(id, queued.mode, true, before)
+        if (connection !== 'cli') core.event(claimed, 'session ' + connection)
+        return claimed
       }
       check(
         busy.state !== 'interrupted' && Date.now() < deadline,
@@ -95,8 +112,78 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
   }
   const output = path.join(core.home, 'tasks', id, 'result.json')
   const schema = path.join(__dirname, '../schemas/managed.v1.json')
-  let cancelled = false
   let failure: string | undefined
+  let stopReason: string | undefined
+  let lastPulse = t.heartbeat!
+  let contended = false
+  let stopping = false
+  const monitor = (stop: () => void) =>
+    setInterval(() => {
+      if (!stopping) {
+        try {
+          const requested = core.tx(() => core.tick(id))
+          lastPulse = Date.now()
+          if (!requested) {
+            if (contended) activity({ phase: '已恢复任务状态更新' })
+            contended = false
+            return
+          }
+        } catch (e) {
+          // Retry a transient writer conflict, but stop well before the 120s lease expires.
+          if (busy(e) && Date.now() - lastPulse < 60000) {
+            if (!contended) activity({ phase: '审查数据库繁忙，正在重试状态更新，AI 仍在执行' })
+            contended = true
+            return
+          }
+          stopReason = busy(e)
+            ? '审查数据库持续繁忙，无法维持任务心跳，已停止修复。请核对工作树中的改动。'
+            : '任务心跳更新失败，已停止修复。请检查审查数据库和工作树中的改动。'
+        }
+        stopping = true
+      }
+      stop()
+    }, 1500)
+
+  // Only a persisted cancellation request means cancelled. Never replay AI work
+  // when the report is ready but another writer still holds the database.
+  async function finish(success: boolean, report?: unknown, exit?: string): Promise<Task> {
+    const after = core.prepareLive(queued.reviewId, 'after')
+    const deadline = Date.now() + 60000
+    for (;;) {
+      try {
+        return core.tx(() => {
+          const task = core.task(id)
+          if (task.state !== 'running') return task
+          if (exit) core.event(task, exit)
+          if (task.cancelRequested) {
+            session?.dispose()
+            return core.finish(
+              id,
+              'cancelled',
+              undefined,
+              '已收到取消请求，已停止修复。请核对工作树中的改动。',
+              after,
+            )
+          }
+          if (stopReason || !success)
+            return core.finish(
+              id,
+              'failed',
+              undefined,
+              stopReason ??
+                failure ??
+                'Runner or report failed. Check CLI authentication, permissions, result and edits.',
+              after,
+            )
+          return core.finish(id, 'succeeded', report, undefined, after)
+        })
+      } catch (e) {
+        if (!busy(e) || Date.now() >= deadline) throw e
+        activity({ phase: '审查数据库繁忙，等待保存修复结果' })
+        await delay(500)
+      }
+    }
+  }
   activity({ phase: '正在分析代码', session: connection })
   try {
     const prior =
@@ -139,38 +226,21 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     }
     const prompt =
       history +
-      markdown(t) +
+      markdown(t, connection === 'continued') +
       '\nThis is an automated run. Already claimed. Do not invoke ReviewHub. Use Chinese for report descriptions. Return only the report JSON.' +
       (buddy
         ? ' Write one complete raw JSON object in the final assistant message, following the report template. Do not call a separate output tool.'
         : '')
     if (session && connection !== 'cli') {
-      core.tx(() => core.event(core.task(id), 'session ' + connection))
-      const timer = setInterval(() => {
-        try {
-          if (!core.tx(() => core.tick(id))) return
-        } catch {}
-        cancelled = true
-        session.dispose()
-      }, 1500)
+      const timer = monitor(() => session.dispose())
+      let report
       try {
-        const report = await session.turn(t, prompt, schema, publish, activity)
-        activity({ phase: '正在核对文件变更', preview: '' })
-        return core.tx(() => {
-          if (core.task(id).cancelRequested) {
-            session.dispose()
-            return core.finish(
-              id,
-              'cancelled',
-              undefined,
-              'Check for surviving processes and partial edits.',
-            )
-          }
-          return core.finish(id, 'succeeded', report)
-        })
+        report = await session.turn(t, prompt, schema, publish, activity)
       } finally {
         clearInterval(timer)
       }
+      activity({ phase: '正在核对文件变更', preview: '' })
+      return await finish(true, report)
     }
     const child = spawn(
       command,
@@ -236,18 +306,14 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       } catch {}
     })
     let ticks = 0
-    const timer = setInterval(() => {
-      try {
-        if (!core.tx(() => core.tick(id))) return
-      } catch {}
-      cancelled = true
+    const timer = monitor(() => {
       if (!child.pid) return
       try {
         if (process.platform === 'win32')
           execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
         else process.kill(-child.pid, ++ticks > 4 ? 'SIGKILL' : 'SIGTERM')
       } catch {}
-    }, 1500)
+    })
     let code
     try {
       code = await new Promise<number | null>((resolve, reject) => {
@@ -258,36 +324,21 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       clearInterval(timer)
     }
     activity({ phase: '正在核对文件变更' })
-    return core.tx(() => {
-      const task = core.task(id)
-      core.event(task, name + ' exit ' + code + ', completed items ' + count)
-      if (cancelled || task.cancelRequested)
-        return core.finish(id, 'cancelled', undefined, 'Check for surviving processes and partial edits.')
-      if (code !== 0 || resultError) {
-        failure =
-          name +
-          ' 执行失败' +
-          (code !== 0 ? '（退出码 ' + code + '）' : '，CLI 返回了错误') +
-          '。请核对工作树中的部分改动。'
-        throw Error(failure)
-      }
-      failure = name + ' 未返回可核对的完整修复报告。请查看修复差异，核对实际文件改动。'
-      const report = codex ? JSON.parse(readFileSync(output, 'utf8')) : (structured ?? textReport)
-      return core.finish(id, 'succeeded', report)
-    })
-  } catch {
+    const exit = name + ' exit ' + code + ', completed items ' + count
+    if (stopping || code !== 0 || resultError) {
+      failure =
+        name +
+        ' 执行失败' +
+        (code !== 0 ? '（退出码 ' + code + '）' : '，CLI 返回了错误') +
+        '。请核对工作树中的部分改动。'
+      return finish(false, undefined, exit)
+    }
+    failure = name + ' 未返回可核对的完整修复报告。请查看修复差异，核对实际文件改动。'
+    const report = codex ? JSON.parse(readFileSync(output, 'utf8')) : (structured ?? textReport)
+    return await finish(true, report, exit)
+  } catch (error) {
     session?.dispose()
-    if (cancelled)
-      return core.tx(() =>
-        core.finish(id, 'cancelled', undefined, 'Check for surviving processes and partial edits.'),
-      )
-    return core.tx(() =>
-      core.finish(
-        id,
-        'failed',
-        undefined,
-        failure ?? 'Runner or report failed. Check CLI authentication, permissions, result and edits.',
-      ),
-    )
+    if (busy(error)) throw Error('审查数据库持续繁忙，无法保存结果。请先核对工作树和任务状态。')
+    return finish(false)
   }
 }

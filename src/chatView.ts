@@ -1,6 +1,6 @@
 import type { Task } from './model'
 import { reportMessage, displayModel } from './providers'
-import { zh } from './labels'
+import { legacyHeartbeatFailure, repairStatus, zh } from './labels'
 
 // Old tasks only persist progress as text. Collapse command chatter for them too.
 export function repairTurn(t: Task, available?: Map<string, number>, findings?: Set<string>) {
@@ -89,7 +89,14 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
         : '范围外'
       : '',
   }))
-  const warnings = t.warnings.filter((w) => !w.startsWith('Unverified attribution.')).map(zh)
+  const legacy = legacyHeartbeatFailure(t)
+  const warnings = t.warnings
+    .filter((w) => !w.startsWith('Unverified attribution.'))
+    .map((w) =>
+      legacy && w === 'Check for surviving processes and partial edits.'
+        ? '旧版插件更新任务心跳失败，停止了修复。未记录具体原因，请核对工作树中的改动。'
+        : zh(w),
+    )
   return {
     id: t.id,
     time: t.events[0]?.at,
@@ -108,8 +115,8 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     eligible: t.report
       ? t.payload.comments.filter((c) => available?.get(c.id) === c.revision).map((c) => c.id)
       : [],
-    state: t.state,
-    label: t.state === 'succeeded' ? '待验收' : zh(t.state),
+    state: legacy ? 'failed' : t.state,
+    label: t.state === 'succeeded' ? '待验收' : repairStatus(t),
     issues,
     files,
     warnings,

@@ -28,6 +28,12 @@ function controls() {
   el('#clear').disabled = busy || (!source && !turns.childElementCount)
   el('#detach').disabled = busy || !source
 }
+function toBottom() {
+  main.scrollTop = main.scrollHeight
+  requestAnimationFrame(() => {
+    main.scrollTop = main.scrollHeight
+  })
+}
 function status(message) {
   if (!pending) {
     el('#start').hidden = true
@@ -45,6 +51,7 @@ function prepare(text, fromEditor) {
   busy = true
   controls()
   status('正在准备问题…')
+  toBottom()
 }
 function question(text, selection) {
   const article = node('article', 'mine')
@@ -119,6 +126,7 @@ window.addEventListener('message', ({ data: m }) => {
       break
     case 'preview':
       if (source) showPreview(el('#preview'), m.preview)
+      if (busy) toBottom()
       break
     case 'detach':
     case 'clear':
@@ -150,7 +158,7 @@ window.addEventListener('message', ({ data: m }) => {
       }
       el('#start').hidden = !!m.turns.length
       controls()
-      main.scrollTop = main.scrollHeight
+      toBottom()
       break
     case 'pending':
       if (m.inline) {
@@ -162,7 +170,7 @@ window.addEventListener('message', ({ data: m }) => {
       if (!inline) input.value = ''
       question(m.text, m.source)
       status('正在分析选区…')
-      main.scrollTop = main.scrollHeight
+      toBottom()
       break
     case 'progress':
       status(m.message)

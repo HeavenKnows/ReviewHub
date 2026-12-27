@@ -1,10 +1,11 @@
 import path from 'node:path'
-import { zh, fileDescription } from './labels'
+import { zh, fileDescription, repairStatus } from './labels'
 import { exclusionFilter, extensionLabel } from './exclusions'
 import { dispatchable } from './followUp'
 import { last as latest, removableScope, type Review, type Task, type Comment } from './model'
 
-type Queue = ReadonlyMap<string, { label: string }>
+import { acceptanceLabel } from './acceptance'
+type Queue = ReadonlyMap<string, { label: string; task: Task }>
 
 export type Item = {
   kind: string
@@ -58,8 +59,12 @@ function scopeGroup(r: Review) {
     ? '已排除 ' +
       (r.excludedCount ?? 0) +
       ' 个文件 · ' +
-      [...rules.extensions.map(extensionLabel), ...rules.directories.map((p) => p + '/')].join('、')
-    : '按类型或目录'
+      [
+        ...rules.extensions.map(extensionLabel),
+        ...rules.directories.map((p) => p + '/'),
+        ...(rules.files ?? []),
+      ].join('、')
+    : '按类型、目录或文件'
   const filters =
     r.status === 'active' || rules
       ? [
@@ -197,7 +202,7 @@ function fileGroup(r: Review) {
   )
 }
 
-function taskGroup(tasks: Task[]) {
+function taskGroup(tasks: Task[], label: (task: Task) => string) {
   return group(
     '任务',
     'tasklist',
@@ -220,7 +225,7 @@ function taskGroup(tasks: Task[]) {
               : t.state === 'queued'
                 ? 'clock'
                 : 'warning',
-          { id: t.id, detail: t.state === 'succeeded' ? '待验收' : zh(t.state), action: 'status' },
+          { id: t.id, detail: label(t), action: 'status' },
         ),
       ),
   )
@@ -251,12 +256,15 @@ export class ReviewTree {
     if (queue.size) this.comments.detail = queue.size + ' 条待核对'
     if (r.status === 'active') this.comments.viewKind = 'commentsGroup'
     const model = (kind: string) => settings.find((row) => row.kind === kind)?.detail
+    const comments = new Map(r.comments.map((c) => [c.id, c]))
+    const taskLabel = (task: Task) =>
+      task.report ? acceptanceLabel(task, comments, queue) : repairStatus(task)
     const status = tasks.some((t) => t.state === 'running')
       ? '执行中'
       : tasks.some((t) => t.state === 'queued')
         ? '排队中'
         : tasks.length
-          ? '最近一轮 · ' + zh(tasks.at(-1)!.state)
+          ? '最近一轮 · ' + taskLabel(tasks.at(-1)!)
           : undefined
     this.rows = [
       ...settings.filter((row) => row.kind !== 'ai' && row.kind !== 'questionAI'),
@@ -285,7 +293,7 @@ export class ReviewTree {
       ...overrideGroup(r),
       files,
       this.comments,
-      taskGroup(tasks),
+      taskGroup(tasks, taskLabel),
     ]
     for (const row of this.rows) if (row !== files) this.index(row)
   }

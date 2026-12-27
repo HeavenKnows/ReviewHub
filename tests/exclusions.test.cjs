@@ -99,3 +99,14 @@ test('AI inspection honors exclusions beyond the starting scope and invalidates 
   assert.equal(rpc('comments', r.id)[0].anchors[0].path, 'tsconfig.json')
   assert.equal(create(r.scopes).exclusions, undefined)
 })
+
+test('Single file exclusions distinguish identical basenames and can be restored', (t) => {
+  const { create, rpc, write, change } = sample(t)
+  write('src/main.ts', 'unchanged')
+  const r = create([{ kind: 'repository' }])
+  const x = change(r, { ...rules(), files: ['src/main.ts'] })
+  assert.ok(paths(x).includes('main.ts'))
+  assert.ok(!paths(x).includes('src/main.ts'))
+  assert.equal(rpc('exclusionOptions', r.id).files.find((f) => f.value === 'src/main.ts').count, 1)
+  assert.ok(paths(change(x, rules())).includes('src/main.ts'))
+})

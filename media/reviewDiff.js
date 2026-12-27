@@ -23,12 +23,13 @@ let painters,
   drag,
   selected,
   box,
-  sending = false,
+  sequence = 0,
   cursor,
   anchorLine,
   caretCell
 const positions = new Map()
 const drafts = new Map()
+const pendingWrites = new Map()
 const post = (type, extra = {}) => {
   if (page) api.postMessage({ id: page.id, type, ...extra })
 }
@@ -53,7 +54,45 @@ function notice(text) {
   el('notice').hidden = !text
   el('notice').textContent = text || ''
 }
+function inspection(data) {
+  const panel = el('inspection')
+  panel.hidden = !data
+  panel.replaceChildren()
+  if (!data) return
+  const actions = node('div', 'actions')
+  actions.append(
+    node('strong', '', data.label + ' · ' + data.position + ' / ' + data.total),
+    node('span', 'origin', data.location),
+  )
+  function add(label, command) {
+    const b = button(label, () => {
+      for (const item of actions.querySelectorAll('button')) item.disabled = true
+      post('inspect', { command })
+    })
+    b.className = command === 'resolveNext' ? 'primary' : ''
+    actions.append(b)
+  }
+  if (data.total > 1) {
+    add('上一条', 'previousFix')
+    add('跳过', 'nextFix')
+  }
+  add('继续修复', 'follow')
+  add(data.total > 1 ? '通过并下一条' : '通过验收', 'resolveNext')
+  const detail = node('div', 'detail')
+  for (const [label, text] of [
+    ['原评论', data.comment],
+    ['补充', data.instruction],
+    ['AI 回复', data.report],
+    ['注意', data.warning],
+  ]) {
+    if (!text) continue
+    detail.append(node('strong', '', label), node('span', '', text))
+  }
+  panel.append(actions, detail)
+}
 function state(previous) {
+  if (!previous || JSON.stringify(page.inspection) !== JSON.stringify(previous.inspection))
+    inspection(page.inspection)
   const mark = el('mark')
   mark.hidden =
     page.outsideBranch || (page.source && !page.stale) || page.task || (!page.stale && !page.writable)
@@ -265,16 +304,28 @@ function discuss(cell) {
     field.focus({ preventScroll: true })
   }
   function submit(immediate) {
-    if (!field.value.trim() || sending) return
-    sending = true
-    field.disabled = true
-    for (const b of card.querySelectorAll('button')) b.disabled = true
-    const action = immediate ? fix : save
-    action.dataset.label = action.textContent
-    action.textContent = immediate ? '正在提交修复…' : kind === 'ask' ? '正在发送…' : '正在保存…'
-    drafts.set(key, field.value)
-    box.sent = key
+    if (!field.value.trim() || !card.isConnected) return
+    const requestId = ++sequence
+    const text = field.value
+    const range = { side, first, last }
+    drafts.delete(key)
+    pendingWrites.set(requestId, {
+      key,
+      text,
+      file: page.file,
+      restore() {
+        if (box || drag || !cell.isConnected || !page.writable) return
+        selected = range
+        paint()
+        box = card
+        cell.closest('.row').after(card)
+        field.focus({ preventScroll: true })
+      },
+    })
+    closeBox()
+    main.focus({ preventScroll: true })
     post(kind, {
+      requestId,
       side,
       first,
       last,
@@ -321,7 +372,7 @@ function cell(side, n, changed) {
   const add = button('+', () => {})
   add.className = 'plus'
   add.onclick = (e) => {
-    if ((!e.detail || old || !page.writable) && !sending && !add.hidden) {
+    if ((!e.detail || old || !page.writable) && !add.hidden) {
       closeBox()
       selected = { side, first: n, last: n }
       paint()
@@ -329,7 +380,7 @@ function cell(side, n, changed) {
     }
   }
   add.onpointerdown = (e) => {
-    if (old || !page.writable || e.button !== 0 || sending) return
+    if (old || !page.writable || e.button !== 0) return
     e.preventDefault()
     closeBox()
     move(n, false, false)
@@ -350,7 +401,6 @@ function cell(side, n, changed) {
   if (painters[side]) painters[side](code, n)
   else code.textContent = texts[side][n] ?? ''
   code.onclick = (e) => {
-    if (sending) return
     closeBox()
     if (old) return
     move(n, false, false)
@@ -379,8 +429,10 @@ window.addEventListener('pointercancel', () => {
 })
 function row(a, b, changed) {
   const r = node('div', 'row')
-  if ((!unified && !page.source) || b === null) r.append(cell('before', a, changed))
-  if ((!unified && !page.source) || b !== null) r.append(cell('after', b, changed))
+  if ((!unified && !page.source && page.before && page.after) || b === null)
+    r.append(cell('before', a, changed))
+  if ((!unified && !page.source && page.before && page.after) || b !== null)
+    r.append(cell('after', b, changed))
   return r
 }
 function segment(parent, a, b, count, oldCount, changed) {
@@ -477,7 +529,11 @@ function render() {
   visible.before.clear()
   visible.after.clear()
   const fragment = document.createDocumentFragment()
-  main.classList.toggle('unified', unified || !!page.source)
+  const oneSided = !page.source && (!page.before || !page.after)
+  const single = unified || page.source || oneSided
+  main.classList.toggle('unified', !!single)
+  main.classList.toggle('one-sided', !!oneSided)
+  el('layout').hidden = !!(page.source || oneSided)
   el('layout').textContent = unified ? '双栏' : '单栏'
   const removed = page.hunks.reduce((sum, h) => sum + h.oldCount, 0)
   const added = page.hunks.reduce((sum, h) => sum + h.count, 0)
@@ -491,8 +547,8 @@ function render() {
   const right = node('span', 'target', '目标  +' + added + (version ? ' · ' + version : ''))
   el('columns').replaceChildren(
     ...(page.source
-      ? [node('span', '', '工作树源码 · ' + (page.writable ? '可评论' : '只读'))]
-      : unified
+      ? [node('span', '', '源码预览 · 只读' + (page.writable ? ' · 可评论' : ''))]
+      : single
         ? [node('span', '', '原始  −' + removed + '    目标  +' + added)]
         : [left, right]),
   )
@@ -536,7 +592,7 @@ function historyAction(forward, e) {
   if (!page || !(forward ? page.canForward : page.canBack)) return
   e.preventDefault()
   e.stopPropagation()
-  if (!sending && !drag) post(forward ? 'forward' : 'back')
+  if (!drag) post(forward ? 'forward' : 'back')
 }
 // Mouse drivers may emit XButton1/2, BrowserBack/Forward, or Alt+Left/Right.
 let historyButton
@@ -569,20 +625,19 @@ el('layout').onclick = () => {
 }
 el('prevFile').onclick = () => post('file', { direction: -1 })
 el('nextFile').onclick = () => post('file', { direction: 1 })
-el('locate').onclick = () => post('locate')
 el('original').onclick = () => post('toggleOriginal')
-el('open').onclick = () => post('open', cursor)
+el('open').onclick = () => post('open', { ...cursor, editor: true })
 window.addEventListener('keydown', (e) => {
   if (!page || e.isComposing) return
   if (e.key === 'BrowserBack' || (e.altKey && e.key === 'ArrowLeft')) return historyAction(false, e)
   if (e.key === 'BrowserForward' || (e.altKey && e.key === 'ArrowRight')) return historyAction(true, e)
   if (page.outsideBranch && !box) return
-  if (e.key === 'Escape' && !sending) {
+  if (e.key === 'Escape') {
     closeBox()
     main.focus()
     return
   }
-  if (e.target.tagName === 'TEXTAREA' || sending || drag) return
+  if (e.target.tagName === 'TEXTAREA' || drag) return
   if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     e.preventDefault()
     move(cursor.first + (e.key === 'ArrowDown' ? 1 : -1), e.shiftKey)
@@ -637,14 +692,11 @@ function display(m) {
   el('forward').hidden = !page.canForward
   el('original').hidden = !page.repairView
   el('original').textContent = page.repairView === 'original' ? '返回修复版' : '查看原版'
-  el('open').textContent = page.source ? '在编辑器打开' : '源码'
   el('open').disabled = !page.after
-  el('locate').hidden = !!page.external
   // Unchanged lines only have a target cell in unified mode.
   if (page.historical && page.line) unified = false
   hunk = 0
   drag = undefined
-  sending = false
   notice('')
   texts = {}
   painters = {}
@@ -684,6 +736,16 @@ window.addEventListener('message', ({ data: m }) => {
     }
     return
   }
+  if (m.requestId && (m.type === 'done' || m.type === 'error')) {
+    const pending = pendingWrites.get(m.requestId)
+    pendingWrites.delete(m.requestId)
+    if (pending && m.type === 'error') {
+      if (!drafts.has(pending.key)) drafts.set(pending.key, pending.text)
+      notice(pending.file + ' · ' + m.message + ' · 输入已保留')
+      if (m.id === page?.id) pending.restore()
+    }
+    return
+  }
   if (!page || m.id !== page.id) return
   if (m.type === 'state') {
     if (
@@ -691,7 +753,6 @@ window.addEventListener('message', ({ data: m }) => {
       m.refreshable &&
       (!page.stale || page.outsideBranch) &&
       (!box || !box.querySelector('textarea')?.value) &&
-      !sending &&
       !drag
     ) {
       post('refresh', { automatic: true, line: cursor.first + 1 })
@@ -699,7 +760,6 @@ window.addEventListener('message', ({ data: m }) => {
     const changed =
       selected &&
       box &&
-      !sending &&
       !box.querySelector('textarea')?.value &&
       JSON.stringify(matching(selected.side, selected.first)) !==
         JSON.stringify(
@@ -720,24 +780,10 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (m.type === 'error' || (m.type === 'done' && ['mark', 'refresh'].includes(m.action)))
     el('mark').disabled = false
-  if (m.type === 'error') {
-    notice(m.message)
-    sending = false
-    const field = box?.querySelector('textarea')
-    if (field) {
-      field.disabled = false
-      for (const b of box.querySelectorAll('button')) {
-        b.disabled = false
-        if (b.dataset.label) b.textContent = b.dataset.label
-      }
-      field.focus({ preventScroll: true })
-    }
+  if (m.type === 'error' || (m.type === 'done' && m.action === 'inspect')) {
+    for (const item of el('inspection').querySelectorAll('button')) item.disabled = false
   }
-  if (m.type === 'done' && ['comment', 'reply', 'ask', 'edit', 'resolve', 'reopen'].includes(m.action)) {
-    sending = false
-    if (box?.sent) drafts.delete(box.sent)
-    closeBox()
-  }
+  if (m.type === 'error') notice(m.message)
 })
 el('retry').onclick = requestDiff
 requestDiff()

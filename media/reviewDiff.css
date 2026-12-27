@@ -36,6 +36,43 @@ body.vscode-high-contrast-light {
 [hidden] {
   display: none !important;
 }
+#inspection {
+  background: var(--vscode-sideBar-background, var(--bg));
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px 9px;
+  overflow: auto;
+  max-height: 35vh;
+}
+#inspection .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#inspection .origin {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+#inspection .primary {
+  background: var(--vscode-button-background, #0876bb);
+  color: var(--vscode-button-foreground, white);
+}
+#inspection .detail {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  line-height: 1.5;
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#inspection .detail strong {
+  color: var(--accent);
+}
 body {
   margin: 0;
   padding: 0;
@@ -211,6 +248,11 @@ main {
 .unified .row,
 .unified #columns {
   grid-template-columns: 100%;
+}
+.one-sided .row {
+  display: block;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto max(20px, calc(var(--vscode-editor-font-size, 13px) * 1.55));
 }
 .cell {
   display: flex;

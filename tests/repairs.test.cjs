@@ -139,6 +139,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(n===3)process.exit(1)
  const raw=p.input[0].text
  if(n>1)assert.ok(!raw.includes('Previous turns of this review'))
+ assert.equal(raw.includes('review-style'),n===1)
+ assert.equal(raw.includes('沿用当前会话'),n>1)
  const task=JSON.parse(raw.split('## Task JSON')[1].split('\\nThis is an automated run')[0])
  const item=task.comments[0]
  notify('item/reasoning/summaryTextDelta',{delta:'PRIVATE'})
@@ -156,7 +158,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       { mode: 0o700 },
     )
     const worker = new RepairWorker()
-    const ai = { provider: 'codex', model: 'fake', effort: 'medium' }
+    const ai = { provider: 'codex', model: 'fake', effort: 'medium', skills: 'review-style' }
     async function submit(review, model = ai.model) {
       const c = f.comment(review)
       const task = f.rpc('enqueue', review.id, { mode: 'codex', ids: [c.id], ai: { ...ai, model } })

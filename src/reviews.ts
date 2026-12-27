@@ -124,13 +124,54 @@ export class Reviews extends Store {
     }
     return checkout(r).root
   }
-  live(r: Review, reason: string) {
+  // Read the worktree without holding SQLite's writer lock. Keep only content
+  // missing from the immutable current snapshot, then merge into a freshly read review.
+  prepareLive(id: string, reason: string) {
+    const initial = this.review(id)
+    const known = new Set(
+      Object.values(this.cachedSnapshot(initial.current).files)
+        .filter((f) => !f.skip)
+        .map((f) => f.hash),
+    )
+    const additions = new Map<string, string>()
+    let base: Snapshot | undefined
+    const captured = this.live(
+      initial,
+      reason,
+      (hash, text) => {
+        if (!known.has(hash)) additions.set(hash, text)
+      },
+      (snapshot) => {
+        base = snapshot
+        return initial.base
+      },
+    )
+    return (latest: Review) => {
+      if (
+        latest.current !== initial.current ||
+        latest.base !== initial.base ||
+        JSON.stringify(latest.scopes) !== JSON.stringify(initial.scopes) ||
+        this.sourceRoot(latest) !== checkout(initial).root
+      )
+        return this.live(latest, reason)
+      for (const [h, text] of additions) this.put(h, text)
+      if (base) latest.base = this.saveSnapshot(base)
+      latest.submodules = initial.submodules
+      return captured
+    }
+  }
+  live(
+    r: Review,
+    reason: string,
+    put: git.Put = this.put,
+    saveBase: (s: Snapshot) => string = (s) => this.saveSnapshot(s),
+  ) {
     this.verify(r)
     const root = this.sourceRoot(r)
     const s = git.disk(
       root,
       reason,
-      this.put,
+      put,
       explicit(r),
       undefined,
       r.branch?.checkout ? r.scopes[0].base : undefined,
@@ -138,10 +179,10 @@ export class Reviews extends Store {
     check(s.complete, 'Incomplete snapshot. Files changed during capture. Retry.')
     if (r.submodules || Object.values(s.files).some((e) => e.mode === '160000')) {
       const base = this.snap(r.base)
-      const { modules, grew } = expandSubmodules(root, base, s, r.scopes, true, this.put)
+      const { modules, grew } = expandSubmodules(root, base, s, r.scopes, true, put)
       if (!r.readOnly || r.branch?.checkout) {
         r.submodules = modules
-        if (grew) r.base = this.saveSnapshot({ ...base, id: uid() })
+        if (grew) r.base = saveBase({ ...base, id: uid() })
       }
     }
     if (r.branch?.checkout) this.sourceRoot(r)
@@ -303,6 +344,7 @@ export class Reviews extends Store {
       const prev = r.reviewed[path]
       r.files.push({
         ...file,
+        contentHash: s.files[path]?.hash,
         progress: !prev
           ? 'unreviewed'
           : prev.hash === fingerprint(s.files[path])
@@ -488,7 +530,21 @@ export class Reviews extends Store {
     if (operation === 'reviewed' || operation === 'unreviewed') {
       const paths: unknown[] = args.paths ?? [args.path]
       check(Array.isArray(paths) && paths.length, '请选择审查文件。')
-      check(args.snapshot === r.current, 'File list changed. Refresh first.')
+      if (args.snapshot !== r.current) {
+        check(
+          args.base === r.base && typeof args.snapshot === 'string',
+          'File list changed. Refresh first.',
+        )
+        const previous = this.cachedSnapshot(args.snapshot)
+        const current = this.cachedSnapshot(r.current)
+        check(
+          paths.every((value) => {
+            const p = relativePath.parse(value)
+            return fingerprint(previous.files[p]) === fingerprint(current.files[p])
+          }),
+          'File list changed. Refresh first.',
+        )
+      }
       const files = new Map(r.files.map((file) => [file.path, file]))
       const snapshot = operation === 'reviewed' ? this.cachedSnapshot(r.current) : undefined
       const root = snapshot && (!r.readOnly || r.branch?.checkout) ? this.sourceRoot(r) : undefined

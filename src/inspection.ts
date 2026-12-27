@@ -49,7 +49,7 @@ export function inspectionPrompt(guide: Guidance, parts: Part[]) {
     '选中的文件和本批片段是审查起点。可以沿调用链、接口、实现和测试查阅整个项目，在本批和原审查范围之外的相关源码上直接标注问题。',
     ...(guide.exclusions
       ? [
-          '以下文件只可作为关联上下文，不要审查或标注问题。extensions 为不区分大小写的末尾扩展名，空字符串表示无扩展名，directories 为项目相对目录及其所有子目录。规则数据：' +
+          '以下文件只可作为关联上下文，不要审查或标注问题。extensions 为不区分大小写的末尾扩展名，空字符串表示无扩展名，directories 为项目相对目录及其所有子目录，files 为精确匹配的项目相对文件路径。排除规则如下。' +
             JSON.stringify(guide.exclusions),
         ]
       : []),

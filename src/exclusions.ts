@@ -8,21 +8,25 @@ const rules = z.strictObject({
     z.string().refine((s) => !s || (s.startsWith('.') && !s.includes('/') && extension('x' + s) === s)),
   ),
   directories: z.array(relativePath),
+  files: z.array(relativePath).optional(),
 })
 export type Exclusions = z.infer<typeof rules>
 export function normalizeExclusions(input: unknown) {
   const parsed = rules.parse(input)
-  if (!parsed.extensions.length && !parsed.directories.length) return undefined
+  if (!parsed.extensions.length && !parsed.directories.length && !parsed.files?.length) return undefined
   return {
     extensions: [...new Set(parsed.extensions)].sort(),
     directories: [...new Set(parsed.directories)].sort(),
+    ...(parsed.files?.length ? { files: [...new Set(parsed.files)].sort() } : {}),
   }
 }
 
 export function exclusionFilter(rules?: Exclusions) {
   const types = new Set(rules?.extensions)
   const dirs = new Set(rules?.directories)
+  const files = new Set(rules?.files)
   return (p: string, directory = false) => {
+    if (!directory && files.has(p)) return true
     if (!directory && types.size && types.has(extension(p))) return true
     if (!dirs.size) return false
     if (directory && dirs.has(p)) return true
@@ -36,10 +40,12 @@ export function exclusionChoices(
   selected?: Exclusions,
   missingModules: string[] = [],
 ) {
+  const files = new Map<string, number>()
   const types = new Map<string, number>()
   const dirs = new Map<string, number>()
   for (const directory of missingModules) dirs.set(directory, 0)
   for (const { path: p } of paths) {
+    files.set(p, 1)
     const suffix = extension(p)
     types.set(suffix, (types.get(suffix) ?? 0) + 1)
     for (let i = p.indexOf('/'); i >= 0; i = p.indexOf('/', i + 1)) {
@@ -57,6 +63,7 @@ export function exclusionChoices(
   return {
     extensions: options(types, selected?.extensions),
     directories: options(dirs, selected?.directories),
+    files: options(files, selected?.files),
   }
 }
 export const extensionLabel = (value: string) => (value ? '*' + value : '无扩展名')

@@ -3,7 +3,7 @@ import { BranchUnavailable } from './reviews'
 import type { CodexSession } from './codexSession'
 import { preview } from './sourcePreview'
 import { run } from './runner'
-import { check, followUpSchema } from './model'
+import { check, checkout, followUpSchema } from './model'
 import {
   branchRefs,
   branchStart,
@@ -132,6 +132,22 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         return true
       case 'refresh':
         if (q.includeSources === true) {
+          // Watchers in another window may be monitoring the same worktree.
+          // Defer only automated refreshes. Manual refresh and the repair's own snapshots still run.
+          if (q.automatic === true) {
+            const worktreeId = checkout(core.review(id)).worktreeId
+            if (
+              core
+                .writers()
+                .some(
+                  (task) =>
+                    task.state === 'running' &&
+                    task.mode !== 'manual' &&
+                    task.payload.worktreeId === worktreeId,
+                )
+            )
+              return null
+          }
           try {
             core.change(id, q.op, q)
           } catch (error) {

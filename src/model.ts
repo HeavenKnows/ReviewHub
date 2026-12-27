@@ -196,6 +196,7 @@ export type Review = {
   current: string
   readOnly: boolean
   files: (Change & {
+    contentHash?: string
     progress: string
     skip?: string
     size?: { lines: number } | { added: number; removed: number }

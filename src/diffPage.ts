@@ -15,12 +15,11 @@ type Selection = { side: 'before' | 'after'; first: number; last: number }
 export type DiffMessage =
   | { type: 'back' }
   | { type: 'forward' }
-  | { type: 'locate' }
   | { type: 'refresh'; automatic?: boolean; line?: number }
   | { type: 'toggleOriginal' }
   | { type: 'mark' }
   | { type: 'file'; direction: number }
-  | (Selection & { type: 'open'; column: number })
+  | (Selection & { type: 'open'; column: number; editor?: boolean })
   | (Selection & { type: 'definition'; column: number })
   | (Selection & { type: 'ask'; body: string })
   | (Selection & {
@@ -38,6 +37,7 @@ export type DiffMessage =
 export class DiffPage {
   readonly reviewId: string
   private readonly version: string
+  private readonly base: string
   private readonly hashes: { before: string; after: string }
 
   constructor(
@@ -49,11 +49,25 @@ export class DiffPage {
   ) {
     this.reviewId = review.id
     this.version = review.current
+    this.base = review.base
     this.hashes = { before: hash(data.before), after: hash(data.after) }
   }
 
   private path(side: 'before' | 'after') {
     return side === 'before' ? this.data.originalPath : this.file
+  }
+
+  private current(r: Review, file = r.files.find((f) => f.path === this.file)) {
+    return (
+      r.current === this.version ||
+      !!(
+        this.base === r.base &&
+        file &&
+        !file.skip &&
+        file.contentHash === this.hashes.after &&
+        (this.source || (file.from ?? file.path) === this.data.originalPath)
+      )
+    )
   }
 
   details(r: Review) {
@@ -90,7 +104,7 @@ export class DiffPage {
             },
           ]
         })
-    const stale = !this.comparisonOnly && (r.current !== this.version || (!file && !this.source))
+    const stale = !this.comparisonOnly && (!this.current(r, file) || (!file && !this.source))
     const writable = !stale && !this.comparisonOnly && r.status === 'active'
     return {
       comments,
@@ -105,7 +119,7 @@ export class DiffPage {
   }
 
   action(m: DiffMessage, r: Review) {
-    const current = !this.comparisonOnly && r.current === this.version
+    const current = !this.comparisonOnly && this.current(r)
     if (m.type === 'refresh')
       return {
         type: 'refresh',
@@ -116,7 +130,7 @@ export class DiffPage {
       check(this.data.repairView, '当前差异没有修复前版本。')
       return { type: 'toggleOriginal', original: this.data.repairView === 'repaired' } as const
     }
-    if (m.type === 'back' || m.type === 'forward' || m.type === 'locate') return { type: m.type } as const
+    if (m.type === 'back' || m.type === 'forward') return { type: m.type } as const
     if (m.type === 'file') return { type: m.type, direction: m.direction === -1 ? -1 : 1 } as const
     if (m.type === 'mark') {
       check(current, '审查已变化，请刷新。')
@@ -158,6 +172,7 @@ export class DiffPage {
         first,
         column,
         definition: m.type === 'definition',
+        editor: m.type === 'open' && m.editor === true,
       } as const
     }
     check(current && r.status === 'active', '审查已变化，请刷新。')

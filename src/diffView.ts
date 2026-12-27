@@ -4,7 +4,20 @@ import type { Review } from './model'
 import { zh } from './labels'
 import type { DiffPage, DiffMessage } from './diffPage'
 
+export type Inspection = () =>
+  | {
+      position: number
+      total: number
+      label: string
+      location: string
+      comment: string
+      instruction?: string
+      report?: string
+      warning?: string
+    }
+  | undefined
 type Page = {
+  inspection?: Inspection
   id: string
   title: string
   external?: boolean
@@ -12,7 +25,7 @@ type Page = {
   review: Review
   line?: number
   historical?: boolean
-  handle: (message: DiffMessage) => Promise<void>
+  handle: (message: DiffMessage | { type: 'inspect'; command: string }) => Promise<void>
 }
 
 export class DiffView {
@@ -55,7 +68,12 @@ export class DiffView {
     if (!page || page.diff.reviewId !== r.id) return
     page.review = r
     if (this.ready)
-      void this.panel?.webview.postMessage({ type: 'state', id: page.id, ...page.diff.details(r) })
+      void this.panel?.webview.postMessage({
+        type: 'state',
+        id: page.id,
+        inspection: page.inspection?.(),
+        ...page.diff.details(r),
+      })
   }
   private send(restore = false) {
     if (!this.page || !this.ready) return
@@ -72,6 +90,7 @@ export class DiffView {
       line,
       historical,
       task: diff.comparisonOnly,
+      inspection: this.page.inspection?.(),
       ...diff.data,
       ...diff.details(review),
     })
@@ -81,7 +100,10 @@ export class DiffView {
     if (
       this.page &&
       !background &&
-      (page.diff.source || this.page.diff.source || this.page.diff.file !== page.diff.file)
+      (page.diff.source ||
+        this.page.diff.source ||
+        !!page.inspection !== !!this.page.inspection ||
+        this.page.diff.file !== page.diff.file)
     ) {
       this.history.push(this.page)
       this.future = []
@@ -121,11 +143,13 @@ export class DiffView {
       if (!page || page.id !== m.id) return
       try {
         await page.handle(m)
-        if (this.page === page) void web.postMessage({ type: 'done', id: m.id, action: m.type })
+        if (this.page === page || m.requestId)
+          void web.postMessage({ type: 'done', id: m.id, action: m.type, requestId: m.requestId })
       } catch (e) {
-        if (this.page === page)
+        if (this.page === page || m.requestId)
           void web.postMessage({
             type: 'error',
+            requestId: m.requestId,
             id: m.id,
             message: e instanceof Error ? zh(e.message) : '操作失败',
           })
@@ -149,9 +173,10 @@ export class DiffView {
       <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="forward" title="前进到下一位置 (Alt+→)" hidden>前进 →</button><span id="file"></span></div>
       <div class="tools">
         <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
-        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="locate" title="在仓库文件中定位">定位</button><button id="open" title="打开工作树代码，Ctrl 或 Cmd 加单击可跳到定义">源码</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
+        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="open" title="在编辑器中打开当前工作树文件并定位到对应行">在编辑器打开</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
       </div>
     </header>
+    <section id="inspection" hidden aria-label="修复验收"></section>
     <div id="loading" role="status"><span>正在加载差异…</span><button id="retry" hidden>重试</button></div>
     <div id="notice" role="status" hidden></div>
     <main tabindex="0"><div id="columns"></div><div id="rows"></div></main>

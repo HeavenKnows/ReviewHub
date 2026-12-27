@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import type { Task, Review, FollowUp } from './model'
 import type { Activity } from './codexSession'
 import { repairTurn } from './chatView'
-import { acceptanceQueue } from './acceptance'
+import { acceptanceQueue, acceptanceLabel } from './acceptance'
 import { zh } from './labels'
 
 type Actions = {
@@ -224,11 +224,7 @@ export class FixChat implements v.Disposable {
         )
           issue.label = queue.get(issue.id)!.label
       }
-      if (turn.issues.every((c) => c.label === '已解决')) turn.label = '已解决'
-      else if (!turn.eligible.length) turn.label = '历史记录'
-      else if (turn.eligible.some((id) => queue.get(id)?.label === '需重新验收')) turn.label = '需重新验收'
-      else if (turn.eligible.some((id) => queue.get(id)?.label === '需检查')) turn.label = '需检查'
-      else turn.label = '待验收'
+      turn.label = acceptanceLabel(task, comments, queue)
       return turn
     })
     for (const t of turns) if (t.end) this.live.delete(t.id)

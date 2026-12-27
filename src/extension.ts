@@ -77,7 +77,7 @@ export function activate(context: v.ExtensionContext) {
   context.subscriptions.push(worker, interactive)
   const chat = new FixChat(context, {
     review(taskId, commentId) {
-      if (queue.get(commentId)?.task.id === taskId) void command('comments', { id: commentId }).catch(fail)
+      if (queue.get(commentId)?.task.id === taskId) void inspectFix(commentId).catch(fail)
     },
     open(taskId, file) {
       const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
@@ -1184,6 +1184,7 @@ export function activate(context: v.ExtensionContext) {
     row: number,
     column: number,
     definition: boolean,
+    editor: boolean,
   ) {
     const id = review().id
     if (!sourceUri) await rpc('validate', { path: p })
@@ -1199,7 +1200,7 @@ export function activate(context: v.ExtensionContext) {
       else void win.showInformationMessage('工作树内容与审查版本不同，已打开附近行。')
     }
     const position = doc.validatePosition(new v.Position(line, column))
-    if (!definition) return showJump(page, doc.uri, new v.Range(position, position), !!sourceUri)
+    if (!definition) return showJump(page, doc.uri, new v.Range(position, position), editor || !!sourceUri)
     const locations = await cmd.executeCommand<(v.Location | v.LocationLink)[]>(
       'vscode.executeDefinitionProvider',
       doc.uri,
@@ -1263,6 +1264,7 @@ export function activate(context: v.ExtensionContext) {
     background?: DiffPage
     source?: { uri: v.Uri; text: string; external: boolean; writable: boolean }
     task?: Task
+    inspect?: { id: string; revision: number }
     line?: number
     sinceRepair?: boolean
     historical?: boolean
@@ -1303,25 +1305,58 @@ export function activate(context: v.ExtensionContext) {
       source ? !source.writable : !!task || !!mark || !!options.original,
       !!source,
     )
+    const inspection = options.inspect
+    function inspectState() {
+      if (!inspection || !task || r?.id !== current.id) return
+      const c = r.comments.find((c) => c.id === inspection.id)
+      const entry = queue.get(inspection.id)
+      if (!entry || entry.task.id !== task.id || !c || c.revision !== inspection.revision) return
+      const proof = entry.task.evidence?.[c.id]
+      const origin = task.payload.comments.find((item) => item.id === c.id)!
+      return {
+        position: entry.index + 1,
+        total: queue.size,
+        label: entry.label,
+        location: origin.path + ' · L' + (origin.range.startLine + 1),
+        comment: c.body,
+        instruction: task.payload.followUp?.text,
+        report: task.report?.comments.find((item) => item.commentId === c.id)?.report,
+        warning: proof?.stale ? '关联文件已变化，请核对最新代码。' : proof?.warning,
+      }
+    }
     diffView.show(
       codeColumn(),
       title,
       {
         diff: page,
+        inspection: inspection ? inspectState : undefined,
         external: source?.external,
         review: current,
         line,
         historical,
         async handle(message) {
           ensure(r?.id === page.reviewId, '审查已切换。')
+          if (message.type === 'inspect') {
+            ensure(inspection && inspectState(), '验收版本已变化，请重新打开。')
+            const c = r.comments.find((c) => c.id === inspection.id)!
+            if (message.command === 'follow') {
+              const text = await win.showInputBox({
+                title: '继续修复这条评论',
+                prompt: '说明还需要怎样调整，按 Enter 发送给修复模型。',
+              })
+              if (!text?.trim()) return
+              ensure(inspectState() && diffView.current(page), '验收版本已变化，请重新打开。')
+              return dispatch([c], false, { kind: 'thread', text: text.trim() })
+            }
+            ensure(['resolveNext', 'nextFix', 'previousFix'].includes(message.command), '未知验收操作。')
+            return acceptAction(message.command, c, true)
+          }
           const action = page.action(message, r)
           switch (action.type) {
             case 'back':
             case 'forward':
               diffRequest++
               return diffView.navigate(r, action.type === 'forward')
-            case 'locate':
-              return revealPath(p, true)
             case 'toggleOriginal':
               return diff(p, { original: action.original })
             case 'refresh':
@@ -1334,7 +1369,7 @@ export function activate(context: v.ExtensionContext) {
             case 'file': {
               const target = nextFile(task?.changes ?? r.files, p, action.direction)
               ensure(target, '没有其他可查看的文件。')
-              return diff(target, { task })
+              return diff(target, { task, inspect: options.inspect })
             }
             case 'mark': {
               ensure(reviewTree?.file(p), '文件已不在审查中。')
@@ -1366,6 +1401,7 @@ export function activate(context: v.ExtensionContext) {
                 action.first,
                 action.column,
                 action.definition,
+                action.editor,
               )
             case 'ask':
               return questions.show(
@@ -1881,7 +1917,22 @@ export function activate(context: v.ExtensionContext) {
     await cmd.executeCommand('setContext', 'reviewhub.canExtend', false)
     await showHome()
   }
-  async function acceptAction(k: string, c: Comment) {
+  async function inspectFix(id: string) {
+    const entry = queue.get(id)
+    const c = review().comments.find((c) => c.id === id)
+    ensure(entry && c, '这条评论没有待验收的修复。')
+    const task = entry.task
+    const links = task.evidence?.[id]?.links ?? []
+    const link = links.find((l) => l.local) ?? links[0]
+    if (!link) return command('comments', { id })
+    await diff(link.path, {
+      task,
+      inspect: { id, revision: c.revision },
+      line: link.added ? link.line : link.oldLine,
+      historical: !link.added,
+    })
+  }
+  async function acceptAction(k: string, c: Comment, inDiff = false) {
     const current = review(),
       entry = queue.get(c.id)
     ensure(entry, '这条评论没有待验收的修复。')
@@ -2009,6 +2060,7 @@ export function activate(context: v.ExtensionContext) {
     if (target === c.id) return
     for (const [thread, id] of threads)
       if (id === c.id) thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed
+    if (inDiff) return inspectFix(target)
     await command('comments', { id: target })
   }
   // Keep the native zero-comment template disposable until an actual submission.
@@ -2021,30 +2073,33 @@ export function activate(context: v.ExtensionContext) {
     const choices: ReturnType<typeof exclusionChoices> = await rpc('exclusionOptions', { id: current.id })
     type Pick = v.QuickPickItem & { group?: keyof Exclusions; value?: string }
     const items: Pick[] = []
-    for (const group of ['extensions', 'directories'] as const) {
+    for (const group of ['extensions', 'directories', 'files'] as const) {
       if (!choices[group].length) continue
       const types = group === 'extensions'
-      items.push({ label: types ? '文件类型' : '目录（含子目录）', kind: v.QuickPickItemKind.Separator })
+      items.push({
+        label: types ? '文件类型' : group === 'files' ? '单个文件' : '目录（含子目录）',
+        kind: v.QuickPickItemKind.Separator,
+      })
       for (const { value, count, picked } of choices[group]) {
         items.push({
           group,
           value,
           picked,
-          label: types ? extensionLabel(value) : value + '/',
-          description: count + ' 个文件',
+          label: types ? extensionLabel(value) : group === 'files' ? value : value + '/',
+          description: group === 'files' ? (count ? undefined : '当前不在范围内') : count + ' 个文件',
         })
       }
     }
     ensure(items.length, '当前审查范围内没有可排除的文件。')
     const picked = await win.showQuickPick(items, {
       title: '排除文件 · 仅本次审查',
-      placeHolder: '搜索后缀或项目相对目录，勾选排除，取消勾选恢复，Enter 保存',
+      placeHolder: '搜索后缀、目录或文件路径，勾选排除，取消勾选恢复，Enter 保存',
       canPickMany: true,
     })
     if (!picked) return
     const exclusions: Exclusions = { extensions: [], directories: [] }
     for (const item of picked)
-      if (item.group && item.value !== undefined) exclusions[item.group].push(item.value)
+      if (item.group && item.value !== undefined) (exclusions[item.group] ??= []).push(item.value)
     ensure(r?.id === current.id, '审查已切换。')
     const updated: Review = await rpc('setExclusions', {
       id: current.id,
@@ -2228,7 +2283,18 @@ export function activate(context: v.ExtensionContext) {
       return finishEdit(k, x)
     if (k === 'comment') return commentShortcut('compose')
     if (k === 'reanchor') return save(k)
-    if (['save', 'send', 'reply', 'replyFix'].includes(k)) return save(k, x)
+    if (['save', 'send', 'reply', 'replyFix'].includes(k)) {
+      if (!x?.thread || !x.text?.trim()) return save(k, x)
+      const thread: v.CommentThread = x.thread
+      const previous = thread.collapsibleState
+      thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed
+      try {
+        return await save(k, x)
+      } catch (error) {
+        if (r?.id === current.id) thread.collapsibleState = previous
+        throw error
+      }
+    }
     if (k === 'questionHistory' || (k === 'ask' && !canComment(active()?.document.uri))) {
       return questions.show(aiRoot(current), undefined, projectAI.forQuestions(current))
     }
@@ -2293,7 +2359,7 @@ export function activate(context: v.ExtensionContext) {
         '标记为已审前请先保存选中的文件。',
       )
       ensure(r?.id === current.id, '审查已切换。')
-      const updated = await rpc(k, { paths, snapshot: current.current })
+      const updated = await rpc(k, { paths, snapshot: current.current, base: current.base })
       if (r?.id === current.id) await reload(false, { review: updated, sources, tasks })
       return
     }
@@ -2311,7 +2377,7 @@ export function activate(context: v.ExtensionContext) {
     }
     if (k === 'inspectFixes') {
       ensure(queue.size, '当前没有待验收的评论。')
-      return command('comments', { id: [...queue.keys()][0] })
+      return inspectFix([...queue.keys()][0])
     }
     if (['previousFix', 'nextFix', 'linkedDiff', 'resolveNext', 'verifyFix'].includes(k)) {
       const id = threads.get(x) ?? x?.id
@@ -2524,6 +2590,32 @@ export function activate(context: v.ExtensionContext) {
     branchWatcher.onDidDelete(schedule)
   }
   context.subscriptions.push({ dispose: () => branchWatcher?.dispose() })
+  let refreshing = false
+  function scheduleRefresh(id: string, delay = 800) {
+    clearTimeout(timer)
+    timer = setTimeout(async () => {
+      if (r?.id !== id || r.status !== 'active') return
+      // Collapse bursts of test outputs into a single trailing refresh. No concurrent
+      // repository scans from this watcher, even if a scan exceeds the debounce window.
+      if (refreshing || tasks.some((t) => t.state === 'running' && t.mode !== 'manual'))
+        return scheduleRefresh(id, 2000)
+      refreshing = true
+      try {
+        const state: ReviewState | null = await rpc('refresh', {
+          id,
+          includeSources: true,
+          automatic: true,
+        })
+        if (r?.id !== id) return
+        if (state) await reload(true, state)
+        else scheduleRefresh(id, 2000)
+      } catch (e) {
+        if (r?.id === id) fail(e)
+      } finally {
+        refreshing = false
+      }
+    }, delay)
+  }
   function schedule(u: v.Uri) {
     const p = relative(u)
     if (!r || (r.readOnly && !r.branch?.checkout) || r.status !== 'active' || !p) return
@@ -2532,8 +2624,7 @@ export function activate(context: v.ExtensionContext) {
       /(^|\/)(\.git|node_modules|vendor|dist|build|coverage|\.venv|\.next)(\/|$)/.test(p)
     )
       return
-    clearTimeout(timer)
-    timer = setTimeout(() => reload(true).catch(fail), 800)
+    scheduleRefresh(r.id)
   }
   function onSourceChange(u: v.Uri) {
     // Changes to ignored logs and build outputs must not queue full repository scans.
