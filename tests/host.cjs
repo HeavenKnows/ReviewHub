@@ -66,6 +66,14 @@ exports.run = async () => {
   const panelColumn = v.window.tabGroups.activeTabGroup.viewColumn
   assert.notEqual(panelColumn, codeColumn)
   await exec('reviewhub.inspectFixes')
+  await pause(350)
+  const inspection = v.window.tabGroups.activeTabGroup
+  assert.equal(inspection.viewColumn, codeColumn)
+  assert.ok(inspection.activeTab.input instanceof v.TabInputWebview)
+  assert.equal(inspection.activeTab.label, '修复 · 中文.ts')
+  // Return to the native editor to exercise the inline next-fix command too.
+  await exec('workbench.action.closeActiveEditor')
+  await pause(250)
   await exec('reviewhub.nextFix', { id: process.env.RH_TEST_COMMENT })
   assert.equal(v.window.activeTextEditor.selection.start.line, 1)
   await exec('reviewhub.linkedDiff', { id: process.env.RH_TEST_EXTRA })
@@ -236,9 +244,10 @@ exports.run = async () => {
   assert.ok(diffTab.input.viewType.endsWith('reviewhub.diff'), diffTab.input.viewType)
   assert.equal(diffTab.label, '审查 · 中文.ts')
   await exec('workbench.action.closeActiveEditor')
-  // Use the actual multi-select picker. The fixture lists src/, .gitignore and main.ts first.
+  // Multi-select starts without a focused row. Skip the whole-repository choice.
   const moduleReview = exec('reviewhub.module')
   await pause(800)
+  await exec('workbench.action.quickOpenSelectNext')
   await exec('workbench.action.quickOpenSelectNext')
   await exec('workbench.action.quickPickManyToggle')
   await exec('workbench.action.quickOpenSelectNext')
