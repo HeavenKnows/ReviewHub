@@ -29,6 +29,14 @@ exports.run = async () => {
   await exec('reviewhub.source', { path: 'src/中文.ts' })
   assert.equal(v.window.activeTextEditor.document.uri.scheme, root.scheme)
   assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputText)
+  const authorEditor = v.window.activeTextEditor
+  const initialSelections = authorEditor.selections
+  authorEditor.selections = [new v.Selection(0, 0, 0, 2), new v.Selection(2, 0, 2, 2)]
+  await exec('reviewhub.lineAuthors')
+  assert.equal(v.window.activeTextEditor, authorEditor)
+  assert.equal(authorEditor.selections.length, 2)
+  await exec('reviewhub.clearAuthors')
+  authorEditor.selections = initialSelections
   await exec('reviewhub.repository.focus')
   await pause(300)
   const pick = exec('reviewhub.findFile')

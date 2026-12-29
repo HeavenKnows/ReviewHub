@@ -142,6 +142,11 @@ export function activate(context: v.ExtensionContext) {
       const t = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       const item = t?.payload.comments.find((c) => c.id === commentId)
       if (!t || !item) return
+      const comparison = referenceDiff(item.path, item.range.startLine + 1, t, commentId)
+      if (comparison) {
+        void comparison.catch(fail)
+        return
+      }
       const c = r?.comments.find((c) => c.id === commentId)
       if (
         c &&
@@ -160,7 +165,7 @@ export function activate(context: v.ExtensionContext) {
         editor.revealRange(range(item.range), v.TextEditorRevealType.InCenter)
       })().catch(fail)
     },
-    jump: (path, line) => jumpToReference(path, line),
+    jump: (path, line, id) => jumpToReference(path, line, id ? tasks.find((t) => t.id === id) : undefined),
     async adjust(request, ids) {
       const current = review()
       const targets = followTargets(current, tasks, request.taskId)
@@ -413,6 +418,11 @@ export function activate(context: v.ExtensionContext) {
     threadContext(editor)
     const u = editor?.document.uri
     const snapshot = u && virtualSources.get(u.toString())
+    void cmd.executeCommand(
+      'setContext',
+      'reviewhub.canQueryAuthors',
+      !!r && sources.has(relative(u) ?? ''),
+    )
     const available =
       !!(snapshot && !snapshot.originalComment && snapshot.id === r?.id && r?.status === 'active') ||
       canComment(u)
@@ -992,6 +1002,7 @@ export function activate(context: v.ExtensionContext) {
   }
   async function activateReview(next: Review, base: v.Uri, initial?: ReviewState) {
     if (next.id !== r?.id) {
+      clearAuthors()
       diffView.dispose()
       interactive.dispose()
       worker.dispose()
@@ -1294,31 +1305,61 @@ export function activate(context: v.ExtensionContext) {
       source: { uri: u, text, external: !projectPath, writable },
     })
   }
-  async function authors(p: string, text: string, first: number, last: number, committed = false) {
-    const id = review().id
-    const result: { revision?: string; groups: ReturnType<typeof import('./git').lineAuthors> } = await rpc(
-      'lineAuthors',
-      { path: p, text, first, last, committed },
-    )
-    if (r?.id !== id) return
-    const picked = await win.showQuickPick(
-      result.groups.map((g) => ({
-        label:
-          'L' +
-          g.first +
-          (g.last === g.first ? '' : '–' + g.last) +
-          '  ' +
-          g.author.replaceAll('$(', '＄('),
-        description: g.date + '  ' + g.oid.slice(0, 9),
-        detail: g.summary.replaceAll('$(', '＄('),
-        oid: g.oid,
-      })),
-      {
-        title: '最后修改 · ' + p + ' · ' + (result.revision?.slice(0, 9) ?? '以当前 HEAD 为参照'),
-        placeHolder: '选择一条记录复制提交 ID，Esc 关闭',
-      },
-    )
-    if (picked?.oid) await v.env.clipboard.writeText(picked.oid)
+  type AuthorGroup = ReturnType<typeof import('./git').lineAuthors>[number]
+  type AuthorRange = { first: number; last: number }
+  const authorDecoration = win.createTextEditorDecorationType({
+    after: { color: new v.ThemeColor('editorCodeLens.foreground'), margin: '0 0 0 2em' },
+  })
+  context.subscriptions.push(authorDecoration)
+  let authorEditor: v.TextEditor | undefined
+  let authorRequest = 0
+  function clearAuthors() {
+    authorRequest++
+    authorEditor?.setDecorations(authorDecoration, [])
+    authorEditor = undefined
+    void cmd.executeCommand('setContext', 'reviewhub.hasAuthors', false)
+  }
+  async function authors(p: string, text: string, ranges: AuthorRange[], committed = false) {
+    const { groups }: { groups: AuthorGroup[] } = await rpc('lineAuthors', {
+      path: p,
+      text,
+      ranges,
+      committed,
+    })
+    return groups.map((g) => ({
+      ...g,
+      label: [g.author, g.date].filter(Boolean).join(' · '),
+      detail: [g.author, g.date, g.oid.slice(0, 10), g.summary].filter(Boolean).join(' · '),
+    }))
+  }
+  async function editorAuthors() {
+    const editor = active()
+    const p = relative(editor?.document.uri)
+    ensure(editor && p && sources.has(p), '请在项目代码中选中行。')
+    const doc = editor.document,
+      version = doc.version
+    const limit = doc.lineCount - Number(doc.lineAt(doc.lineCount - 1).text === '')
+    const ranges = editor.selections
+      .map(({ start, end }) => ({
+        first: start.line + 1,
+        last: Math.min(limit, end.line + 1 - Number(end.character === 0 && end.line > start.line)),
+      }))
+      .filter((range) => range.last >= range.first)
+    ensure(ranges.length, '请选择有内容的代码行。')
+    const request = ++authorRequest
+    const groups = await authors(p, doc.getText(), ranges)
+    if (request !== authorRequest || active() !== editor || doc.version !== version) return
+    const options: v.DecorationOptions[] = []
+    for (const group of groups) {
+      const hoverMessage = new v.MarkdownString().appendText(group.detail)
+      for (let line = group.first; line <= group.last; line++) {
+        const range = doc.lineAt(line - 1).range
+        options.push({ range, hoverMessage, renderOptions: { after: { contentText: group.label } } })
+      }
+    }
+    editor.setDecorations(authorDecoration, options)
+    authorEditor = editor
+    void cmd.executeCommand('setContext', 'reviewhub.hasAuthors', true)
   }
   function moduleFile(current: Review, p: string) {
     return (
@@ -1416,6 +1457,7 @@ export function activate(context: v.ExtensionContext) {
         diff: page,
         inspection: inspection ? inspectState : undefined,
         external: source?.external,
+        committed: !task && !mark && !source && data.repairView !== 'repaired',
         review: r,
         line,
         historical,
@@ -1486,15 +1528,6 @@ export function activate(context: v.ExtensionContext) {
               if (next) await diff(next, { moduleView: moduleFile(r, next) })
               return
             }
-            case 'lineAuthors':
-              ensure(!source?.external, '请在项目内选择代码。')
-              return authors(
-                p,
-                data.after,
-                action.first,
-                action.last,
-                !task && !mark && !source && data.repairView !== 'repaired',
-              )
             case 'jump':
               return jumpFromDiff(
                 page,
@@ -1594,18 +1627,53 @@ export function activate(context: v.ExtensionContext) {
     })
     if (pick) return browse(pick.entry)
   }
-  async function jumpToReference(p: string, line: number) {
+  function referenceDiff(p: string, line: number, turn?: Task, commentId?: string) {
+    const current = review()
+    const changed = (t: Task) =>
+      t.reviewId === current.id && t.after && t.changes?.some((c) => c.path === p || c.from === p)
+    // Keep links from old rounds tied to their original repair, even if the file changed again.
+    const task = tasks
+      .slice(0, turn ? tasks.indexOf(turn) + 1 : tasks.length)
+      .reverse()
+      .find(changed)
+    const edit = task?.changes?.find((c) => c.path === p || c.from === p)
+    if (task && edit) {
+      const links = commentId
+        ? task.evidence?.[commentId]?.links.filter((l) => l.path === edit.path)
+        : undefined
+      const link = links?.find((l) => l.local) ?? links?.[0]
+      const historical = link ? !link.added : edit.status === 'deleted' || edit.from === p
+      return diff(edit.path, {
+        task,
+        historical,
+        line: link ? (historical ? link.oldLine : link.line) : line,
+      })
+    }
+    const file = current.files.find(
+      (f) => !f.skip && f.status !== 'unchanged' && (f.path === p || f.from === p),
+    )
+    if (file) return diff(file.path, { line, historical: file.status === 'deleted' || file.from === p })
+  }
+  async function jumpToReference(p: string, line: number, turn?: Task) {
+    const comparison = referenceDiff(p, line, turn)
+    if (comparison) return comparison
+    const id = review().id
     ensure(sources.has(p), '引用超出可用源码范围。')
     await rpc('validate', { path: p })
+    ensure(r?.id === id, '审查已切换。')
     const editor = await win.showTextDocument(uri(p), { viewColumn: codeColumn(), preview: true })
     const pos = editor.document.validatePosition(new v.Position(line - 1, 0))
     editor.selection = new v.Selection(pos, pos)
     editor.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.InCenterIfOutsideViewport)
   }
-  const questions = new QuestionPanel(context, jumpToReference, (source) => {
-    tabs.refresh(source)
-    if (!source) threadContext()
-  })
+  const questions = new QuestionPanel(
+    context,
+    (p, line) => jumpToReference(p, line),
+    (source) => {
+      tabs.refresh(source)
+      if (!source) threadContext()
+    },
+  )
   const tabs = new ThreadTabs(questions)
   context.subscriptions.push(questions)
   async function askSelection(input?: v.CommentReply, full = false) {
@@ -2023,6 +2091,7 @@ export function activate(context: v.ExtensionContext) {
     for (const t of target) t.collapsibleState = expand ? state.Expanded : state.Collapsed
   }
   async function clearReview() {
+    clearAuthors()
     diffView.dispose()
     interactive.dispose()
     worker.dispose()
@@ -2473,17 +2542,24 @@ export function activate(context: v.ExtensionContext) {
       ensure(x?.thread, '请在圈选的代码范围内提问。')
       return askSelection(x)
     }
-    if (k === 'lineAuthors') {
-      const editor = active()
-      const p = relative(editor?.document.uri)
-      ensure(editor && p && sources.has(p), '请在项目代码中选中行。')
-      const { start, end } = editor.selection
-      return authors(
-        p,
-        editor.document.getText(),
-        start.line + 1,
-        end.line + 1 - Number(end.character === 0 && end.line > start.line),
-      )
+    if (k === 'lineAuthors' || k === 'clearAuthors') {
+      if (x?.webviewSection === 'reviewhubTarget') {
+        const target = diffView.authorTarget(x.reviewhubPage)
+        ensure(target, '审查页已变化，请重新选择。')
+        if (k === 'clearAuthors') return target.send({ clear: true })
+        const query = x.reviewhubQuery
+        const ranges = JSON.parse(x.reviewhubRanges)
+        target.send({ query, loading: true })
+        try {
+          const groups = await authors(target.file, target.text, ranges, target.committed)
+          target.send({ query, groups })
+        } catch (e) {
+          target.send({ query, failed: true })
+          throw e
+        }
+        return
+      }
+      return k === 'clearAuthors' ? clearAuthors() : editorAuthors()
     }
     if (k === 'source' && x?.kind === 'override') {
       const mark = current.overrides?.[x.index]
@@ -2805,6 +2881,7 @@ export function activate(context: v.ExtensionContext) {
       }
     }),
     win.onDidChangeActiveTextEditor((e) => {
+      clearAuthors()
       if (e?.viewColumn && e.document.uri.scheme !== 'comment') lastCodeColumn = e.viewColumn
       editorContext(e)
       revealActive(e)
@@ -2812,6 +2889,7 @@ export function activate(context: v.ExtensionContext) {
     }),
     ws.onDidChangeTextDocument((e) => {
       if (e.contentChanges.length && relative(e.document.uri)) {
+        if (authorEditor?.document === e.document) clearAuthors()
         syncThreads()
         if (!e.document.isDirty) schedule(e.document.uri)
       }

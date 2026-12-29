@@ -122,6 +122,33 @@ test('Git authors group adjacent committed lines, distinguish worktree text and 
   const history = author({ committed: true })
   assert.equal(history.groups.length, 1)
   assert.equal(history.groups[0].oid, target)
+  const disjoint = author({
+    committed: true,
+    ranges: [
+      { first: 3, last: 3 },
+      { first: 1, last: 1 },
+      { first: 3, last: 3 },
+    ],
+  })
+  assert.deepEqual(
+    disjoint.groups.map((g) => [g.first, g.last, g.author]),
+    [
+      [1, 1, 'Fixture'],
+      [3, 3, 'Fixture'],
+    ],
+  )
+  const overlay = author({
+    text: 'one\nnew\ndirty\n',
+    ranges: [
+      { first: 1, last: 1 },
+      { first: 3, last: 3 },
+    ],
+  })
+  assert.deepEqual(
+    overlay.groups.map((g) => g.first),
+    [1, 3],
+  )
+  assert.throws(() => author({ ranges: [{ first: 3, last: 4 }] }))
   const live = author({ text: 'one\nnew\ndirty\n' })
   assert.deepEqual(
     live.groups.map((x) => x.author),

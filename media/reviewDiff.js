@@ -225,7 +225,7 @@ function move(line, extend = false, scroll = true) {
   const c = caret(scroll)
   const group = c?.closest('[data-hunk]')
   if (group) highlight(+group.dataset.hunk, false)
-  if (extend && page.writable) {
+  if (extend) {
     anchorLine = from
     selected = { side: 'after', first: Math.min(from, line), last: Math.max(from, line) }
     paint()
@@ -419,14 +419,18 @@ function cell(side, n, changed) {
       ? node('span', 'line', String(n + 1))
       : button(
           String(n + 1),
-          () => post('open', { side, first: n, last: n, column: 0 }),
-          '打开工作树对应行',
+          (e) => {
+            if (!pickLine(e, n)) post('open', { side, first: n, last: n, column: 0 })
+          },
+          '打开工作树对应行 · Ctrl / Cmd 多选行作者 · Shift 连选',
         )
   num.className = 'line'
   const code = node('code', '')
   if (painters[side]) painters[side](code, n)
   else code.textContent = texts[side][n] ?? ''
   code.onclick = (e) => {
+    if (!old && e.shiftKey && pickLine(e, n)) return
+    clearPicks()
     closeBox()
     if (old) return
     move(n, false, false)
@@ -441,6 +445,10 @@ function cell(side, n, changed) {
   }
   c.append(add, num, node('span', 'sign', changed ? (side === 'before' ? '−' : '+') : ''), code)
   decorate(c)
+  if (!old) {
+    if (pickedLines.has(n)) c.classList.add('authorPick')
+    paintAuthor(c, n)
+  }
   return c
 }
 window.addEventListener('pointerup', () => {
@@ -707,17 +715,84 @@ el('nextFile').onclick = () => post('file', { direction: 1 })
 el('original').onclick = () =>
   page.moduleView ? post('toggleModule', { line: cursor.first + 1 }) : post('toggleOriginal')
 el('open').onclick = () => post('open', { ...cursor, editor: true })
-el('authors').onmousedown = (e) => e.preventDefault()
-el('authors').onclick = () => {
-  const selection = window.getSelection()
-  const cell = (n) => (n?.nodeType === 1 ? n : n?.parentElement)?.closest('.cell.after[data-line]')
-  const a = cell(selection?.anchorNode),
-    b = cell(selection?.focusNode)
-  if (!selection?.isCollapsed && a && b) {
-    const x = +a.dataset.line,
-      y = +b.dataset.line
-    post('lineAuthors', { side: 'after', first: Math.min(x, y), last: Math.max(x, y) })
-  } else post('lineAuthors', selected?.side === 'after' ? selected : cursor)
+// VS Code reads data-vscode-context as the event bubbles to the webview window.
+// Capture the selection now, before the native menu takes focus.
+const pickedLines = new Set()
+let authorGroups = [],
+  authorQuery,
+  authorGeneration = 0
+function clearPicks() {
+  for (const line of pickedLines) visible.after.get(line)?.classList.remove('authorPick')
+  pickedLines.clear()
+}
+function pickLine(e, n) {
+  if (page.external) return false
+  if (e.shiftKey) {
+    clearPicks()
+    move(n, true, false)
+  } else if (e.ctrlKey || e.metaKey) {
+    closeBox()
+    if (pickedLines.has(n)) pickedLines.delete(n)
+    else pickedLines.add(n)
+    visible.after.get(n)?.classList.toggle('authorPick', pickedLines.has(n))
+  } else return false
+  window.getSelection()?.removeAllRanges()
+  main.focus({ preventScroll: true })
+  return true
+}
+function authorRanges(n) {
+  if (pickedLines.has(n)) return [...pickedLines].map((line) => ({ first: line + 1, last: line + 1 }))
+  const sel = window.getSelection()
+  const cell = (node) =>
+    (node?.nodeType === 1 ? node : node?.parentElement)?.closest('.cell.after[data-line]')
+  if (sel && !sel.isCollapsed && sel.rangeCount) {
+    const range = sel.getRangeAt(0)
+    const start = cell(range.startContainer),
+      end = cell(range.endContainer)
+    if (start && end) {
+      const first = +start.dataset.line,
+        last = +end.dataset.line
+      if (n >= first && n <= last) return [{ first: first + 1, last: last + 1 }]
+    }
+  }
+  if (selected?.side === 'after' && n >= selected.first && n <= selected.last)
+    return [{ first: selected.first + 1, last: selected.last + 1 }]
+  return [{ first: n + 1, last: n + 1 }]
+}
+rows.oncontextmenu = (e) => {
+  const c = e.target.closest('.after[data-line]')
+  if (!c || page.external) return
+  c.dataset.vscodeContext = JSON.stringify({
+    webviewSection: 'reviewhubTarget',
+    reviewhubPage: page.id,
+    reviewhubQuery: ++authorGeneration,
+    reviewhubRanges: JSON.stringify(authorRanges(+c.dataset.line)),
+    reviewhubHasAuthors: !!(authorGroups.length || authorQuery),
+  })
+}
+function paintAuthor(c, n) {
+  if (!authorGroups.length) return
+  let start = 0,
+    end = authorGroups.length
+  while (start < end) {
+    const mid = (start + end) >>> 1
+    if (authorGroups[mid].last < n + 1) start = mid + 1
+    else end = mid
+  }
+  const group = authorGroups[start]
+  if (!group || group.first > n + 1) return
+  const tag = node('span', 'lineAuthor')
+  tag.dataset.label = group.label
+  tag.title = group.detail
+  tag.setAttribute('aria-label', group.detail)
+  tag.onclick = (e) => e.stopPropagation()
+  c.querySelector('code').append(tag)
+}
+function clearAuthors() {
+  authorGroups = []
+  authorQuery = undefined
+  clearPicks()
+  rows.querySelectorAll('.lineAuthor').forEach((tag) => tag.remove())
 }
 window.addEventListener('keydown', (e) => {
   if (!page || e.isComposing) return
@@ -725,6 +800,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'BrowserForward' || (e.altKey && e.key === 'ArrowRight')) return historyAction(true, e)
   if (page.outsideBranch && !box) return
   if (e.key === 'Escape') {
+    if (!box) clearAuthors()
     closeBox()
     main.focus()
     return
@@ -789,7 +865,7 @@ function display(m) {
     el('original').hidden = false
     el('original').textContent = page.moduleView === 'hidden' ? '修复差异' : '当前源码'
   }
-  el('authors').hidden = !!page.external || !page.after
+  clearAuthors()
   el('open').disabled = !page.after
   // Unchanged lines only have a target cell in unified mode.
   if (page.historical && page.line) unified = false
@@ -847,6 +923,19 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (m.type === 'state' && m.resume && m.id !== page?.id) return requestDiff()
   if (!page || m.id !== page.id) return
+  if (m.type === 'authors') {
+    if (m.clear) clearAuthors()
+    else if (m.loading) authorQuery = m.query
+    else if (m.query === authorQuery && authorQuery) {
+      authorQuery = undefined
+      if (!m.failed) {
+        clearAuthors()
+        authorGroups = m.groups
+        for (const [n, c] of visible.after) paintAuthor(c, n)
+      }
+    }
+    return
+  }
   if (m.type === 'state') {
     const changed =
       selected &&

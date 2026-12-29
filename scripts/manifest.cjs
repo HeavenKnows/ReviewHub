@@ -22,7 +22,8 @@ const titles = {
   findFile: '查找仓库文件',
   includeFile: '加入审查范围',
   diff: '查看差异',
-  lineAuthors: '查看所选行最后修改人',
+  lineAuthors: '行作者',
+  clearAuthors: '清除行作者',
   locate: '在仓库文件中定位',
   reviewed: '标记为已审',
   unreviewed: '改回未审',
@@ -262,9 +263,29 @@ p.contributes = {
       const view = kind === 'repositoryCandidate' ? 'reviewhub.repository' : 'reviewhub.session'
       return menu(keys, 'view == ' + view + ' && viewItem == ' + kind, 'inline')
     }),
-    'editor/context': menu('add diff reviewed unreviewed', 'editorTextFocus', 'reviewhubMore'),
+    'webview/context': [
+      ...menu(
+        'lineAuthors',
+        'webviewId == reviewhub.diff && webviewSection == reviewhubTarget',
+        'navigation',
+      ),
+      ...menu(
+        'clearAuthors',
+        'webviewId == reviewhub.diff && webviewSection == reviewhubTarget && reviewhubHasAuthors',
+        'navigation',
+      ),
+    ],
+    'editor/context': [
+      ...menu('lineAuthors', 'reviewhub.canQueryAuthors && editorTextFocus', 'reviewhubAuthors'),
+      ...menu(
+        'clearAuthors',
+        'reviewhub.canQueryAuthors && editorTextFocus && reviewhub.hasAuthors',
+        'reviewhubAuthors',
+      ),
+      ...menu('add diff reviewed unreviewed', 'editorTextFocus', 'reviewhubMore'),
+    ],
     'editor/title': [
-      ...menu('ask lineAuthors', 'reviewhub.canComment && resourceScheme != reviewhub', 'navigation'),
+      ...menu('ask', 'reviewhub.canComment && resourceScheme != reviewhub', 'navigation'),
       ...menu('reviewed', 'reviewhub.reviewFile == pending', 'navigation'),
       ...menu('unreviewed', 'reviewhub.reviewFile == reviewed', 'navigation'),
     ],
@@ -344,11 +365,14 @@ p.contributes = {
         'navigation',
       ),
     ],
-    commandPalette: menu(
-      'questionTab commentsTab historyTab askInline selected save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply commitReplyFix replyFix',
-      'false',
-      'reviewhub',
-    ),
+    commandPalette: [
+      ...menu('clearAuthors', 'reviewhub.hasAuthors', 'reviewhub'),
+      ...menu(
+        'questionTab commentsTab historyTab askInline selected save askRange send reply browse includeFile accept delete submitFix applyEdit fixEdit cancelEdit commitReply commitReplyFix replyFix',
+        'false',
+        'reviewhub',
+      ),
+    ],
   },
 }
 require('fs').writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n')

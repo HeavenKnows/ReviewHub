@@ -24,7 +24,6 @@ export type DiffMessage =
   | { type: 'file'; direction: number }
   | (Selection & { type: 'open'; column: number; editor?: boolean })
   | (Selection & { type: 'definition'; column: number })
-  | (Selection & { type: 'lineAuthors' })
   | (Selection & { type: 'ask'; body: string })
   | (Selection & {
       type: 'reply' | 'edit'
@@ -184,7 +183,6 @@ export class DiffPage {
         last < lines.length,
       '代码范围无效。',
     )
-    if (m.type === 'lineAuthors') return { type: 'lineAuthors', first: first + 1, last: last + 1 } as const
     if (m.type === 'open' || m.type === 'definition') {
       const { column } = m
       check(Number.isInteger(column) && column >= 0 && column <= lines[first].length, '列号无效。')

@@ -41,7 +41,7 @@ function activate(t, setup = () => {}) {
       return Object.assign(new Uri(path), { scheme: this.scheme, authority: this.authority })
     }
   }
-  let tree, receive, resume
+  let tree, receive, resume, receiveChat
   const session = { visible: true, onDidChangeVisibility: noop, selection: [], reveal: async () => {} }
   const reveals = [],
     eventsFromHost = []
@@ -85,7 +85,12 @@ function activate(t, setup = () => {}) {
     CommentThreadState: {},
     CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
     CommentMode: { Preview: 0, Editing: 1 },
-    MarkdownString: class {},
+    MarkdownString: class {
+      appendText(text) {
+        this.value = text
+        return this
+      }
+    },
     comments: {
       createCommentController: () => ({
         createCommentThread(uri, range, comments) {
@@ -116,8 +121,22 @@ function activate(t, setup = () => {}) {
       registerWebviewViewProvider: () => ({ dispose: noop }),
       createOutputChannel: () => events,
       createStatusBarItem: () => Object.create(events),
-      tabGroups: { all: [{ viewColumn: 1 }] },
+      tabGroups: { all: [{ viewColumn: 1, tabs: [] }] },
       createWebviewPanel: (type) => {
+        if (type === 'reviewhub.fixes')
+          return {
+            webview: {
+              asWebviewUri: (x) => x,
+              postMessage: noop,
+              onDidReceiveMessage(fn) {
+                receiveChat = fn
+                return { dispose: noop }
+              },
+            },
+            onDidDispose: noop,
+            dispose: noop,
+            reveal: noop,
+          }
         assert.equal(type, 'reviewhub.diff')
         return {
           active: true,
@@ -188,6 +207,7 @@ function activate(t, setup = () => {}) {
     reveals,
     eventsFromHost,
     receive: (message) => receive(message),
+    receiveChat: (message) => receiveChat(message),
     resume: () => resume(),
   }
 }
@@ -607,6 +627,18 @@ test('New review offers four modes, with local options and a unified module pick
   const opened = eventsFromHost.at(-1)
   assert.equal(opened.moduleView, 'plain')
   assert.equal(opened.after, 'staged')
+  const menu = {
+    webviewSection: 'reviewhubTarget',
+    reviewhubPage: opened.id,
+    reviewhubQuery: 31,
+    reviewhubRanges: '[{"first":1,"last":1}]',
+  }
+  await commands.get('reviewhub.lineAuthors')(menu)
+  assert.equal(eventsFromHost.at(-1).type, 'authors')
+  assert.equal(eventsFromHost.at(-1).query, 31)
+  assert.equal(eventsFromHost.at(-1).groups[0].first, 1)
+  await commands.get('reviewhub.clearAuthors')(menu)
+  assert.equal(eventsFromHost.at(-1).clear, true)
   resume()
   assert.equal(eventsFromHost.at(-1).resume, true)
   assert.equal(eventsFromHost.at(-1).writable, true)
@@ -745,7 +777,7 @@ test('Immediate fix acknowledges a saved comment before dispatch completes and r
 })
 
 test('Continuous acceptance opens the linked repair, skips without resolving, then advances on approval', async (t) => {
-  const { commands, f, receive, eventsFromHost, messages, tree } = activate(t)
+  const { commands, f, receive, receiveChat, eventsFromHost, messages, tree } = activate(t)
   const file = 'src/中文.ts'
   f.write(file, 'export const text = "😀中文"\nexport const answer = 41\n')
   await commands.get('reviewhub.working')()
@@ -762,6 +794,19 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   })
   f.rpc('task.report', task.id, { result })
   await commands.get('reviewhub.refresh')()
+  await commands.get('reviewhub.chat')()
+  await receiveChat({ type: 'ready' })
+  await receiveChat({ type: 'open', id: task.id, path: file, line: 2 })
+  await receive({ type: 'ready' })
+  const viaLink = eventsFromHost.at(-1)
+  assert.ok(viaLink.task && viaLink.before.includes('😀中文') && viaLink.after.includes('updated'))
+  assert.equal(viaLink.line, 2)
+  await receiveChat({ type: 'source', id: task.id, commentId: task.payload.comments[0].id })
+  for (let i = 0; i < 100 && eventsFromHost.at(-1).id === viaLink.id; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  const viaCard = eventsFromHost.at(-1)
+  assert.equal(viaCard.line, 1)
+  assert.ok(viaCard.task && viaCard.after.includes('updated'))
   await commands.get('reviewhub.inspectFixes')()
   await receive({ type: 'ready' })
   const first = eventsFromHost.at(-1)
@@ -784,4 +829,39 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   assert.deepEqual(state(), ['resolved', 'resolved'])
   assert.match(tree.getChildren().find((row) => row.kind === 'chat').detail, /最近一轮 · 已解决/)
   assert.equal(tree.getChildren().find((row) => row.icon === 'tasklist').children[0].detail, '已解决')
+})
+
+test('Author context commands decorate disjoint editor selections and clear on demand', async (t) => {
+  const { api, commands, f, messages } = activate(t)
+  const text = 'alpha\nbeta\ngamma\n'
+  f.write('main.ts', text)
+  await commands.get('reviewhub.working')()
+  const lines = text.split('\n')
+  let decorations
+  const range = (a, b, c = 1) => ({ start: { line: a, character: 0 }, end: { line: b, character: c } })
+  api.window.activeTextEditor = {
+    document: {
+      uri: api.Uri.file(path.join(f.repo, 'main.ts')),
+      lineCount: lines.length,
+      getText: () => text,
+      lineAt: (i) => ({ text: lines[i], range: range(i, i) }),
+    },
+    selections: [range(0, 1, 0), range(2, 2)],
+    setDecorations(_, items) {
+      decorations = items
+    },
+  }
+  await commands.get('reviewhub.lineAuthors')()
+  assert.deepEqual(messages, [])
+  assert.deepEqual(
+    decorations.map((d) => d.range.start.line),
+    [0, 2],
+  )
+  assert.ok(decorations.every((d) => d.renderOptions.after.contentText && d.hoverMessage.value))
+  await commands.get('reviewhub.clearAuthors')()
+  assert.deepEqual(decorations, [])
+  const menus = require('../package.json').contributes.menus
+  for (const menu of ['webview/context', 'editor/context'])
+    assert.ok(menus[menu].some((x) => x.command === 'reviewhub.lineAuthors'))
+  assert.ok(!menus['editor/title'].some((x) => x.command === 'reviewhub.lineAuthors'))
 })

@@ -550,6 +550,22 @@ textarea {
   color: var(--vscode-editorLineNumber-activeForeground, currentColor);
   font-weight: 700;
 }
+.cell.after.authorPick,
 .cell.after.selected {
   box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.lineAuthor {
+  color: var(--vscode-editorCodeLens-foreground, var(--dim));
+  font: 0.91em var(--vscode-font-family, sans-serif);
+  margin-left: 2em;
+  user-select: none;
+  cursor: help;
+  overflow-wrap: anywhere;
+}
+.lineAuthor::after {
+  content: attr(data-label);
+}
+.lineAuthor:hover {
+  color: var(--vscode-editor-foreground);
 }

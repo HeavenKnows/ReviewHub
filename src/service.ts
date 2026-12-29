@@ -82,7 +82,10 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
           ? sub.to
           : target.target
         : undefined
-    return { revision, groups: lineAuthors(dir, file, q.text, q.first, q.last, revision) }
+    return {
+      revision,
+      groups: lineAuthors(dir, file, q.text, q.ranges ?? [{ first: q.first, last: q.last }], revision),
+    }
   }
   if (q.op === 'task.run')
     return run(core, id, typeof q.progress === 'function' ? q.progress : undefined, session)

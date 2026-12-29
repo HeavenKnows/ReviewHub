@@ -1037,20 +1037,34 @@ export function lineAuthors(
   root: string,
   p: string,
   text: string,
-  first: number,
-  last: number,
+  ranges: { first: number; last: number }[],
   revision?: string,
 ) {
   safePath(root, p)
   check(typeof text === 'string' && Buffer.byteLength(text) <= maxSize, '文件过大，无法查询行作者。')
+  const limit = lineCount(text)
   check(
-    Number.isSafeInteger(first) &&
-      Number.isSafeInteger(last) &&
-      first >= 1 &&
-      first <= last &&
-      last <= lineCount(text),
+    Array.isArray(ranges) &&
+      ranges.length > 0 &&
+      ranges.every(
+        (r) =>
+          r &&
+          Number.isSafeInteger(r.first) &&
+          Number.isSafeInteger(r.last) &&
+          r.first >= 1 &&
+          r.last >= r.first &&
+          r.last <= limit,
+      ),
     '请选择有效的代码行。',
   )
+  const spans: { first: number; last: number }[] = []
+  for (const { first, last } of [...ranges].sort((a, b) => a.first - b.first)) {
+    const prev = spans.at(-1)
+    if (prev && first <= prev.last + 1) prev.last = Math.max(prev.last, last)
+    else spans.push({ first, last })
+  }
+  // A single git blame supports multiple -L arguments. Bound the command line on Windows.
+  check(spans.length <= 1000, '选区过多，请分批查询行作者。')
   if (revision) check(/^[a-f0-9]{40,64}$/.test(revision), '无效的提交。')
   const groups: {
     first: number
@@ -1063,29 +1077,35 @@ export function lineAuthors(
   if (!revision) {
     const head = line(root, 'rev-parse', '--revs-only', 'HEAD')
     if (!head || !line(root, '--literal-pathspecs', 'ls-tree', '--name-only', head, '--', p))
-      return [{ first, last, oid: '', author: '尚未提交', date: '', summary: '当前 HEAD 中没有此文件' }]
+      return spans.map((s) => ({
+        ...s,
+        oid: '',
+        author: '尚未提交',
+        date: '',
+        summary: '当前 HEAD 中没有此文件',
+      }))
   }
   const output = git(
     root,
     [
       'blame',
       '--line-porcelain',
-      '-L',
-      first + ',' + last,
+      ...spans.flatMap((s) => ['-L', s.first + ',' + s.last]),
       ...(revision ? [revision] : ['--contents', '-']),
       '--',
       p,
     ],
     revision ? undefined : text,
   )
-  let row = first
+  let span = 0,
+    row = spans[0].first
   for (const part of output.toString().split('\n')) {
     const header = /^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$/.exec(part)
     if (header) {
-      check(+header[2] === row, '行作者范围不匹配。')
+      check(span < spans.length && +header[2] === row, '行作者范围不匹配。')
       const oid = /^0+$/.test(header[1]) ? '' : header[1]
       const prev = groups.at(-1)
-      if (prev?.oid === oid) prev.last = row
+      if (prev?.oid === oid && prev.last + 1 === row) prev.last = row
       else
         groups.push({
           first: row,
@@ -1095,7 +1115,8 @@ export function lineAuthors(
           summary: '',
           date: '',
         })
-      row++
+      if (row === spans[span].last) row = spans[++span]?.first
+      else row++
       continue
     }
     const g = groups.at(-1)
@@ -1105,6 +1126,6 @@ export function lineAuthors(
       g.date = new Date(Number(part.slice(12)) * 1000).toISOString().slice(0, 10)
     if (part.startsWith('summary ')) g.summary = part.slice(8)
   }
-  check(row === last + 1, '无法完整解析行作者。')
+  check(span === spans.length, '无法完整解析行作者。')
   return groups
 }

@@ -12,7 +12,7 @@ type Actions = {
   context: (id: string) => Promise<Record<string, import('./sourcePreview').Preview>>
   review: (taskId: string, commentId: string) => void
   source: (taskId: string, commentId: string) => void
-  jump: (path: string, line: number) => Promise<void>
+  jump: (path: string, line: number, taskId?: string) => Promise<void>
   stop: (taskId: string) => Promise<void>
   input: (taskId: string) => { queuedText: string; acceptsInput: boolean }
   supplement: (taskId: string, text: string, steer: boolean) => Promise<void>
@@ -78,8 +78,13 @@ export class FixChat implements v.Disposable {
           return
         }
         if (msg.type === 'open') {
-          if (typeof msg.path === 'string' && Number.isSafeInteger(msg.line) && msg.line > 0)
-            await this.actions.jump(msg.path, msg.line).catch(() => {
+          if (
+            typeof msg.path === 'string' &&
+            Number.isSafeInteger(msg.line) &&
+            msg.line > 0 &&
+            (!msg.id || this.turns.some((t) => t.id === msg.id))
+          )
+            await this.actions.jump(msg.path, msg.line, msg.id).catch(() => {
               void v.window.showWarningMessage('无法打开引用，请核对仓库内的文件路径。')
             })
           return

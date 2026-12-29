@@ -6,8 +6,12 @@ function node(tag, cls, text) {
   if (text !== undefined) e.textContent = text
   return e
 }
-const markdown = (text) =>
-  reviewMarkdown.block(text, (path, line) => api.postMessage({ type: 'open', path, line }))
+function markdown(text) {
+  const block = reviewMarkdown.block(text, (path, line) =>
+    api.postMessage({ type: 'open', path, line, id: block.closest('.turn')?.dataset.id }),
+  )
+  return block
+}
 function prose(text, cls = '') {
   const e = node('p', cls)
   for (const [i, part] of text.split(/`([^`\n]+)`/g).entries())
@@ -229,7 +233,7 @@ function turn(t, index, last) {
   for (const c of t.issues) {
     const item = node('article')
     const loc = node('button', 'location')
-    loc.title = '在代码编辑器中定位 · ' + c.path + ' ' + c.location
+    loc.title = '查看改动或定位源码 · ' + c.path + ' ' + c.location
     loc.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
     const path = node('span', 'filename')
     for (const [i, part] of c.path.split('/').entries()) {
@@ -417,6 +421,12 @@ let pending = false,
   writable = false,
   scope = '',
   draftIds
+function defaultScope(preferred) {
+  const available = (t) => (t.acceptsInput && !t.stopping && t.issues.length) || t.eligible.length
+  return (
+    (previous.find((t) => t.id === preferred && available(t)) ?? previous.findLast(available))?.id ?? ''
+  )
+}
 function ids() {
   const live = inFlight()
   if (live) return live.issues.map((c) => c.id)
@@ -471,8 +481,10 @@ function choose(id) {
 }
 batch.onclick = () => choose(scope === 'all' ? previous.findLast((t) => t.eligible.length)?.id : 'all')
 input.oninput = () => {
-  if (!input.value.trim()) draftIds = undefined
-  else if (!draftIds && ids().length) draftIds = ids()
+  if (!input.value.trim()) {
+    draftIds = undefined
+    if (!ids().length) scope = defaultScope()
+  } else if (!draftIds && ids().length) draftIds = ids()
   controls()
 }
 function focusTurn(id) {
@@ -546,7 +558,9 @@ window.addEventListener('message', ({ data: m }) => {
     renderTurns(m.turns)
     form.hidden = !previous.length
     document.querySelector('.composer').hidden = !writable
-    if (!draftIds && !pending && (m.focus || added || !scope)) scope = m.focus || previous.at(-1)?.id
+    // A resolved, cancelled or superseded last turn cannot receive a follow-up.
+    // Never silently redirect an existing draft to a different set of comments.
+    if (!draftIds && !pending && (m.focus || added || !ids().length)) scope = defaultScope(m.focus)
     if (m.focus) requestAnimationFrame(() => focusTurn(m.focus))
     else if (added) toBottom()
     controls()
@@ -555,7 +569,7 @@ window.addEventListener('message', ({ data: m }) => {
   if (m.type !== 'submitted' && m.type !== 'error') return
   pending = false
   if (m.type === 'submitted') {
-    scope = m.scope ?? previous.at(-1)?.id
+    scope = defaultScope(m.scope)
     input.value = ''
     draftIds = undefined
     toBottom()

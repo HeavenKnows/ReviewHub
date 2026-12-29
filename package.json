@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.31",
+  "version": "0.2.32",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -204,9 +204,14 @@
       },
       {
         "command": "reviewhub.lineAuthors",
-        "title": "查看所选行最后修改人",
+        "title": "行作者",
         "category": "ReviewHub",
         "icon": "$(person)"
+      },
+      {
+        "command": "reviewhub.clearAuthors",
+        "title": "清除行作者",
+        "category": "ReviewHub"
       },
       {
         "command": "reviewhub.locate",
@@ -891,6 +896,16 @@
       ],
       "editor/context": [
         {
+          "command": "reviewhub.lineAuthors",
+          "when": "reviewhub.canQueryAuthors && editorTextFocus",
+          "group": "reviewhubAuthors@0"
+        },
+        {
+          "command": "reviewhub.clearAuthors",
+          "when": "reviewhub.canQueryAuthors && editorTextFocus && reviewhub.hasAuthors",
+          "group": "reviewhubAuthors@1"
+        },
+        {
           "command": "reviewhub.add",
           "when": "editorTextFocus",
           "group": "reviewhubMore@0"
@@ -912,11 +927,6 @@
         }
       ],
       "editor/title": [
-        {
-          "command": "reviewhub.lineAuthors",
-          "when": "reviewhub.canComment && resourceScheme != reviewhub",
-          "group": "navigation@1"
-        },
         {
           "command": "reviewhub.reviewed",
           "when": "reviewhub.reviewFile == pending",
@@ -1233,6 +1243,22 @@
           "command": "reviewhub.replyFix",
           "when": "false",
           "group": "reviewhub@19"
+        },
+        {
+          "command": "reviewhub.clearAuthors",
+          "when": "reviewhub.hasAuthors"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "reviewhub.lineAuthors",
+          "when": "webviewId == reviewhub.diff && webviewSection == reviewhubTarget",
+          "group": "navigation@0"
+        },
+        {
+          "command": "reviewhub.clearAuthors",
+          "when": "webviewId == reviewhub.diff && webviewSection == reviewhubTarget && reviewhubHasAuthors",
+          "group": "navigation@1"
         }
       ]
     }
