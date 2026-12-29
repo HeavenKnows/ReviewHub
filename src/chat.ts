@@ -13,6 +13,9 @@ type Actions = {
   review: (taskId: string, commentId: string) => void
   source: (taskId: string, commentId: string) => void
   jump: (path: string, line: number) => Promise<void>
+  stop: (taskId: string) => Promise<void>
+  input: (taskId: string) => { queuedText: string; acceptsInput: boolean }
+  supplement: (taskId: string, text: string, steer: boolean) => Promise<void>
   adjust: (request: FollowUp, ids: string[]) => Promise<void>
 }
 export class FixChat implements v.Disposable {
@@ -107,6 +110,33 @@ export class FixChat implements v.Disposable {
           this.actions.open(msg.id)
           return
         }
+        if (msg.type === 'stop') {
+          const task = this.turns.find((t) => t.id === msg.id)
+          if (task?.cancellable && !task.stopping)
+            await this.actions.stop(task.id).catch((e) => v.window.showWarningMessage(zh(e.message)))
+          return
+        }
+        if (msg.type === 'supplement' && !busy) {
+          const t = this.turns.find((t) => t.id === msg.scope)
+          busy = true
+          try {
+            if (
+              !this.writable ||
+              !t?.acceptsInput ||
+              typeof msg.text !== 'string' ||
+              msg.text.length > 4000 ||
+              (!msg.text.trim() && !t.queuedText)
+            )
+              throw Error('本轮状态已变化，请核对后再发送。')
+            await this.actions.supplement(t.id, msg.text.trim(), msg.steer === true)
+            send({ type: msg.text.trim() ? 'submitted' : 'withdrawn', scope: t.id })
+          } catch (e) {
+            send({ type: 'error', message: e instanceof Error ? zh(e.message) : '发送失败。' })
+          } finally {
+            busy = false
+          }
+          return
+        }
         if (busy || msg.type !== 'adjust' || typeof msg.text !== 'string') return
         const text = msg.text.trim()
         const turn = this.turns.find((t) => t.id === msg.scope)
@@ -155,7 +185,7 @@ export class FixChat implements v.Disposable {
 <body><main aria-label="修复记录"></main>
 
 <form hidden>
-<header id="activity" hidden><span id="indicator"></span><button type="button" id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button></header>
+<header id="activity" hidden><span id="indicator"></span><button type="button" id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button><button type="button" id="stop">停止</button></header>
 <div class="composer">
 <textarea rows="2" maxlength="4000" aria-label="发送修复指令" placeholder="告诉 AI 接下来要怎么修改…"></textarea>
 <div class="controls"><span id="target"></span><button type="button" id="batch" hidden></button><button type="submit" id="adjust" title="Enter 发送，Shift+Enter 换行">发送</button></div>
@@ -185,7 +215,7 @@ export class FixChat implements v.Disposable {
     const previous = this.turns[index]
     let turn
     if (message || previous.state !== task.state || activity?.session) {
-      turn = { ...repairTurn(task), issues: previous.issues }
+      turn = { ...repairTurn(task), ...this.actions.input?.(task.id), issues: previous.issues }
       this.turns[index] = turn
     }
     if (this.ready) {
@@ -211,6 +241,7 @@ export class FixChat implements v.Disposable {
     const findings = new Set(r.comments.filter((c) => c.ai).map((c) => c.id))
     const turns = tasks.map((task) => {
       const turn = repairTurn(task, available, findings)
+      if (!turn.end && !turn.stopping) Object.assign(turn, this.actions.input?.(task.id))
       if (!task.report) return turn
       turn.eligible = turn.eligible.filter((id) => queue.get(id)?.task.id === task.id)
       for (const [i, issue] of turn.issues.entries()) {

@@ -119,6 +119,19 @@ test('Frozen targets can request worktree fixes while repair and merge previews 
   assert.equal(comparison.action({ type: 'file', direction: -1 }, r).direction, -1)
 })
 
+test('Repair preview accepts target comments only while the exact review text still matches', () => {
+  const r = review()
+  const page = new DiffPage(r, file, source, true, false, true)
+  const msg = { type: 'comment', first: 0, last: 0, side: 'after', body: 'more', fix: true }
+  r.files[0].contentHash = createHash('sha256').update(source.after).digest('hex')
+  assert.equal(page.details(r).writable, true)
+  assert.equal(page.action(msg, r).fix, true)
+  assert.throws(() => page.action({ type: 'mark' }, r))
+  r.files[0].contentHash = 'new'
+  assert.equal(page.details(r).writable, false)
+  assert.throws(() => page.action(msg, r))
+  assert.equal(page.action({ type: 'returnReview' }, r).type, 'returnReview')
+})
 test('Unrelated changes do not disable the open review page', () => {
   const r = review()
   r.files[0].from = source.originalPath

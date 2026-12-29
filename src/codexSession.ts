@@ -4,7 +4,12 @@ import { basename } from 'node:path'
 import { readFileSync } from 'node:fs'
 import type { Task } from './model'
 
-export type Activity = { phase?: string; preview?: string; session?: 'new' | 'continued' | 'cli' }
+export type Activity = {
+  steerable?: boolean
+  phase?: string
+  preview?: string
+  session?: 'new' | 'continued' | 'cli'
+}
 export type Progress = (message: string, activity?: Activity) => void
 
 function start(executable: string, cwd: string) {
@@ -31,6 +36,36 @@ export class CodexSession {
   private thread = ''
   private key = ''
   private serial = 0
+  private current?: { taskId: string; threadId: string; turnId: string }
+  private steering?: { id: number; finish: (accepted: boolean) => void; turnId: string }
+  async steer(taskId: string, text: string) {
+    const current = this.current
+    if (!current || current.taskId !== taskId || this.steering || !text.trim() || text.length > 4000)
+      return false
+    const id = ++this.serial
+    return new Promise<boolean>((resolve) => {
+      const timeout = setTimeout(() => finish(false), 10000)
+      const finish = (ok: boolean) => {
+        clearTimeout(timeout)
+        if (this.steering?.id === id) this.steering = undefined
+        resolve(ok)
+      }
+      this.steering = { id, finish, turnId: current.turnId }
+      try {
+        this.send({
+          id,
+          method: 'turn/steer',
+          params: {
+            threadId: current.threadId,
+            expectedTurnId: current.turnId,
+            input: [{ type: 'text', text: '本轮补充要求（保留原任务的范围约束和报告格式）\n' + text }],
+          },
+        })
+      } catch {
+        finish(false)
+      }
+    })
+  }
   private pending?: { id: number; resolve: (value: any) => void; reject: (err: Error) => void }
   private events?: (method: string, params: any) => void
   private failed?: (e: Error) => void
@@ -84,7 +119,9 @@ export class CodexSession {
         // Never grant extra permissions or interactive tool requests on behalf of the user.
         this.send({ id: e.id, error: { code: -32601, message: 'Interactive request unavailable' } })
       } else if (e.method) this.events?.(e.method, e.params)
-      else if (this.pending && e.id === this.pending.id) {
+      else if (this.steering && e.id === this.steering.id) {
+        this.steering.finish(!e.error && e.result?.turnId === this.steering.turnId)
+      } else if (this.pending && e.id === this.pending.id) {
         if (e.error) this.pending.reject(Error('Codex request failed'))
         else this.pending.resolve(e.result)
       }
@@ -188,10 +225,15 @@ export class CodexSession {
       if (!response?.turn?.id || (turnId && response.turn.id !== turnId))
         throw Error('Unexpected Codex turn')
       turnId = response.turn.id
+      this.current = { taskId: t.id, threadId, turnId }
+      activity({ steerable: true })
       await done
       return JSON.parse(report)
     } finally {
       clear()
+      this.current = undefined
+      this.steering?.finish(false)
+      activity({ steerable: false })
       this.failed = undefined
       this.events = undefined
     }
@@ -200,6 +242,8 @@ export class CodexSession {
     const child = this.child
     this.child = undefined
     this.thread = ''
+    this.current = undefined
+    this.steering?.finish(false)
     this.failed?.(Error('Codex disconnected'))
     this.pending?.reject(Error('Codex disconnected'))
     if (!child?.pid || child.exitCode !== null || child.signalCode) return

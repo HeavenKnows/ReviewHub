@@ -5,6 +5,7 @@ import { canContinue } from './followUp'
 
 type Part = { index: number; oldIndex: number; count: number; oldCount: number }
 export type Comparison = {
+  moduleView?: 'plain' | 'repair' | 'later' | 'hidden'
   repairView?: 'original' | 'repaired'
   before: string
   after: string
@@ -16,11 +17,14 @@ export type DiffMessage =
   | { type: 'back' }
   | { type: 'forward' }
   | { type: 'refresh'; automatic?: boolean; line?: number }
+  | { type: 'returnReview' }
   | { type: 'toggleOriginal' }
+  | { type: 'toggleModule'; line: number }
   | { type: 'mark' }
   | { type: 'file'; direction: number }
   | (Selection & { type: 'open'; column: number; editor?: boolean })
   | (Selection & { type: 'definition'; column: number })
+  | (Selection & { type: 'lineAuthors' })
   | (Selection & { type: 'ask'; body: string })
   | (Selection & {
       type: 'reply' | 'edit'
@@ -46,6 +50,7 @@ export class DiffPage {
     readonly data: Comparison,
     readonly comparisonOnly: boolean,
     readonly source = false,
+    private readonly repair = false,
   ) {
     this.reviewId = review.id
     this.version = review.current
@@ -58,6 +63,8 @@ export class DiffPage {
   }
 
   private current(r: Review, file = r.files.find((f) => f.path === this.file)) {
+    if (this.comparisonOnly)
+      return this.repair && !!file && !file.skip && file.contentHash === this.hashes.after
     return (
       r.current === this.version ||
       !!(
@@ -65,49 +72,53 @@ export class DiffPage {
         file &&
         !file.skip &&
         file.contentHash === this.hashes.after &&
-        (this.source || (file.from ?? file.path) === this.data.originalPath)
+        (this.source || !!this.data.moduleView || (file.from ?? file.path) === this.data.originalPath)
       )
     )
   }
 
   details(r: Review) {
     const file = r.files.find((f) => f.path === this.file)
-    const comments = this.comparisonOnly
-      ? []
-      : r.comments.flatMap((c) => {
-          const a = latest(c)
-          const side = a.status === 'historical' ? 'before' : 'after'
-          if (a.path !== this.path(side) || a.contentHash !== this.hashes[side]) return []
-          return [
-            {
-              id: c.id,
-              revision: c.revision,
-              resolved: c.status === 'resolved',
-              pending: !!c.ai?.pending,
-              continuable: canContinue(c),
-              side,
-              first: a.range.startLine,
-              last: Math.max(a.range.startLine, a.range.endLine - Number(a.range.endColumn === 0)),
-              author: c.ai ? 'AI 初审' : '我',
-              body: c.body,
-              status: c.ai?.pending ? 'AI 待确认' : zh(c.status),
-              replies: c.replies.map((reply) => ({
-                author: reply.author === 'human' ? '我' : 'AI',
-                body:
-                  reply.author === 'agent'
-                    ? reply.body.replace(
-                        /^(fixed|partial|blocked|not_addressed) · /,
-                        (_, key) => zh(key) + ' · ',
-                      )
-                    : reply.body,
-              })),
-            },
-          ]
-        })
-    const stale = !this.comparisonOnly && (!this.current(r, file) || (!file && !this.source))
-    const writable = !stale && !this.comparisonOnly && r.status === 'active'
+    const current = this.current(r, file)
+    const comments =
+      this.comparisonOnly && !current
+        ? []
+        : r.comments.flatMap((c) => {
+            const a = latest(c)
+            const side = a.status === 'historical' ? 'before' : 'after'
+            if (this.comparisonOnly && side === 'before') return []
+            if (a.path !== this.path(side) || a.contentHash !== this.hashes[side]) return []
+            return [
+              {
+                id: c.id,
+                revision: c.revision,
+                resolved: c.status === 'resolved',
+                pending: !!c.ai?.pending,
+                continuable: canContinue(c),
+                side,
+                first: a.range.startLine,
+                last: Math.max(a.range.startLine, a.range.endLine - Number(a.range.endColumn === 0)),
+                author: c.ai ? 'AI 初审' : '我',
+                body: c.body,
+                status: c.ai?.pending ? 'AI 待确认' : zh(c.status),
+                replies: c.replies.map((reply) => ({
+                  author: reply.author === 'human' ? '我' : 'AI',
+                  body:
+                    reply.author === 'agent'
+                      ? reply.body.replace(
+                          /^(fixed|partial|blocked|not_addressed) · /,
+                          (_, key) => zh(key) + ' · ',
+                        )
+                      : reply.body,
+                })),
+              },
+            ]
+          })
+    const stale = !this.comparisonOnly && (!current || (!file && !this.source))
+    const writable = !stale && current && r.status === 'active'
     return {
       comments,
+      canReturn: this.comparisonOnly && !this.source && !!file && !file.skip,
       stale,
       outsideBranch: !!r.branch?.checkout && !file && !this.source && !this.comparisonOnly,
       refreshable: !!file && !file.skip && !this.source && !this.comparisonOnly,
@@ -119,13 +130,24 @@ export class DiffPage {
   }
 
   action(m: DiffMessage, r: Review) {
-    const current = !this.comparisonOnly && this.current(r)
+    const current = this.current(r)
+    if (m.type === 'returnReview') {
+      check(
+        this.comparisonOnly && !this.source && r.files.some((f) => f.path === this.file && !f.skip),
+        '文件已不在审查中。',
+      )
+      return { type: m.type } as const
+    }
     if (m.type === 'refresh')
       return {
         type: 'refresh',
         automatic: m.automatic === true,
         line: Number.isSafeInteger(m.line) ? m.line : undefined,
       } as const
+    if (m.type === 'toggleModule') {
+      check(this.data.moduleView && Number.isSafeInteger(m.line) && m.line > 0, '当前文件没有修复差异。')
+      return { type: 'toggleModule', line: m.line, plain: this.data.moduleView !== 'hidden' } as const
+    }
     if (m.type === 'toggleOriginal') {
       check(this.data.repairView, '当前差异没有修复前版本。')
       return { type: 'toggleOriginal', original: this.data.repairView === 'repaired' } as const
@@ -133,7 +155,7 @@ export class DiffPage {
     if (m.type === 'back' || m.type === 'forward') return { type: m.type } as const
     if (m.type === 'file') return { type: m.type, direction: m.direction === -1 ? -1 : 1 } as const
     if (m.type === 'mark') {
-      check(current, '审查已变化，请刷新。')
+      check(!this.comparisonOnly && current, '审查已变化，请刷新。')
       return { type: m.type } as const
     }
     if (!('side' in m)) {
@@ -150,7 +172,7 @@ export class DiffPage {
       return { type: 'thread', command: m.type, id: c.id } as const
     }
     const side = m.side === 'before' ? 'before' : 'after'
-    if (side === 'before') check(m.type === 'reply', '请在目标侧圈选或跳转。')
+    if (side === 'before') check(!this.comparisonOnly && m.type === 'reply', '请在目标侧圈选或跳转。')
     const file = this.path(side)
     const lines = this.data[side].split(/\r?\n/)
     const { first, last } = m
@@ -162,6 +184,7 @@ export class DiffPage {
         last < lines.length,
       '代码范围无效。',
     )
+    if (m.type === 'lineAuthors') return { type: 'lineAuthors', first: first + 1, last: last + 1 } as const
     if (m.type === 'open' || m.type === 'definition') {
       const { column } = m
       check(Number.isInteger(column) && column >= 0 && column <= lines[first].length, '列号无效。')

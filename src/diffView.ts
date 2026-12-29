@@ -63,13 +63,14 @@ export class DiffView {
   dispose() {
     this.panel?.dispose()
   }
-  update(r: Review) {
+  update(r: Review, resume = false) {
     const page = this.page
     if (!page || page.diff.reviewId !== r.id) return
     page.review = r
     if (this.ready)
       void this.panel?.webview.postMessage({
         type: 'state',
+        resume,
         id: page.id,
         inspection: page.inspection?.(),
         ...page.diff.details(r),
@@ -103,6 +104,7 @@ export class DiffView {
       (page.diff.source ||
         this.page.diff.source ||
         !!page.inspection !== !!this.page.inspection ||
+        page.diff.comparisonOnly !== this.page.diff.comparisonOnly ||
         this.page.diff.file !== page.diff.file)
     ) {
       this.history.push(this.page)
@@ -130,7 +132,11 @@ export class DiffView {
     }))
     const web = panel.webview
     const visible = panel.onDidChangeViewState(() => {
-      if (panel.active && this.path) this.reveal(this.path)
+      if (panel.active && this.page) {
+        if (this.path) this.reveal(this.path)
+        // A retained, hidden webview can miss both state and full page replacements.
+        this.update(this.page.review, true)
+      }
     })
     const listener = web.onDidReceiveMessage(async (m) => {
       if (!m || this.panel !== panel) return
@@ -173,7 +179,7 @@ export class DiffView {
       <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="forward" title="前进到下一位置 (Alt+→)" hidden>前进 →</button><span id="file"></span></div>
       <div class="tools">
         <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
-        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="open" title="在编辑器中打开当前工作树文件并定位到对应行">在编辑器打开</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
+        <button id="returnReview" hidden>回到审查</button><button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="authors" title="查询目标侧光标或选中行的最后修改人">行作者</button><button id="open" title="在编辑器中打开当前工作树文件并定位到对应行">在编辑器打开</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
       </div>
     </header>
     <section id="inspection" hidden aria-label="修复验收"></section>

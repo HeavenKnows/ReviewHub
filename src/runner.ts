@@ -28,6 +28,7 @@ function busy(error: unknown) {
 
 export async function run(core: Tasks, id: string, progress?: Progress, session?: CodexSession) {
   const queued = core.task(id)
+  if (queued.state === 'cancelled') return queued
   check(queued.mode !== 'manual' && queued.state === 'queued', '请选择排队中的 AI 任务。')
   const codex = queued.mode === 'codex'
   const executable = process.env['REVIEWHUB_' + queued.mode.toUpperCase()] || queued.mode
@@ -79,6 +80,8 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
   let t
   while (!t) {
     core.tx(() => core.recover())
+    const waiting = core.task(id)
+    if (waiting.state === 'cancelled') return waiting
     const available = !core
       .writers()
       .some((other) => other.payload.worktreeId === queued.payload.worktreeId)
@@ -86,6 +89,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     const before = available ? core.prepareLive(queued.reviewId, 'before') : undefined
     t = core.tx(() => {
       const target = core.task(id)
+      if (target.state === 'cancelled') return target
       check(target.state === 'queued', 'Task no longer queued')
       const busy = core
         .writers()
@@ -110,6 +114,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       await delay(2000)
     }
   }
+  if (t.state === 'cancelled') return t
   const output = path.join(core.home, 'tasks', id, 'result.json')
   const schema = path.join(__dirname, '../schemas/managed.v1.json')
   let failure: string | undefined

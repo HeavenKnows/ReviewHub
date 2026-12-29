@@ -730,6 +730,32 @@ export class Reviews extends Store {
     this.save(r)
     return { comment: c, review: r, previousUpdatedAt }
   }
+  moduleView(id: string, p: string, repairId?: string, plain = false) {
+    const r = this.review(id)
+    const file = r.files.find((f) => f.path === p)
+    check(!r.readOnly && file && !file.skip, '该文件不在模块范围内。')
+    const current = this.cachedSnapshot(r.current).files[p]
+    const after = current ? this.blob(current.hash) : ''
+    const source = { after, before: '', originalPath: p, hunks: [], moduleView: 'plain' }
+    if (!repairId) return current ? source : this.compare(id, p)
+    const t = this.task(repairId)
+    const change = t.changes?.find((c) => c.path === p)
+    check(t.reviewId === id && t.after && change, '该文件没有对应的修复。')
+    const originalPath = change.from ?? p
+    const old = this.cachedSnapshot(t.payload.beforeSnapshotId).files[originalPath]
+    if (old?.skip) return source
+    const before = old ? this.blob(old.hash) : ''
+    if (before === after) return source
+    if (plain && current) return { ...source, moduleView: 'hidden' }
+    const modified = this.cachedSnapshot(t.after).files[p]?.hash !== current?.hash
+    return {
+      before,
+      after,
+      originalPath,
+      moduleView: modified ? 'later' : 'repair',
+      hunks: git.hunks(before, after),
+    }
+  }
   compare(id: string, p: string, taskId?: string, sinceRepair = false, original = false) {
     const r = this.review(id),
       t = taskId ? this.task(taskId) : undefined

@@ -697,7 +697,7 @@ export function disk(
   a.complete = false
   return a
 }
-export function hunks(oldText: string, newText: string) {
+function patchText(oldText: string, newText: string) {
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rh-'))
   try {
     for (const [key, text] of [
@@ -711,21 +711,33 @@ export function hunks(oldText: string, newText: string) {
         ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'a', 'b'],
         { cwd: tmp, env: gitEnv(), timeout: 10000, maxBuffer: 12 * 1024 * 1024, stdio: 'pipe' },
       )
-      return []
+      return ''
     } catch (e: any) {
       if (e.status !== 1) throw Error('Cannot calculate hunks')
-      return [...String(e.stdout).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => ({
-        start: Math.max(0, +m[3] - 1),
-        // A zero-length side names the line preceding the insertion point.
-        oldIndex: +m[1] - Number(Number(m[2] ?? 1) !== 0),
-        index: +m[3] - Number(Number(m[4] ?? 1) !== 0),
-        count: Number(m[4] ?? 1),
-        oldCount: Number(m[2] ?? 1),
-      }))
+      return String(e.stdout)
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+}
+// Replay only the change between the two worktree snapshots. A conflict
+// must not import an excluded commit or overwrite the combined review.
+export function projectRepair(before: string, reviewed: string, after: string) {
+  const merged = mergeEdits(before, reviewed, after, patchText(before, reviewed), patchText(before, after))
+  if (merged.overrides.length || Buffer.byteLength(merged.text) > maxSize) return
+  return merged.text
+}
+export function hunks(oldText: string, newText: string) {
+  return [...patchText(oldText, newText).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(
+    (m) => ({
+      start: Math.max(0, +m[3] - 1),
+      // A zero-length side names the line preceding the insertion point.
+      oldIndex: +m[1] - Number(Number(m[2] ?? 1) !== 0),
+      index: +m[3] - Number(Number(m[4] ?? 1) !== 0),
+      count: Number(m[4] ?? 1),
+      oldCount: Number(m[2] ?? 1),
+    }),
+  )
 }
 
 export function lineCount(text: string) {
@@ -1017,4 +1029,82 @@ export function historyRefs(root: string) {
     .map((row) => row.split('\0'))
     .filter(([name, sym]) => name && !sym)
     .map(([name]) => name)
+}
+
+// Read only the requested target lines. Use the exact displayed text when
+// the target is a worktree, index or synthetic comparison.
+export function lineAuthors(
+  root: string,
+  p: string,
+  text: string,
+  first: number,
+  last: number,
+  revision?: string,
+) {
+  safePath(root, p)
+  check(typeof text === 'string' && Buffer.byteLength(text) <= maxSize, '文件过大，无法查询行作者。')
+  check(
+    Number.isSafeInteger(first) &&
+      Number.isSafeInteger(last) &&
+      first >= 1 &&
+      first <= last &&
+      last <= lineCount(text),
+    '请选择有效的代码行。',
+  )
+  if (revision) check(/^[a-f0-9]{40,64}$/.test(revision), '无效的提交。')
+  const groups: {
+    first: number
+    last: number
+    oid: string
+    author: string
+    date: string
+    summary: string
+  }[] = []
+  if (!revision) {
+    const head = line(root, 'rev-parse', '--revs-only', 'HEAD')
+    if (!head || !line(root, '--literal-pathspecs', 'ls-tree', '--name-only', head, '--', p))
+      return [{ first, last, oid: '', author: '尚未提交', date: '', summary: '当前 HEAD 中没有此文件' }]
+  }
+  const output = git(
+    root,
+    [
+      'blame',
+      '--line-porcelain',
+      '-L',
+      first + ',' + last,
+      ...(revision ? [revision] : ['--contents', '-']),
+      '--',
+      p,
+    ],
+    revision ? undefined : text,
+  )
+  let row = first
+  for (const part of output.toString().split('\n')) {
+    const header = /^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$/.exec(part)
+    if (header) {
+      check(+header[2] === row, '行作者范围不匹配。')
+      const oid = /^0+$/.test(header[1]) ? '' : header[1]
+      const prev = groups.at(-1)
+      if (prev?.oid === oid) prev.last = row
+      else
+        groups.push({
+          first: row,
+          last: row,
+          oid,
+          author: oid ? '' : '未提交或与 HEAD 不同',
+          summary: '',
+          date: '',
+        })
+      row++
+      continue
+    }
+    const g = groups.at(-1)
+    if (!g?.oid) continue
+    if (part.startsWith('author ')) g.author = part.slice(7)
+    if (part.startsWith('author-time '))
+      g.date = new Date(Number(part.slice(12)) * 1000).toISOString().slice(0, 10)
+    if (part.startsWith('summary ')) g.summary = part.slice(8)
+  }
+  check(row === last + 1, '无法完整解析行作者。')
+  return groups
 }

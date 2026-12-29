@@ -22,6 +22,7 @@ const titles = {
   findFile: '查找仓库文件',
   includeFile: '加入审查范围',
   diff: '查看差异',
+  lineAuthors: '查看所选行最后修改人',
   locate: '在仓库文件中定位',
   reviewed: '标记为已审',
   unreviewed: '改回未审',
@@ -93,6 +94,7 @@ const icons = {
   reviewed: 'check',
   unreviewed: 'discard',
   diff: 'diff',
+  lineAuthors: 'person',
   locate: 'target',
   resolve: 'check',
   reopen: 'discard',
@@ -250,7 +252,8 @@ p.contributes = {
       'aiPending:accept edit delete',
       'aiDraft:edit delete selected resolve',
       'aiReadOnly:edit delete resolve',
-      'task:fix copy cancel',
+      'task:fix copy',
+      'activeTask:cancel copy',
       'scopeGroup:add',
       'scope:remove',
       'repositoryCandidate:includeFile',
@@ -260,7 +263,11 @@ p.contributes = {
       return menu(keys, 'view == ' + view + ' && viewItem == ' + kind, 'inline')
     }),
     'editor/context': menu('add diff reviewed unreviewed', 'editorTextFocus', 'reviewhubMore'),
-    'editor/title': menu('ask', 'reviewhub.canComment && resourceScheme != reviewhub', 'navigation'),
+    'editor/title': [
+      ...menu('ask lineAuthors', 'reviewhub.canComment && resourceScheme != reviewhub', 'navigation'),
+      ...menu('reviewed', 'reviewhub.reviewFile == pending', 'navigation'),
+      ...menu('unreviewed', 'reviewhub.reviewFile == reviewed', 'navigation'),
+    ],
     'explorer/context': menu(
       'module files add',
       'resourceScheme == file || resourceScheme == vscode-remote',

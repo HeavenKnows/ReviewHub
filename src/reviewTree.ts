@@ -225,7 +225,15 @@ function taskGroup(tasks: Task[], label: (task: Task) => string) {
               : t.state === 'queued'
                 ? 'clock'
                 : 'warning',
-          { id: t.id, detail: label(t), action: 'status' },
+          {
+            id: t.id,
+            detail: t.cancelRequested && t.state === 'running' ? '正在停止' : label(t),
+            action: 'status',
+            viewKind:
+              ['queued', 'running', 'interrupted'].includes(t.state) && !t.cancelRequested
+                ? 'activeTask'
+                : 'task',
+          },
         ),
       ),
   )

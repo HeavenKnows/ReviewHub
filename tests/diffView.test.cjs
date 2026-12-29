@@ -191,6 +191,22 @@ if (browser) {
     check(firstAdded.isConnected && firstAdded.clientWidth > width-40)
   }
   document.body.style.width=''
+  const plain={...method,id:'module',moduleView:'plain',before:'',after:lines.join('\\n'),hunks:[]}
+  send({...plain,after:'const item=1;\\n'.repeat(3000)})
+  check(!rows.querySelector('.fold') && rows.querySelector('.sourceChunk'))
+  move(2300,false,false)
+  check(rows.querySelector('.after.caret')?.dataset.line==='2300')
+  send(plain)
+  check(!el('mark').hidden && !el('nextFile').hidden && !rows.querySelector('.changed,.fold,.before'))
+  key('ArrowDown',{shiftKey:true})
+  el('authors').click()
+  check(sent.at(-1).type==='lineAuthors' && sent.at(-1).first===0 && sent.at(-1).last===1)
+  send({type:'state',id:'module',comments:[],stale:true,refreshable:true,writable:false})
+  check(sent.at(-1).type==='refresh' && sent.at(-1).automatic)
+  send({...method,moduleView:'repair'})
+  check(el('original').innerText==='当前源码' && !el('mark').hidden && rows.querySelector('.changed'))
+  el('original').click()
+  check(sent.at(-1).type==='toggleModule')
   send({...method,id:'accept',task:true,inspection:{position:1,total:2,label:'待验收',location:'src/a.cpp',comment:'<i>text</i>',report:'fixed'}})
   const inspect=el('inspection')
   check(!inspect.hidden && !inspect.querySelector('i') && inspect.innerText.includes('fixed'))
@@ -200,10 +216,83 @@ if (browser) {
   check(!inspect.querySelector('.primary').disabled)
   send({type:'state',id:'accept',comments:[],inspection:undefined})
   check(inspect.hidden)
+  // Return after AI updated a file while another page was active.
+  const stale={stale:true,refreshable:true,writable:false,comments:[]}
+  send({...plain,...stale,restore:true})
+  check(sent.at(-1).type==='refresh' && sent.at(-1).id==='module')
+  const refreshedCount=sent.length
+  send({type:'state',id:'module',...stale,resume:true})
+  check(sent.length===refreshedCount)
+  send(plain)
+  const plus=rows.querySelector('.after.caret .plus')
+  check(plus && !plus.hidden && getComputedStyle(plus).opacity==='1')
+  plus.dispatchEvent(new PointerEvent('pointerdown',{button:0}))
+  send({type:'state',id:'module',...stale})
+  check(sent.length===refreshedCount)
+  window.dispatchEvent(new Event('blur'))
+  window.dispatchEvent(new PointerEvent('pointerup'))
+  check(sent.length===refreshedCount+1 && sent.at(-1).type==='refresh')
+  send(plain)
+  rows.querySelector('.after .plus').click()
+  const pendingDraft=rows.querySelector('textarea')
+  pendingDraft.value='unfinished'
+  pendingDraft.dispatchEvent(new Event('input'))
+  send({type:'state',id:'module',...stale})
+  check(pendingDraft.isConnected && sent.length===refreshedCount+1)
+  key('Escape')
+  window.dispatchEvent(new Event('focus'))
+  check(sent.length===refreshedCount+2 && sent.at(-1).type==='refresh')
+  send(plain)
+  rows.querySelector('.after .plus').click()
+  check(rows.querySelector('textarea').value==='unfinished')
+  key('Escape')
+  send({...method,task:true,canReturn:true,writable:false})
+  el('returnReview').click()
+  check(sent.at(-1).type==='returnReview')
+  send({type:'state',resume:true,id:'missed-page'})
+  check(sent.at(-1).type==='ready')
   check(!errors.length)
   document.documentElement.dataset.test='pass'
   </script></body></html>`,
     )
+    runBrowser(f, html)
+  })
+  test('Repair chat can steer, request stop and continue typing during a run', (t) => {
+    const f = fixture()
+    t.after(f.cleanup)
+    const html = path.join(f.dir, 'chat.html')
+    const url = (f) => require('node:url').pathToFileURL(path.resolve(f)).href
+    const body = read('src/chat.ts').split('<body>')[1].split('<script')[0]
+    fs.writeFileSync(
+      html,
+      `<!doctype html><html><meta charset="utf-8"><style>${read('media/fixes.css')}</style><body>${body}
+<script>window.addEventListener('error',e=>{document.documentElement.dataset.error=e.message})
+const sent=[]
+function acquireVsCodeApi(){return {postMessage(m){sent.push(m)}}}
+const emit=data=>window.dispatchEvent(new MessageEvent('message',{data}))
+</script><script src="${url('dist/markdown.js')}"></script><script src="${url('media/preview.js')}"></script><script>${read('media/fixes.js')}</script><script>
+const t={id:'live',files:[],issues:[{id:'c',path:'a.cpp',body:'fix this please',location:'L1'}],eligible:[],state:'running',warnings:[],tests:[],progress:[],cancellable:true,acceptsInput:true}
+emit({type:'turns',turns:[t],writable:true})
+const insist=(b,m)=>{if(!b)throw Error(m)}
+input.value='followup';input.oninput()
+insist(send.textContent==='下一轮发送'&&!send.disabled,'queue button')
+emit({type:'activity',id:t.id,state:{steerable:true}})
+insist(send.textContent==='补充本轮'&&!send.disabled,'steer button')
+send.click()
+insist(sent.at(-1).steer&&sent.at(-1).scope==='live','steer message')
+emit({type:'submitted'})
+insist(!input.value&&!input.disabled,'input')
+document.querySelector('#stop').click()
+insist(sent.at(-1).type==='stop'&&sent.at(-1).id==='live','stop')
+emit({type:'turns',turns:[{...t,state:'cancelled',end:'now',acceptsInput:false,cancellable:false}],writable:true})
+insist(document.querySelector('#activity').hidden,'finished')
+document.documentElement.dataset.test='pass'
+</script></body></html>`,
+    )
+
+    runBrowser(f, html)
+  })
+  function runBrowser(f, html) {
     const output = require('node:child_process').execFileSync(
       browser,
       [
@@ -219,7 +308,7 @@ if (browser) {
       { encoding: 'utf8', timeout: 60000, maxBuffer: 4 * 1024 * 1024, stdio: 'pipe' },
     )
     assert.match(output.slice(0, 400), /data-test="pass"/)
-  })
+  }
 }
 
 test('Diff folding preserves changed functions on both sides without expanding unrelated methods', () => {

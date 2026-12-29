@@ -44,6 +44,7 @@ async function serve(core: Tasks, mcp: boolean) {
           ![
             'deleteReview',
             'exclusionOptions',
+            'lineAuthors',
             'setExclusions',
             'project',
             'worktrees',
@@ -148,18 +149,42 @@ async function main() {
     check(repo, 'Explicit --repo required')
     const session = new CodexSession()
     try {
+      // Keep repairs serial, but consume control messages while a turn is running.
+      let tail = Promise.resolve()
       for await (const line of createInterface({ input: process.stdin, terminal: false })) {
-        const { id } = JSON.parse(line)
-        try {
-          check(core.task(id).mode === 'codex', 'Expected a queued Codex task')
-          const progress = (message: string, activity?: object) => send({ id, message, activity })
-          const result = await execute(core, { op: 'task.run', id, progress }, repo, session)
-          send({ id, result })
-        } catch (e) {
-          session.dispose()
-          send({ id, error: err(e) })
+        const { id, request } = JSON.parse(line)
+        if (request?.op === 'steer') {
+          const { taskId, text } = request
+          if (typeof text !== 'string' || !(await session.steer(taskId, text))) {
+            send({ id, error: '未确认本轮收到补充，输入已保留。请核对本轮结果。' })
+            continue
+          }
+          try {
+            core.tx(() => core.event(core.task(taskId), 'steer ' + text))
+          } catch {
+            // The agent already accepted this input. Do not invite a duplicate send.
+          }
+          send({ id, result: true })
+          continue
         }
+        tail = tail.then(async () => {
+          try {
+            const task = core.task(id)
+            if (task.state === 'cancelled') {
+              send({ id, result: task })
+              return
+            }
+            check(task.mode === 'codex', 'Expected a queued Codex task')
+            const progress = (message: string, activity?: object) => send({ id, message, activity })
+            const result = await execute(core, { op: 'task.run', id, progress }, repo, session)
+            send({ id, result })
+          } catch (e) {
+            session.dispose()
+            send({ id, error: err(e) })
+          }
+        })
       }
+      await tail
     } finally {
       session.dispose()
     }

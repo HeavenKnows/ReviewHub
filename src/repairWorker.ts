@@ -102,6 +102,10 @@ export class RepairWorker {
     }
     return this.client.run(t.id, progress)
   }
+  async steer(taskId: string, text: string) {
+    if (!this.client || this.client.closed) throw Error('当前会话已结束，请等本轮结束后补充。')
+    await this.client.run(randomUUID(), () => {}, { op: 'steer', taskId, text })
+  }
   dispose() {
     this.client?.retire()
     this.client = undefined

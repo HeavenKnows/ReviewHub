@@ -42,7 +42,8 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
   })
   const { FixChat } = require(outfile),
     probe = require(mock)
-  const reviews = []
+  const reviews = [],
+    control = []
   const requests = [],
     opens = []
   const chat = new FixChat(
@@ -51,6 +52,9 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
       review: (...args) => reviews.push(args),
       source: (...args) => opens.push(args),
       open: (...args) => opens.push(args),
+      input: () => ({ acceptsInput: true, queuedText: '' }),
+      stop: async (id) => control.push(['stop', id]),
+      supplement: async (...args) => control.push(args),
       adjust: async (request) => requests.push(request),
       jump: async (...args) => opens.push(args),
     },
@@ -83,6 +87,16 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
   await probe.receive({ type: 'adjust', scope: 'all', text: '统一调整', ids: [c.id] })
   assert.deepEqual(requests[1], { kind: 'all', text: '统一调整' })
   await probe.receive({ type: 'adjust', scope: 'invalid', text: 'invalid' })
+  await probe.receive({ type: 'stop', id: task.id })
+  assert.deepEqual(control, [])
+  chat.update(review, [{ ...task, mode: 'codex', state: 'running', report: undefined }])
+  await probe.receive({ type: 'supplement', scope: task.id, text: '继续', steer: true })
+  await probe.receive({ type: 'stop', id: 'wrong' })
+  await probe.receive({ type: 'stop', id: task.id })
+  assert.deepEqual(control, [
+    [task.id, '继续', true],
+    ['stop', task.id],
+  ])
   chat.update({ ...review, status: 'complete' }, [task])
   await probe.receive({ type: 'adjust', scope: task.id, text: 'invalid' })
   await probe.receive(inspect)

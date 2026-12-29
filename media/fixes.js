@@ -91,6 +91,13 @@ function showAction(text) {
 let liveById = {}
 function updateStatus() {
   const active = previous.find((t) => t.state === 'running') || previous.find((t) => t.state === 'queued')
+  const stop = document.querySelector('#stop')
+  stop.hidden = !active?.cancellable
+  if (active) {
+    stop.disabled = active.stopping
+    stop.textContent = active.stopping ? '正在停止…' : active.state === 'queued' ? '取消排队' : '停止'
+    stop.onclick = () => api.postMessage({ type: 'stop', id: active.id })
+  }
   bar.hidden = !active
   if (!active) {
     showAction('')
@@ -189,9 +196,27 @@ function turn(t, index, last) {
         new Date(t.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
       ),
     )
-  if (writable && t.eligible.length) {
+  if (t.cancellable) {
+    const stop = node(
+      'button',
+      'raw stop',
+      t.stopping
+        ? '正在停止…'
+        : t.state === 'queued'
+          ? '取消排队'
+          : t.state === 'running'
+            ? '停止'
+            : '取消任务',
+    )
+    stop.disabled = t.stopping
+    stop.onclick = () => api.postMessage({ type: 'stop', id: t.id })
+    info.append(stop)
+  }
+  if (writable && (t.eligible.length || t.acceptsInput)) {
     const reply = node('button', 'reply-round', '回复本轮')
-    reply.title = '仅对本轮 ' + t.eligible.length + ' 条未解决的评论发送指令'
+    reply.title = t.acceptsInput
+      ? '给本轮修复补充要求'
+      : '仅对本轮 ' + t.eligible.length + ' 条未解决的评论发送指令'
     reply.onclick = () => choose(t.id)
     info.append(reply)
   }
@@ -244,6 +269,14 @@ function turn(t, index, last) {
   }
   section.append(issues)
   if (t.adjustment && total > 1) section.append(message('mine', '我的批量要求', t.adjustment))
+  for (const text of t.supplements ?? []) section.append(message('mine', '我的补充 · 已送达本轮', text))
+  if (t.queuedText) {
+    const queued = message('mine', '我的补充 · 本轮完成后发送', t.queuedText)
+    const withdraw = node('button', 'raw', '撤回排队补充')
+    withdraw.onclick = () => api.postMessage({ type: 'supplement', scope: t.id, text: '' })
+    queued.append(withdraw)
+    section.append(queued)
+  }
   const timeline = node('div', 'timeline')
   renderSteps(timeline, t.steps ?? [])
   section.append(timeline)
@@ -385,7 +418,12 @@ let pending = false,
   scope = '',
   draftIds
 function ids() {
+  const live = inFlight()
+  if (live) return live.issues.map((c) => c.id)
   return previous.filter((t) => scope === 'all' || scope === t.id).flatMap((t) => t.eligible)
+}
+function inFlight() {
+  return previous.find((t) => t.id === scope && t.acceptsInput && !t.stopping)
 }
 function controls() {
   const selected = ids()
@@ -406,7 +444,14 @@ function controls() {
   input.disabled = pending || !writable
   input.placeholder = total ? '告诉 AI 接下来要怎么修改…' : '等待修复结果，或先派发评论…'
   send.disabled = pending || !count || !writable || !input.value.trim() || !!changed
-  send.textContent = pending ? '发送中…' : '发送'
+  const live = inFlight()
+  const direct = live && liveById[live.id]?.steerable
+  if (live) {
+    input.placeholder = direct ? '补充或调整当前修复…' : '本轮结束后，继续修复这批评论…'
+    target.textContent = title + (direct ? ' · 直接补充到本轮' : ' · 完成后自动发送')
+    batch.hidden = true
+  }
+  send.textContent = pending ? '发送中…' : live ? (direct ? '补充本轮' : '下一轮发送') : '发送'
   send.title = '向项目 AI 发送修复指令，允许修改代码。Enter 发送，Shift+Enter 换行'
   for (const section of main.querySelectorAll('.turn')) {
     const button = section.querySelector('.reply-round')
@@ -443,7 +488,14 @@ form.onsubmit = (e) => {
   pending = true
   error.hidden = true
   controls()
-  api.postMessage({ type: 'adjust', scope, ids: ids(), text: input.value.trim() })
+  if (inFlight())
+    api.postMessage({
+      type: 'supplement',
+      scope,
+      text: input.value.trim(),
+      steer: !!liveById[scope]?.steerable,
+    })
+  else api.postMessage({ type: 'adjust', scope, ids: ids(), text: input.value.trim() })
 }
 input.onkeydown = (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return
@@ -463,6 +515,7 @@ window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'activity') {
     const index = previous.findIndex((t) => t.id === m.id)
     if (index < 0 || previous[index].end) return
+    const wasSteerable = liveById[m.id]?.steerable
     liveById[m.id] = m.state
     if (m.turn) {
       const old = previous[index]
@@ -483,6 +536,7 @@ window.addEventListener('message', ({ data: m }) => {
       }
     }
     updateStatus()
+    if (wasSteerable !== m.state?.steerable) controls()
     return
   }
   if (m.type === 'turns') {
@@ -501,7 +555,7 @@ window.addEventListener('message', ({ data: m }) => {
   if (m.type !== 'submitted' && m.type !== 'error') return
   pending = false
   if (m.type === 'submitted') {
-    scope = previous.at(-1)?.id
+    scope = m.scope ?? previous.at(-1)?.id
     input.value = ''
     draftIds = undefined
     toBottom()

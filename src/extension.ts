@@ -75,7 +75,32 @@ export function activate(context: v.ExtensionContext) {
   const worker = new RepairWorker()
   const interactive = new ReviewWorker()
   context.subscriptions.push(worker, interactive)
+  const queuedInputs = new Map<string, string>()
+  const steering = new Set<string>()
   const chat = new FixChat(context, {
+    stop: stopTask,
+    input(taskId) {
+      return { queuedText: queuedInputs.get(taskId) ?? '', acceptsInput: streamingTasks.has(taskId) }
+    },
+    async supplement(taskId, text, steer) {
+      const current = review()
+      const t = tasks.find((x) => x.id === taskId && x.reviewId === current.id)
+      ensure(
+        t && !t.cancelRequested && streamingTasks.has(taskId) && ['running', 'queued'].includes(t.state),
+        '本轮已结束。请检查结果后发送。',
+      )
+      if (steer) {
+        ensure(text && steering.has(taskId), '本轮已无法实时接收补充，请核对后重试。')
+        await worker.steer(taskId, text)
+        if (r?.id === current.id) await reload()
+        return
+      }
+      const combined = [queuedInputs.get(taskId), text].filter(Boolean).join('\n')
+      ensure(!text || combined.length <= 4000, '本轮排队补充累计不能超过 4000 字。')
+      if (text) queuedInputs.set(taskId, combined)
+      else queuedInputs.delete(taskId)
+      chat.update(current, tasks)
+    },
     review(taskId, commentId) {
       if (queue.get(commentId)?.task.id === taskId) void inspectFix(commentId).catch(fail)
     },
@@ -392,6 +417,16 @@ export function activate(context: v.ExtensionContext) {
       !!(snapshot && !snapshot.originalComment && snapshot.id === r?.id && r?.status === 'active') ||
       canComment(u)
     void cmd.executeCommand('setContext', 'reviewhub.canComment', available)
+    const file = r?.status === 'active' && !r.readOnly ? reviewTree?.file(relative(u) ?? '') : undefined
+    void cmd.executeCommand(
+      'setContext',
+      'reviewhub.reviewFile',
+      file?.viewKind === 'reviewedFile'
+        ? 'reviewed'
+        : file && ['file', 'rereviewFile'].includes(file.viewKind ?? '')
+          ? 'pending'
+          : '',
+    )
   }
   let lastCodeColumn = active()?.viewColumn
   function codeColumn() {
@@ -926,7 +961,6 @@ export function activate(context: v.ExtensionContext) {
       ' 个文件'
     void cmd.executeCommand('setContext', 'reviewhub.hasReview', true)
     if (scopeChanged || refreshRanges || refresh || !supplied) repositoryChange.fire()
-    editorContext(active())
     tasks = data.tasks
     queue = acceptanceQueue(r, tasks)
     chat.update(r, tasks)
@@ -937,6 +971,7 @@ export function activate(context: v.ExtensionContext) {
     status.show()
     tree.title = r.title + ' · ' + zh(r.status)
     reviewTree = new ReviewTree(r, tasks, queue, projectSettings(r))
+    editorContext(active())
     home = []
     diffView.update(r)
     change.fire()
@@ -1259,7 +1294,42 @@ export function activate(context: v.ExtensionContext) {
       source: { uri: u, text, external: !projectPath, writable },
     })
   }
+  async function authors(p: string, text: string, first: number, last: number, committed = false) {
+    const id = review().id
+    const result: { revision?: string; groups: ReturnType<typeof import('./git').lineAuthors> } = await rpc(
+      'lineAuthors',
+      { path: p, text, first, last, committed },
+    )
+    if (r?.id !== id) return
+    const picked = await win.showQuickPick(
+      result.groups.map((g) => ({
+        label:
+          'L' +
+          g.first +
+          (g.last === g.first ? '' : '–' + g.last) +
+          '  ' +
+          g.author.replaceAll('$(', '＄('),
+        description: g.date + '  ' + g.oid.slice(0, 9),
+        detail: g.summary.replaceAll('$(', '＄('),
+        oid: g.oid,
+      })),
+      {
+        title: '最后修改 · ' + p + ' · ' + (result.revision?.slice(0, 9) ?? '以当前 HEAD 为参照'),
+        placeHolder: '选择一条记录复制提交 ID，Esc 关闭',
+      },
+    )
+    if (picked?.oid) await v.env.clipboard.writeText(picked.oid)
+  }
+  function moduleFile(current: Review, p: string) {
+    return (
+      !current.readOnly &&
+      !showWorkingChanges(current.scopes, p) &&
+      current.files.some((f) => f.path === p && !f.skip)
+    )
+  }
   type DiffOptions = {
+    moduleView?: boolean
+    plain?: boolean
     original?: boolean
     background?: DiffPage
     source?: { uri: v.Uri; text: string; external: boolean; writable: boolean }
@@ -1275,11 +1345,25 @@ export function activate(context: v.ExtensionContext) {
     const current = review(),
       request = ++diffRequest
     const mark = override === undefined ? undefined : current.overrides?.[override]
+    const moduleView = options.moduleView && moduleFile(current, p)
+    const repairId = moduleView
+      ? [...tasks]
+          .reverse()
+          .find((t) => t.mode !== 'manual' && t.after && t.changes?.some((c) => c.path === p))?.id
+      : undefined
     const data: Comparison = source
       ? { before: '', after: source.text, originalPath: p, hunks: [] }
       : mark
         ? await rpc('merge.preview', { index: override, withHunks: true })
-        : await rpc('compare', { path: p, taskId: task?.id, sinceRepair, original: options.original })
+        : await rpc('compare', {
+            path: p,
+            taskId: task?.id,
+            sinceRepair,
+            original: options.original,
+            moduleView,
+            repairId,
+            plain: options.plain,
+          })
     if (
       request !== diffRequest ||
       r?.id !== current.id ||
@@ -1304,6 +1388,7 @@ export function activate(context: v.ExtensionContext) {
       data,
       source ? !source.writable : !!task || !!mark || !!options.original,
       !!source,
+      !!task && !sinceRepair,
     )
     const inspection = options.inspect
     function inspectState() {
@@ -1331,7 +1416,7 @@ export function activate(context: v.ExtensionContext) {
         diff: page,
         inspection: inspection ? inspectState : undefined,
         external: source?.external,
-        review: current,
+        review: r,
         line,
         historical,
         async handle(message) {
@@ -1357,6 +1442,10 @@ export function activate(context: v.ExtensionContext) {
             case 'forward':
               diffRequest++
               return diffView.navigate(r, action.type === 'forward')
+            case 'returnReview':
+              return diff(p, { moduleView: moduleFile(r, p) })
+            case 'toggleModule':
+              return diff(p, { moduleView: true, plain: action.plain, line: action.line })
             case 'toggleOriginal':
               return diff(p, { original: action.original })
             case 'refresh':
@@ -1364,12 +1453,17 @@ export function activate(context: v.ExtensionContext) {
               return diff(p, {
                 ...options,
                 background: action.automatic ? page : undefined,
-                line: action.line ?? options.line,
+                plain: false,
+                line: moduleView && action.automatic ? undefined : (action.line ?? options.line),
               })
             case 'file': {
               const target = nextFile(task?.changes ?? r.files, p, action.direction)
               ensure(target, '没有其他可查看的文件。')
-              return diff(target, { task, inspect: options.inspect })
+              return diff(target, {
+                task,
+                inspect: options.inspect,
+                moduleView: !task && moduleFile(r, target),
+              })
             }
             case 'mark': {
               ensure(reviewTree?.file(p), '文件已不在审查中。')
@@ -1389,9 +1483,18 @@ export function activate(context: v.ExtensionContext) {
                 p,
                 1,
               )
-              if (next) await diff(next)
+              if (next) await diff(next, { moduleView: moduleFile(r, next) })
               return
             }
+            case 'lineAuthors':
+              ensure(!source?.external, '请在项目内选择代码。')
+              return authors(
+                p,
+                data.after,
+                action.first,
+                action.last,
+                !task && !mark && !source && data.repairView !== 'repaired',
+              )
             case 'jump':
               return jumpFromDiff(
                 page,
@@ -1569,6 +1672,25 @@ export function activate(context: v.ExtensionContext) {
     thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded
     threadContext(editor)
   }
+  async function stopTask(id: string) {
+    const current = review()
+    const t = tasks.find((x) => x.reviewId === current.id && x.id === id)
+    ensure(t && ['queued', 'running', 'interrupted'].includes(t.state), '该任务已结束。')
+    const external = t.state === 'interrupted' || (t.state === 'running' && t.mode === 'manual')
+    if (
+      external &&
+      !(await win.showWarningMessage(
+        '请先确认外部写入进程已经停止。已有改动将保留。',
+        { modal: true },
+        '已停止，取消任务',
+      ))
+    )
+      return
+    ensure(r?.id === current.id, '审查已切换。')
+    await rpc('task.cancel', { id, confirm: external })
+    queuedInputs.delete(id)
+    if (r?.id === current.id) await reload()
+  }
   const streamingTasks = new Set<string>()
   async function launch(t: Task) {
     const target = review()
@@ -1578,13 +1700,16 @@ export function activate(context: v.ExtensionContext) {
     )
     if (streamingTasks.has(t.id)) return
     if (!tasks.some((x) => x.id === t.id)) tasks.push(t)
-    chat.show(target, tasks)
     streamingTasks.add(t.id)
+    chat.show(target, tasks)
+    let completed = false
     try {
       const progress: Progress = (message, activity) => {
         if (r?.id !== t.reviewId) return
         const live = tasks.find((x) => x.id === t.id)
         if (!live || !['queued', 'running'].includes(live.state)) return
+        if (activity?.steerable === true) steering.add(t.id)
+        if (activity?.steerable === false) steering.delete(t.id)
         if (activity?.session || message) live.state = 'running'
         if (activity?.session)
           live.events.push({ at: new Date().toISOString(), type: 'session ' + activity.session })
@@ -1602,15 +1727,27 @@ export function activate(context: v.ExtensionContext) {
         if (index >= 0) tasks[index] = result
         chat.update(r, tasks)
       }
+      completed = !!result.report
       log.appendLine(zh(t.mode) + ' ' + t.id + ' · ' + result.state)
-      if (result.state !== 'succeeded')
+      if (result.state === 'cancelled')
+        void win.showInformationMessage('ReviewHub · 任务已取消，已有改动保留，请核对。')
+      else if (result.state !== 'succeeded')
         void win.showWarningMessage(
           'ReviewHub · ' + zh(result.state) + ' · ' + zh(result.warnings[0] || '请查看修复对话。'),
         )
       else void win.showInformationMessage('ReviewHub · 修复完成，请验收。')
     } finally {
       streamingTasks.delete(t.id)
+      steering.delete(t.id)
+      const text = queuedInputs.get(t.id)
+      queuedInputs.delete(t.id)
       if (r?.id === t.reviewId) await reload()
+      if (text) {
+        const targets = completed && r?.id === t.reviewId ? followTargets(r, tasks, t.id) : []
+        if (!targets.length || targets.length !== t.payload.comments.length)
+          void win.showWarningMessage('本轮中断或评论范围已变化，未发送排队补充。')
+        else await dispatch(targets, false, { kind: 'round', taskId: t.id, text })
+      }
     }
   }
   async function dispatch(comments: Comment[], manual = false, followUp?: FollowUp) {
@@ -2336,6 +2473,18 @@ export function activate(context: v.ExtensionContext) {
       ensure(x?.thread, '请在圈选的代码范围内提问。')
       return askSelection(x)
     }
+    if (k === 'lineAuthors') {
+      const editor = active()
+      const p = relative(editor?.document.uri)
+      ensure(editor && p && sources.has(p), '请在项目代码中选中行。')
+      const { start, end } = editor.selection
+      return authors(
+        p,
+        editor.document.getText(),
+        start.line + 1,
+        end.line + 1 - Number(end.character === 0 && end.line > start.line),
+      )
+    }
     if (k === 'source' && x?.kind === 'override') {
       const mark = current.overrides?.[x.index]
       ensure(mark && x.id === current.id, '审查已切换，请重新选择。')
@@ -2347,6 +2496,10 @@ export function activate(context: v.ExtensionContext) {
         activePath() ||
         (await win.showQuickPick(current.files.map((f) => f.path)))
       if (!p) return
+      if (k === 'source' && x?.kind === 'file' && moduleFile(current, p)) {
+        ensure(x.id === current.id, '审查已切换。')
+        return diff(p, { moduleView: true })
+      }
       if (k === 'source') return open(p)
       if (k === 'diff') return diff(p)
       ensure(!x?.id || x.id === current.id, '审查已切换。')
@@ -2409,7 +2562,11 @@ export function activate(context: v.ExtensionContext) {
         ) {
           const file = current.files.find((f) => f.path === a.path || f.from === a.path)
           if (file && !file.skip)
-            return diff(file.path, { line: a.range.startLine + 1, historical: a.status === 'historical' })
+            return diff(file.path, {
+              line: a.range.startLine + 1,
+              historical: a.status === 'historical',
+              moduleView: a.status !== 'historical' && moduleFile(current, file.path),
+            })
         }
         let editor
         if (['ambiguous', 'outdated'].includes(a.status)) {
@@ -2489,15 +2646,7 @@ export function activate(context: v.ExtensionContext) {
         await v.env.clipboard.writeText(dir)
         void win.showInformationMessage('已复制工作区路径 · ' + dir)
       }
-      if (
-        k === 'cancel' &&
-        (await win.showWarningMessage(
-          '确认取消任务？请确保手动写入已停止。已有改动将保留。',
-          { modal: true },
-          '取消任务',
-        ))
-      )
-        await rpc('task.cancel', { id: t.id, confirm: true })
+      if (k === 'cancel') return stopTask(t.id)
       if (
         k === 'run' &&
         (await win.showWarningMessage(

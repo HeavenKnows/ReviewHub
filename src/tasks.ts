@@ -2,10 +2,11 @@ import { AI, isProvider, validModel, validEffort } from './providers'
 import { skillNames, skillPrompt } from './reviewSkills'
 import { buildEvidence } from './evidence'
 import { Reviews } from './reviews'
-import { safePath, stillMatches, workingEntry } from './git'
+import { safePath, stillMatches, workingEntry, projectRepair, lineCount } from './git'
 import { relocate } from './anchors'
 import { canContinue, followTargets } from './followUp'
 import {
+  hash,
   Task,
   Snapshot,
   FollowUp,
@@ -458,9 +459,8 @@ export class Tasks extends Reviews {
       if (report) t.evidence = buildEvidence(t, report, before, after, this.blob)
       if (r.readOnly && !r.branch?.checkout) {
         this.saveSnapshot(after)
-        // Keep the creation snapshot immutable. Project only verified edits to
-        // reviewed files whose pre-repair bytes match this single comparison.
-        if (report && !unsafe && r.initialScopes.length === 1) {
+        // Keep the initial review and the real before/after evidence immutable.
+        if (report && !unsafe) {
           const current = this.snap(r.current)
           const reviewed = new Set(r.files.filter((f) => !f.skip).map((f) => f.path))
           const applied: string[] = []
@@ -470,10 +470,32 @@ export class Tasks extends Reviews {
               !reviewed.has(path) ||
               !current.files[path] ||
               after.files[path]?.skip ||
-              fingerprint(before.files[path]) !== fingerprint(current.files[path])
+              before.files[path]?.skip
             )
               continue
-            if (after.files[path]) current.files[path] = after.files[path]
+            if (fingerprint(before.files[path]) !== fingerprint(current.files[path])) {
+              if (r.initialScopes.length < 2) continue
+              let text: string | undefined
+              if (before.files[path] && after.files[path]) {
+                try {
+                  text = projectRepair(
+                    this.blob(before.files[path].hash),
+                    this.blob(current.files[path].hash),
+                    this.blob(after.files[path].hash),
+                  )
+                } catch {
+                  /* Fall back to the real repair snapshots. */
+                }
+              }
+              if (text === undefined) {
+                t.warnings.push('修复与未选提交的改动重叠，未更新合并差异，请查看本轮修复差异 · ' + path)
+                unsafe = true
+                continue
+              }
+              const digest = hash(text)
+              this.put(digest, text)
+              current.files[path] = { ...current.files[path], hash: digest, lines: lineCount(text) }
+            } else if (after.files[path]) current.files[path] = after.files[path]
             else delete current.files[path]
             applied.push(path)
           }

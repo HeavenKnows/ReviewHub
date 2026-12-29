@@ -41,7 +41,7 @@ function activate(t, setup = () => {}) {
       return Object.assign(new Uri(path), { scheme: this.scheme, authority: this.authority })
     }
   }
-  let tree, receive
+  let tree, receive, resume
   const session = { visible: true, onDidChangeVisibility: noop, selection: [], reveal: async () => {} }
   const reveals = [],
     eventsFromHost = []
@@ -124,7 +124,9 @@ function activate(t, setup = () => {}) {
           viewColumn: 1,
           reveal: noop,
           dispose: noop,
-          onDidChangeViewState: noop,
+          onDidChangeViewState: (fn) => {
+            resume = fn
+          },
           onDidDispose: noop,
           webview: {
             asWebviewUri: (x) => x,
@@ -186,6 +188,7 @@ function activate(t, setup = () => {}) {
     reveals,
     eventsFromHost,
     receive: (message) => receive(message),
+    resume: () => resume(),
   }
 }
 
@@ -542,7 +545,7 @@ test('Sidebar offers multi-select file types and directories, cancel preserves r
 })
 
 test('New review offers four modes, with local options and a unified module picker', async (t) => {
-  const { api, f, commands, messages } = activate(t, ({ api }) => {
+  const { api, f, commands, messages, tree, eventsFromHost, receive, resume } = activate(t, ({ api }) => {
     api.ThemeIcon = { Folder: {}, File: {} }
   })
   const start = commands.get('reviewhub.new')
@@ -595,6 +598,21 @@ test('New review offers four modes, with local options and a unified module pick
     { kind: 'directory', path: 'src' },
     { kind: 'file', path: 'main.ts' },
   ])
+  const row = tree
+    .getChildren()
+    .find((g) => g.icon === 'files')
+    .children.find((x) => x.path === 'main.ts')
+  await commands.get('reviewhub.' + row.action)(row)
+  await receive({ type: 'ready' })
+  const opened = eventsFromHost.at(-1)
+  assert.equal(opened.moduleView, 'plain')
+  assert.equal(opened.after, 'staged')
+  resume()
+  assert.equal(eventsFromHost.at(-1).resume, true)
+  assert.equal(eventsFromHost.at(-1).writable, true)
+  await receive({ type: 'mark', id: opened.id })
+  assert.equal(last().files.find((x) => x.path === 'main.ts').progress, 'reviewed')
+  assert.notEqual(eventsFromHost.filter((m) => m.type === 'diff').at(-1).file, 'main.ts')
   all = true
   await start()
   assert.deepEqual(last().scopes, [{ kind: 'repository' }])

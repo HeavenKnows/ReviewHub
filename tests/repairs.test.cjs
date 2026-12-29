@@ -123,6 +123,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
    assert.equal(p.sandbox,'workspace-write')
    send({thread:{id:'thread'}})
  }
+ if(method==='turn/steer'){
+   assert.equal(p.threadId,'thread')
+   assert.equal(p.expectedTurnId,'2')
+   assert.match(p.input[0].text,/补充测试/)
+   send({turnId:'2'})
+   return
+ }
  if(method!=='turn/start')return
  const turnId=String(++n)
  log('turn '+turnId)
@@ -152,20 +159,27 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const report={schemaVersion:1,taskId:task.taskId,attempt:1,comments:[{commentId:item.id,revision:item.revision,outcome:'fixed',report:'done',edits:[],testIndices:[]}],tests:[],changedPaths:[]}
   notify('item/completed',{item:{type:'agentMessage',text:JSON.stringify(report)}})
   notify('turn/completed',{turn:{id:turnId,status:'completed'}})
- },90)
+ },n===2?450:90)
 })
 `,
       { mode: 0o700 },
     )
     const worker = new RepairWorker()
     const ai = { provider: 'codex', model: 'fake', effort: 'medium', skills: 'review-style' }
-    async function submit(review, model = ai.model) {
+    async function submit(review, model = ai.model, supplement = false) {
       const c = f.comment(review)
       const task = f.rpc('enqueue', review.id, { mode: 'codex', ids: [c.id], ai: { ...ai, model } })
       const events = []
-      const result = await worker.run(process.execPath, f.cli, f.env, task, (message, state) =>
-        events.push({ message, state }),
-      )
+      let sent
+      const result = await worker.run(process.execPath, f.cli, f.env, task, (message, state) => {
+        events.push({ message, state })
+        if (supplement && state?.steerable) sent = worker.steer(task.id, '补充测试')
+      })
+      if (supplement) {
+        await sent
+        assert.ok(result.events.some((e) => e.type === 'steer 补充测试'))
+        await assert.rejects(worker.steer(task.id, 'already finished'))
+      }
       assert.doesNotMatch(JSON.stringify(events), /PRIVATE|FOREIGN|schemaVersion/)
       if (result.state !== 'failed') {
         assert.equal(result.state, 'needs_attention')
@@ -176,7 +190,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     try {
       const review = f.create()
       assert.deepEqual(await submit(review), ['needs_attention', 'new'])
-      assert.deepEqual(await submit(review), ['needs_attention', 'continued'])
+      assert.deepEqual(await submit(review, ai.model, true), ['needs_attention', 'continued'])
       assert.deepEqual(await submit(review), ['failed', 'continued'])
       assert.equal(fs.readFileSync(trace, 'utf8'), 'app-server\nturn 1\nturn 2\nturn 3\n')
       assert.deepEqual(await submit(review), ['needs_attention', 'new'])

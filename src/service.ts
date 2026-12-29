@@ -5,6 +5,8 @@ import { preview } from './sourcePreview'
 import { run } from './runner'
 import { check, checkout, followUpSchema } from './model'
 import {
+  lineAuthors,
+  submoduleRoot,
   branchRefs,
   branchStart,
   branchPreview,
@@ -58,6 +60,29 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       check(row, 'Unknown reviews ID')
       check(row.worktree === wt, 'Request outside server worktree')
     }
+  }
+  if (q.op === 'lineAuthors') {
+    const review = core.review(id)
+    let dir = core.sourceRoot(review)
+    const sub = review.submodules?.find((m) => q.path.startsWith(m.path + '/'))
+    let file = q.path
+    if (sub) {
+      const child = submoduleRoot(dir, sub.path)
+      check(child, '请先初始化子模块。')
+      dir = child
+      file = file.slice(sub.path.length + 1)
+    }
+    const target = review.initialScopes[0]
+    const revision =
+      q.committed &&
+      review.initialScopes.length === 1 &&
+      !review.branch?.checkout &&
+      (target.kind === 'commit' || target.kind === 'branch')
+        ? sub
+          ? sub.to
+          : target.target
+        : undefined
+    return { revision, groups: lineAuthors(dir, file, q.text, q.first, q.last, revision) }
   }
   if (q.op === 'task.run')
     return run(core, id, typeof q.progress === 'function' ? q.progress : undefined, session)
@@ -177,6 +202,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         }
       }
       case 'compare':
+        if (q.moduleView === true) return core.moduleView(id, q.path, q.repairId, q.plain === true)
         return core.compare(id, q.path, q.taskId, q.sinceRepair === true, q.original === true)
       case 'add': {
         const { comment, review, previousUpdatedAt, incremental } = core.add(id, q as any, worktree)

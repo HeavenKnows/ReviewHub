@@ -249,6 +249,10 @@ main {
 .unified #columns {
   grid-template-columns: 100%;
 }
+.sourceChunk {
+  /* One unloaded block of 150 lines. */
+  height: calc(150 * max(20px, var(--vscode-editor-font-size, 13px) * 1.55));
+}
 .one-sided .row {
   display: block;
   content-visibility: auto;
@@ -316,6 +320,8 @@ main {
   opacity: 0;
   font-weight: 600;
 }
+.cell.after.caret .plus:not(.bubble),
+.cell.after.selected .plus:not(.bubble),
 .cell:hover .plus,
 .plus:focus-visible {
   opacity: 1;
@@ -325,9 +331,6 @@ main {
 .commented .plus {
   color: var(--accent);
   opacity: 1;
-}
-.readonly .cell:not(.commented) .plus {
-  visibility: hidden;
 }
 .cell.selected {
   background: color-mix(in srgb, var(--accent) 20%, transparent);

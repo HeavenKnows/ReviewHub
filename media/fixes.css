@@ -399,6 +399,20 @@ button:disabled {
 #activity.queued {
   color: var(--accent);
 }
+#stop,
+.stop {
+  flex: none;
+  color: var(--red);
+  border: 1px solid var(--line);
+  background: transparent;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+#stop:hover,
+.stop:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
 #indicator {
   width: 13px;
   height: 13px;

@@ -112,6 +112,11 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     provider: zh(t.mode),
     model: t.mode === 'manual' ? t.agent || '手动任务' : displayModel(t),
     adjustment: t.payload.followUp?.text,
+    stopping: !!t.cancelRequested && t.state === 'running',
+    cancellable: t.state === 'queued' || t.state === 'running' || t.state === 'interrupted',
+    supplements: t.events.filter((e) => e.type.startsWith('steer ')).map((e) => e.type.slice(6)),
+    queuedText: '',
+    acceptsInput: false,
     eligible: t.report
       ? t.payload.comments.filter((c) => available?.get(c.id) === c.revision).map((c) => c.id)
       : [],

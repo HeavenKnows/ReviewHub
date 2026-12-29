@@ -21,12 +21,14 @@ let painters,
   hunk = 0,
   unified = false,
   drag,
+  refreshing,
   selected,
   box,
   sequence = 0,
   cursor,
   anchorLine,
-  caretCell
+  caretCell,
+  sourceObserver
 const positions = new Map()
 const drafts = new Map()
 const pendingWrites = new Map()
@@ -93,6 +95,7 @@ function inspection(data) {
 function state(previous) {
   if (!previous || JSON.stringify(page.inspection) !== JSON.stringify(previous.inspection))
     inspection(page.inspection)
+  el('returnReview').hidden = !page.canReturn
   const mark = el('mark')
   mark.hidden =
     page.outsideBranch || (page.source && !page.stale) || page.task || (!page.stale && !page.writable)
@@ -113,7 +116,15 @@ function state(previous) {
     el('open').disabled = el('prev').disabled = el('next').disabled = true
     el('number').textContent = '无待审差异'
   } else if (page.stale) notice('审查快照已变化，请刷新差异后继续。')
-  document.body.classList.toggle('readonly', !page.writable)
+  else if (page.canReturn && !page.writable) notice('这是历史快照。点击「回到审查」在最新目标侧评论。')
+  else if (previous?.stale || previous?.outsideBranch || (previous?.canReturn && !previous.writable))
+    notice('')
+  if (previous?.outsideBranch && !page.outsideBranch) {
+    rows.hidden = false
+    el('open').disabled = !page.after
+    el('prev').disabled = el('next').disabled = !page.hunks.length
+    highlight(hunk, false)
+  }
   // New cells are decorated on creation. Only refresh markers affected by a state delta.
   if (!previous) return
   if (previous.writable !== page.writable) {
@@ -163,7 +174,21 @@ function decorate(cell) {
     : '点击评论或拖动选择多行 · Shift+↑/↓ 选行 · Ctrl+Alt+C 评论'
   b.setAttribute('aria-label', b.title)
 }
+function refreshIfNeeded() {
+  if (
+    !page?.stale ||
+    !page.refreshable ||
+    refreshing === page.id ||
+    drag ||
+    box?.querySelector('textarea')?.value
+  )
+    return
+  refreshing = page.id
+  post('refresh', { automatic: true, line: cursor.first + 1 })
+}
 function closeBox() {
+  drag = undefined
+  if (page?.stale) queueMicrotask(refreshIfNeeded)
   box?.remove()
   box = undefined
   selected = undefined
@@ -178,7 +203,7 @@ function caret(scroll = false) {
   let cell = find()
   // Keyboard movement must never skip folded context or deleted source rows.
   while (!cell) {
-    const fold = Array.from(rows.querySelectorAll('.fold')).find(
+    const fold = Array.from(rows.querySelectorAll('.fold,.sourceChunk')).find(
       (f) => line >= +f.dataset.start && line < +f.dataset.end,
     )
     if (!fold) return
@@ -305,6 +330,7 @@ function discuss(cell) {
   }
   function submit(immediate) {
     if (!field.value.trim() || !card.isConnected) return
+    if (!page.writable) return notice('代码已变化，草稿已保留。按 Esc 后核对新位置再提交。')
     const requestId = ++sequence
     const text = field.value
     const range = { side, first, last }
@@ -352,7 +378,7 @@ function discuss(cell) {
     save,
   )
   card.append(tabs, field, actions)
-  if (comments.length === 1 && first === last) {
+  if (comments.length === 1 && first === last && comments[0].continuable) {
     reply = comments[0]
     mode('reply')
   } else mode('comment')
@@ -420,13 +446,22 @@ function cell(side, n, changed) {
 window.addEventListener('pointerup', () => {
   if (!drag) return
   drag = undefined
+  if (!selected || !page.writable) {
+    closeBox()
+    refreshIfNeeded()
+    return
+  }
   const end = rows.querySelector('.cell.' + selected.side + '[data-line="' + selected.last + '"]')
   if (end) discuss(end)
 })
-window.addEventListener('pointercancel', () => {
-  drag = undefined
+function cancelDrag() {
+  if (!drag) return
   closeBox()
-})
+  refreshIfNeeded()
+}
+window.addEventListener('pointercancel', cancelDrag)
+window.addEventListener('blur', cancelDrag)
+window.addEventListener('focus', refreshIfNeeded)
 function row(a, b, changed) {
   const r = node('div', 'row')
   if ((!unified && !page.source && page.before && page.after) || b === null)
@@ -482,6 +517,36 @@ function segment(parent, a, b, count, oldCount, changed) {
     }
     for (let i = hi - size; i < hi; i++) add(dest, i)
   }
+  if (page.moduleView === 'plain' || page.moduleView === 'hidden') {
+    // Keep full source scrollable. Materialize distant blocks as they approach the viewport.
+    const block = 150
+    for (let i = 0; i < len; i += block) {
+      const end = Math.min(len, i + block)
+      if (len <= 2000 || i === 0 || end - i < block || contains(i, end)) {
+        draw(parent, i, end, true)
+        continue
+      }
+      const placeholder = node('div', 'sourceChunk')
+      placeholder.dataset.start = i
+      placeholder.dataset.end = end
+      placeholder.onclick = () => {
+        if (!placeholder.isConnected) return
+        sourceObserver.unobserve(placeholder)
+        const part = document.createDocumentFragment()
+        draw(part, i, end, true)
+        placeholder.replaceWith(part)
+      }
+      sourceObserver ??= new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) if (entry.isIntersecting) entry.target.click()
+        },
+        { root: main, rootMargin: '800px' },
+      )
+      sourceObserver.observe(placeholder)
+      parent.append(placeholder)
+    }
+    return
+  }
   if (page.source || len <= (changed ? 400 : 18)) return draw(parent, 0, len)
   // Keep the two sides aligned, including pure deletions and unified replacements.
   let start = 0
@@ -525,11 +590,14 @@ function highlight(i, scroll = true) {
   }
 }
 function render() {
+  sourceObserver?.disconnect()
   closeBox()
   visible.before.clear()
   visible.after.clear()
   const fragment = document.createDocumentFragment()
+  const plain = page.moduleView === 'plain' || page.moduleView === 'hidden'
   const oneSided = !page.source && (!page.before || !page.after)
+  for (const id of ['prev', 'next', 'number']) el(id).hidden = !!page.source || plain
   const single = unified || page.source || oneSided
   main.classList.toggle('unified', !!single)
   main.classList.toggle('one-sided', !!oneSided)
@@ -540,17 +608,28 @@ function render() {
   const left = node(
     'span',
     'origin',
-    '原始  −' + removed + (page.originalPath !== page.file ? '   ' + page.originalPath : ''),
+    (page.moduleView ? '修复前  −' : '原始  −') +
+      removed +
+      (page.originalPath !== page.file ? '   ' + page.originalPath : ''),
   )
   const version =
     page.repairView === 'original' ? '创建时 · 只读' : page.repairView === 'repaired' ? '含修复' : ''
-  const right = node('span', 'target', '目标  +' + added + (version ? ' · ' + version : ''))
+  const right = node(
+    'span',
+    'target',
+    (page.moduleView ? '当前  +' : '目标  +') +
+      added +
+      (version ? ' · ' + version : '') +
+      (page.moduleView === 'later' ? ' · 含后续改动' : ''),
+  )
   el('columns').replaceChildren(
     ...(page.source
       ? [node('span', '', '源码预览 · 只读' + (page.writable ? ' · 可评论' : ''))]
-      : single
-        ? [node('span', '', '原始  −' + removed + '    目标  +' + added)]
-        : [left, right]),
+      : plain
+        ? [node('span', '', '模块审查 · 当前源码 · ' + texts.after.length + ' 行')]
+        : single
+          ? [node('span', '', left.textContent + '    ' + right.textContent)]
+          : [left, right]),
   )
   let a = 0,
     b = 0
@@ -625,8 +704,21 @@ el('layout').onclick = () => {
 }
 el('prevFile').onclick = () => post('file', { direction: -1 })
 el('nextFile').onclick = () => post('file', { direction: 1 })
-el('original').onclick = () => post('toggleOriginal')
+el('original').onclick = () =>
+  page.moduleView ? post('toggleModule', { line: cursor.first + 1 }) : post('toggleOriginal')
 el('open').onclick = () => post('open', { ...cursor, editor: true })
+el('authors').onmousedown = (e) => e.preventDefault()
+el('authors').onclick = () => {
+  const selection = window.getSelection()
+  const cell = (n) => (n?.nodeType === 1 ? n : n?.parentElement)?.closest('.cell.after[data-line]')
+  const a = cell(selection?.anchorNode),
+    b = cell(selection?.focusNode)
+  if (!selection?.isCollapsed && a && b) {
+    const x = +a.dataset.line,
+      y = +b.dataset.line
+    post('lineAuthors', { side: 'after', first: Math.min(x, y), last: Math.max(x, y) })
+  } else post('lineAuthors', selected?.side === 'after' ? selected : cursor)
+}
 window.addEventListener('keydown', (e) => {
   if (!page || e.isComposing) return
   if (e.key === 'BrowserBack' || (e.altKey && e.key === 'ArrowLeft')) return historyAction(false, e)
@@ -686,12 +778,18 @@ function display(m) {
   }
   el('mark').disabled = false
   page = m
+  refreshing = undefined
   for (const id of ['prevFile', 'nextFile', 'prev', 'next', 'number', 'layout'])
     el(id).hidden = !!page.source
   el('back').hidden = !(page.canBack ?? page.source)
   el('forward').hidden = !page.canForward
   el('original').hidden = !page.repairView
   el('original').textContent = page.repairView === 'original' ? '返回修复版' : '查看原版'
+  if (page.moduleView && page.moduleView !== 'plain' && page.after) {
+    el('original').hidden = false
+    el('original').textContent = page.moduleView === 'hidden' ? '修复差异' : '当前源码'
+  }
+  el('authors').hidden = !!page.external || !page.after
   el('open').disabled = !page.after
   // Unchanged lines only have a target cell in unified mode.
   if (page.historical && page.line) unified = false
@@ -724,6 +822,7 @@ function display(m) {
     main.scrollLeft = saved.left
   }
   if (!box) main.focus({ preventScroll: true })
+  refreshIfNeeded()
 }
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'diff') {
@@ -746,17 +845,9 @@ window.addEventListener('message', ({ data: m }) => {
     }
     return
   }
+  if (m.type === 'state' && m.resume && m.id !== page?.id) return requestDiff()
   if (!page || m.id !== page.id) return
   if (m.type === 'state') {
-    if (
-      m.stale &&
-      m.refreshable &&
-      (!page.stale || page.outsideBranch) &&
-      (!box || !box.querySelector('textarea')?.value) &&
-      !drag
-    ) {
-      post('refresh', { automatic: true, line: cursor.first + 1 })
-    }
     const changed =
       selected &&
       box &&
@@ -777,7 +868,9 @@ window.addEventListener('message', ({ data: m }) => {
       }
     }
     state(previous)
+    refreshIfNeeded()
   }
+  if (m.type === 'error' || (m.type === 'done' && m.action === 'refresh')) refreshing = undefined
   if (m.type === 'error' || (m.type === 'done' && ['mark', 'refresh'].includes(m.action)))
     el('mark').disabled = false
   if (m.type === 'error' || (m.type === 'done' && m.action === 'inspect')) {
@@ -785,5 +878,6 @@ window.addEventListener('message', ({ data: m }) => {
   }
   if (m.type === 'error') notice(m.message)
 })
+el('returnReview').onclick = () => post('returnReview')
 el('retry').onclick = requestDiff
 requestDiff()
