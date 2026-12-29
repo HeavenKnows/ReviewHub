@@ -2,6 +2,24 @@ import type { Task } from './model'
 import { reportMessage, displayModel } from './providers'
 import { legacyHeartbeatFailure, repairStatus, zh } from './labels'
 
+// Executions keep independent evidence and cancellation IDs. Only explicit
+// round replies share a frame, including chains restored from older reviews.
+type Round = { root: string; number: number; part: number }
+export function repairRounds(tasks: Task[]) {
+  const rounds = new Map<string, Round>()
+  const parts = new Map<string, number>()
+  for (const task of tasks) {
+    const follow = task.payload.followUp
+    const parent = follow?.kind === 'round' && follow.taskId ? rounds.get(follow.taskId) : undefined
+    const root = parent?.root ?? task.id
+    const part = (parts.get(root) ?? 0) + 1
+    const number = parent?.number ?? parts.size + 1
+    parts.set(root, part)
+    rounds.set(task.id, { root, number, part })
+  }
+  return rounds
+}
+
 // Use the frozen task, never a file path or snippet supplied by the webview.
 export function repairQuestionSource(t: Task, round: number): import('./ask').Source {
   const first = t.payload.comments[0]
@@ -39,9 +57,14 @@ export function repairQuestionSource(t: Task, round: number): import('./ask').So
 }
 
 // Old tasks only persist progress as text. Collapse command chatter for them too.
-export function repairTurn(t: Task, available?: Map<string, number>, findings?: Set<string>) {
+export function repairTurn(
+  t: Task,
+  available?: Map<string, number>,
+  findings?: Set<string>,
+  round?: Round,
+) {
   const progress: string[] = []
-  const steps: { type: 'note' | 'actions'; items: string[] }[] = []
+  const steps: { type: 'note' | 'actions' | 'supplement'; items: string[] }[] = []
   // Combine adjacent tool activity only. Public commentary always keeps its place.
   function action(text: string) {
     const last = steps.at(-1)
@@ -53,6 +76,10 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     failed = 0,
     tools = 0
   for (const e of t.events) {
+    if (e.type.startsWith('steer ')) {
+      steps.push({ type: 'supplement', items: [e.type.slice(6)] })
+      continue
+    }
     if (!e.type.startsWith('chat ')) continue
     const msg = e.type.slice(5).trim()
     if (!msg || reportMessage(msg) || /^(Codex CLI|Claude Code|CodeBuddy CLI) 已启动，正在处理/.test(msg))
@@ -135,6 +162,7 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     )
   return {
     id: t.id,
+    round,
     time: t.events[0]?.at,
     started: t.events.find((e) => e.type === 'running' || e.type.startsWith('session '))?.at,
     end: ['queued', 'running'].includes(t.state) ? undefined : t.events.at(-1)?.at,
@@ -151,7 +179,6 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     adjustment: t.payload.followUp?.text,
     stopping: !!t.cancelRequested && t.state === 'running',
     cancellable: t.state === 'queued' || t.state === 'running' || t.state === 'interrupted',
-    supplements: t.events.filter((e) => e.type.startsWith('steer ')).map((e) => e.type.slice(6)),
     queuedText: '',
     acceptsInput: false,
     eligible: t.report

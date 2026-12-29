@@ -317,7 +317,7 @@ const t={id:'live',files:[],issues:[{id:'c',path:'a.cpp',body:'fix this please',
 emit({type:'turns',turns:[t],writable:true})
 const insist=(b,m)=>{if(!b)throw Error(m)}
 input.value='followup';input.oninput()
-insist(send.textContent==='下一轮发送'&&!send.disabled,'queue button')
+insist(send.textContent==='排队补充'&&!send.disabled,'queue button')
 emit({type:'activity',id:t.id,state:{steerable:true}})
 insist(send.textContent==='补充本轮'&&!send.disabled,'steer button')
 const hit=opts=>input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true,...opts}))
@@ -360,6 +360,25 @@ input.value='why';input.oninput()
 insist(send.disabled && !askSeparate.disabled,'closed review read only')
 askSeparate.click()
 insist(sent.at(-1).type==='askSeparate' && sent.at(-1).scope==='resolved','question on resolved turn')
+emit({type:'asked'})
+const original={...available,eligible:[],round:{root:'available',number:1,part:1}}
+const other={...older,round:{root:'older',number:2,part:1}}
+const follow={...t,id:'follow',adjustment:'adjust this',round:{root:'available',number:1,part:2}}
+emit({type:'turns',turns:[original,other],writable:true})
+main.firstElementChild.open=false
+emit({type:'turns',turns:[original,other,follow],writable:true})
+const firstGroup=main.firstElementChild
+insist(main.querySelectorAll('.turn').length===2 && firstGroup.open,'append to previous frame')
+insist(firstGroup.querySelectorAll('.issues').length===1 && firstGroup.querySelectorAll('.run').length===2,'single original')
+insist(firstGroup.textContent.includes('adjust this') && target.textContent.includes('第 1 轮'),'grouped target')
+emit({type:'activity',id:'follow',state:{steerable:true},turn:{steps:[{type:'note',items:['before']},{type:'supplement',items:['new requirement']},{type:'note',items:['after']}]}})
+const stream=firstGroup.querySelector('.run[data-id="follow"] .timeline')
+insist(stream.childElementCount===3 && stream.children[1].textContent.includes('new requirement'),'stream in correct frame')
+const finished={...available,id:'follow',adjustment:follow.adjustment,round:follow.round}
+emit({type:'turns',turns:[original,other,finished],writable:true})
+input.value='next';input.oninput()
+hit({})
+insist(sent.at(-1).scope==='follow' && sent.at(-1).type==='adjust','next command uses newest execution')
 document.documentElement.dataset.test='pass'
 </script></body></html>`,
     )

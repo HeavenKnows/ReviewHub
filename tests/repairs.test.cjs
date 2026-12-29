@@ -17,6 +17,22 @@ function load(t, source, mock) {
   })
   return [f, require(outfile)]
 }
+test('Round follow-ups retain their frame across other tasks and a history reload', (t) => {
+  const [, { repairRounds }] = load(t, 'chatView')
+  const make = (id, kind, taskId) => ({ id, payload: { followUp: kind ? { kind, taskId } : undefined } })
+  const rounds = repairRounds([
+    make('a'),
+    make('b'),
+    make('c', 'round', 'a'),
+    make('d', 'round', 'c'),
+    make('e', 'all'),
+    make('f', 'round', 'missing'),
+  ])
+  assert.deepEqual(rounds.get('c'), { root: 'a', number: 1, part: 2 })
+  assert.deepEqual(rounds.get('d'), { root: 'a', number: 1, part: 3 })
+  assert.deepEqual(rounds.get('e'), { root: 'e', number: 3, part: 1 })
+  assert.deepEqual(rounds.get('f'), { root: 'f', number: 4, part: 1 })
+})
 test('Read-only questions use the selected repair comments and report, never the task internals', (t) => {
   const [f, { repairQuestionSource }] = load(t, 'chatView')
   const r = f.create()

@@ -8,7 +8,7 @@ function node(tag, cls, text) {
 }
 function markdown(text) {
   const block = reviewMarkdown.block(text, (path, line) =>
-    api.postMessage({ type: 'open', path, line, id: block.closest('.turn')?.dataset.id }),
+    api.postMessage({ type: 'open', path, line, id: block.closest('.run')?.dataset.id }),
   )
   return block
 }
@@ -113,7 +113,11 @@ function updateStatus() {
   const data = liveById[t.id]
   const status = t.state === 'running' ? 'AI 执行中' : t.label
   const title =
-    '第 ' + (previous.indexOf(t) + 1) + ' 轮 · ' + status + (waiting ? ' · ' + waiting + ' 排队' : '')
+    '第 ' +
+    (t.round?.number ?? previous.indexOf(t) + 1) +
+    ' 轮 · ' +
+    status +
+    (waiting ? ' · ' + waiting + ' 排队' : '')
   if (stage.textContent !== title) stage.textContent = title
   const phase = data?.phase
   const action = data?.preview || (!phase || phase === '正在分析代码' ? t.progress.at(-1) || phase : phase)
@@ -121,18 +125,27 @@ function updateStatus() {
   state.title = currentAction.textContent + ' · 点击定位到这一轮'
   state.onclick = () => focusTurn(t.id)
 }
-function duration(t) {
-  if (t.state === 'queued' || !t.time) return ''
-  const start = Date.parse(t.started || t.time)
-  const elapsed = Math.max(0, Math.floor(((t.end ? Date.parse(t.end) : Date.now()) - start) / 1000))
-  if (!Number.isFinite(elapsed)) return ''
+function duration(group) {
+  let ms = 0,
+    timed = false
+  for (const t of group) {
+    if (t.state === 'queued' || !t.time) continue
+    const delta = (t.end ? Date.parse(t.end) : Date.now()) - Date.parse(t.started || t.time)
+    if (Number.isFinite(delta)) {
+      ms += Math.max(0, delta)
+      timed = true
+    }
+  }
+  if (!timed) return ''
+  const elapsed = Math.floor(ms / 1000)
   return (elapsed >= 60 ? Math.floor(elapsed / 60) + ' 分 ' : '') + (elapsed % 60) + ' 秒'
 }
 function tick() {
   if (document.hidden) return
   for (const section of main.querySelectorAll('.turn[data-state="running"]')) {
-    const t = previous.find((x) => x.id === section.dataset.id)
-    if (t) section.querySelector('.duration').textContent = duration(t)
+    section.querySelector('.duration').textContent = duration(
+      previous.filter((t) => groupId(t) === section.dataset.id),
+    )
   }
 }
 setInterval(tick, 1000)
@@ -142,9 +155,15 @@ function renderSteps(box, steps) {
   for (const [i, step] of steps.entries()) {
     const previous = children[i]
     const label = step.items.at(-1)
-    if (previous?.dataset.count === String(step.items.length) && previous.dataset.last === label) continue
+    if (
+      previous?.dataset.step === step.type &&
+      previous.dataset.count === String(step.items.length) &&
+      previous.dataset.last === label
+    )
+      continue
     let row
-    if (step.type === 'note') {
+    if (step.type === 'supplement') row = message('mine', '我的补充 · 已送达本轮', label)
+    else if (step.type === 'note') {
       row = node('div', 'commentary')
       row.append(node('span', 'avatar', '✦'), markdown(label))
       row.setAttribute('aria-label', 'AI 进展')
@@ -169,6 +188,7 @@ function renderSteps(box, steps) {
       row.open = previous?.open ?? false
       for (const action of step.items) row.append(prose(action))
     }
+    row.dataset.step = step.type
     row.dataset.count = step.items.length
     row.dataset.last = label
     if (previous) previous.replaceWith(row)
@@ -176,18 +196,11 @@ function renderSteps(box, steps) {
   }
   while (box.children.length > steps.length) box.lastElementChild.remove()
 }
-function turn(t, index, last) {
-  const live = ['running', 'queued'].includes(t.state)
+function run(t, follow) {
   const total = t.issues.length
-  const summary = total + ' 条评论' + (t.files.length ? ' · ' + t.files.length + ' 个文件' : '')
-  const section = fold('第 ' + (index + 1) + ' 轮', summary, 'turn')
+  const section = node('div', 'run')
   section.dataset.id = t.id
-  section.dataset.state = t.state
-  section.open = last || live
-  const header = section.firstElementChild
-  const clock = node('span', 'duration', duration(t))
-  clock.title = '本轮耗时'
-  header.append(clock, node('span', 'badge ' + t.state, t.label))
+  if (follow) section.append(message('mine', '我的补充', t.adjustment))
   const info = node('div', 'info meta')
   info.append(node('span', '', t.provider + ' · ' + t.model))
   if (t.session && (t.state !== 'queued' || t.session !== '独立运行')) {
@@ -232,51 +245,52 @@ function turn(t, index, last) {
   raw.onclick = () => api.postMessage({ type: 'raw', id: t.id })
   info.append(raw)
   section.append(info)
-  const issues = node('div', 'issues')
-  for (const c of t.issues) {
-    const item = node('article')
-    const loc = node('button', 'location')
-    loc.title = '查看改动或定位源码 · ' + c.path + ' ' + c.location
-    loc.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
-    const path = node('span', 'filename')
-    for (const [i, part] of c.path.split('/').entries()) {
-      if (i) path.append('/', node('wbr'))
-      path.append(part)
+  if (!follow) {
+    const issues = node('div', 'issues')
+    for (const c of t.issues) {
+      const item = node('article')
+      const loc = node('button', 'location')
+      loc.title = '查看改动或定位源码 · ' + c.path + ' ' + c.location
+      loc.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
+      const path = node('span', 'filename')
+      for (const [i, part] of c.path.split('/').entries()) {
+        if (i) path.append('/', node('wbr'))
+        path.append(part)
+      }
+      loc.append(
+        node('span', 'glyph', '‹/›'),
+        path,
+        node('span', 'lines', (c.historical ? '原位置 · ' : '') + c.location),
+        node('span', 'arrow', '↗'),
+      )
+      if (total > 1) loc.prepend(node('span', 'number', '#' + c.number))
+      item.append(loc)
+      const display = node('div')
+      display.dataset.comment = c.id
+      item.append(display)
+      const code = node('pre', 'snippet')
+      for (const [offset, line] of (c.code || []).entries()) {
+        const row = node('div')
+        row.append(node('span', 'lineno', String(c.line + offset)), node('span', '', line))
+        code.append(row)
+      }
+      if (c.truncated) code.append(node('span', 'meta', '　…'))
+      if (c.code?.some(Boolean)) display.append(code)
+      const original = message(
+        c.finding ? 'ai finding' : 'mine',
+        c.finding ? 'AI 初审意见' : '我的评论',
+        c.body,
+      )
+      item.append(original)
+      if (t.adjustment && total === 1) {
+        if (!c.finding) original.append(node('strong', 'follow', '我的补充'), prose(t.adjustment))
+        else item.append(message('mine', '我的补充', t.adjustment))
+      }
+      issues.append(item)
     }
-    loc.append(
-      node('span', 'glyph', '‹/›'),
-      path,
-      node('span', 'lines', (c.historical ? '原位置 · ' : '') + c.location),
-      node('span', 'arrow', '↗'),
-    )
-    if (total > 1) loc.prepend(node('span', 'number', '#' + c.number))
-    item.append(loc)
-    const display = node('div')
-    display.dataset.comment = c.id
-    item.append(display)
-    const code = node('pre', 'snippet')
-    for (const [offset, line] of (c.code || []).entries()) {
-      const row = node('div')
-      row.append(node('span', 'lineno', String(c.line + offset)), node('span', '', line))
-      code.append(row)
-    }
-    if (c.truncated) code.append(node('span', 'meta', '　…'))
-    if (c.code?.some(Boolean)) display.append(code)
-    const original = message(
-      c.finding ? 'ai finding' : 'mine',
-      c.finding ? 'AI 初审意见' : '我的评论',
-      c.body,
-    )
-    item.append(original)
-    if (t.adjustment && total === 1) {
-      if (!c.finding) original.append(node('strong', 'follow', '我的补充'), prose(t.adjustment))
-      else item.append(message('mine', '我的补充', t.adjustment))
-    }
-    issues.append(item)
+    section.append(issues)
+    if (t.adjustment && total > 1) section.append(message('mine', '我的批量要求', t.adjustment))
   }
-  section.append(issues)
-  if (t.adjustment && total > 1) section.append(message('mine', '我的批量要求', t.adjustment))
-  for (const text of t.supplements ?? []) section.append(message('mine', '我的补充 · 已送达本轮', text))
   if (t.queuedText) {
     const queued = message('mine', '我的补充 · 本轮完成后发送', t.queuedText)
     const withdraw = node('button', 'raw', '撤回排队补充')
@@ -366,8 +380,42 @@ function turn(t, index, last) {
   }
   if (t.files.length || t.tests.length)
     section.append(node('footer', 'meta', '改动可能包含同时进行的编辑，测试结果由 AI 提供。'))
+  return section
+}
+const groupId = (t) => t.round?.root ?? t.id
+function groups(turns) {
+  const result = new Map()
+  for (const t of turns) {
+    const id = groupId(t)
+    if (!result.has(id)) result.set(id, [])
+    result.get(id).push(t)
+  }
+  return result
+}
+function frame(group, index, last) {
+  const root = group[0],
+    latest = group.at(-1)
+  const files = new Set(group.flatMap((t) => t.files.map((f) => f.path))).size
+  const summary = [
+    root.issues.length + ' 条评论',
+    files && files + ' 个文件',
+    group.length > 1 && group.length - 1 + ' 次补充',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const section = fold('第 ' + (root.round?.number ?? index + 1) + ' 轮', summary, 'turn')
+  section.dataset.id = root.id
+  section.dataset.state = latest.state
+  section.open = last || ['running', 'queued'].includes(latest.state)
+  const clock = node('span', 'duration', duration(group))
+  clock.title = '累计执行时间，不含等待补充的时间'
+  section.firstElementChild.append(clock, node('span', 'badge ' + latest.state, latest.label))
+  group.forEach((t, i) => section.append(run(t, i > 0)))
   section.ontoggle = () => contextFor(section)
   return section
+}
+function runElement(id) {
+  return Array.from(main.querySelectorAll('.run')).find((el) => el.dataset.id === id)
 }
 function toBottom() {
   window.scrollTo(0, document.documentElement.scrollHeight)
@@ -389,15 +437,17 @@ function renderTurns(turns) {
   if (!previous.length) main.replaceChildren()
   const existing = main.querySelectorAll(':scope > .turn')
 
-  turns.forEach((t, i) => {
+  const oldGroups = groups(previous)
+  const grouped = groups(turns)
+  Array.from(grouped.values()).forEach((group, i) => {
     const old = existing[i]
-    if (old && JSON.stringify(previous[i]) === JSON.stringify(t)) {
-      return
-    }
-    const current = turn(t, i, i === turns.length - 1)
+    const id = group[0].id
+    const prior = oldGroups.get(id)
+    if (old?.dataset.id === id && JSON.stringify(prior) === JSON.stringify(group)) return
+    const current = frame(group, i, group.at(-1) === turns.at(-1))
     if (old) {
-      if (old.dataset.id === t.id) {
-        current.open = old.open
+      if (old.dataset.id === id) {
+        current.open = old.open || group.length > prior.length
         const previousDetails = old.querySelectorAll('details')
         for (const [j, d] of current.querySelectorAll('details').entries()) {
           const before = previousDetails[j]?.classList.contains(d.classList[0]) && previousDetails[j]
@@ -408,7 +458,7 @@ function renderTurns(turns) {
     } else main.append(current)
     contextFor(current)
   })
-  for (const extra of Array.from(existing).slice(turns.length)) extra.remove()
+  for (const extra of Array.from(existing).slice(grouped.size)) extra.remove()
   previous = turns
   updateStatus()
   if (bottom) toBottom()
@@ -445,7 +495,7 @@ function controls() {
   const count = selected.length
   const total = previous.reduce((n, t) => n + t.eligible.length, 0)
   const changed = draftIds && JSON.stringify(draftIds) !== JSON.stringify(selected)
-  const title = scope === 'all' ? '全部修复' : '第 ' + (index + 1) + ' 轮'
+  const title = scope === 'all' ? '全部修复' : '第 ' + (previous[index]?.round?.number ?? index + 1) + ' 轮'
   target.textContent = changed
     ? '范围已变化，请重新选择'
     : count
@@ -457,9 +507,10 @@ function controls() {
   batch.textContent = scope === 'all' ? '仅回复最近一轮' : '调整全部 ' + total + ' 条'
   input.disabled = pending
   const questionIndex = index >= 0 ? index : previous.length - 1
+  const questionNumber = previous[questionIndex]?.round?.number ?? questionIndex + 1
   askSeparate.disabled = pending || questionIndex < 0 || !input.value.trim()
-  askSeparate.title = 'Ctrl+Enter · 就第 ' + (questionIndex + 1) + ' 轮向问答模型提问，只读，不修改代码'
-  if ((!count || !writable) && !changed) target.textContent = '第 ' + (questionIndex + 1) + ' 轮 · 仅可提问'
+  askSeparate.title = 'Ctrl+Enter · 就第 ' + questionNumber + ' 轮向问答模型提问，只读，不修改代码'
+  if ((!count || !writable) && !changed) target.textContent = '第 ' + questionNumber + ' 轮 · 仅可提问'
   send.hidden = !writable
   input.placeholder =
     count && writable ? '补充修改要求，或 Ctrl+Enter 单独提问…' : '输入问题，Ctrl+Enter 单独提问…'
@@ -471,9 +522,9 @@ function controls() {
     target.textContent = title + (direct ? ' · 直接补充到本轮' : ' · 完成后自动发送')
     batch.hidden = true
   }
-  send.textContent = scope === 'all' ? '统一调整' : live && !direct ? '下一轮发送' : '补充本轮'
+  send.textContent = scope === 'all' ? '统一调整' : live && !direct ? '排队补充' : '补充本轮'
   send.title = '向项目 AI 发送修复指令，允许修改代码。Enter 发送，Shift+Enter 换行'
-  for (const section of main.querySelectorAll('.turn')) {
+  for (const section of main.querySelectorAll('.run')) {
     const button = section.querySelector('.reply-round')
     if (button) {
       button.disabled = pending
@@ -497,10 +548,16 @@ input.oninput = () => {
   } else if (!draftIds && ids().length) draftIds = ids()
   controls()
 }
+function scrollToLatest() {
+  const last = previous.at(-1)
+  if (last && groupId(last) !== main.lastElementChild?.dataset.id) {
+    requestAnimationFrame(() => focusTurn(last.id))
+  } else toBottom()
+}
 function focusTurn(id) {
-  const active = Array.from(main.children).find((e) => e.dataset.id === id)
+  const active = runElement(id)
   if (!active) return
-  active.open = true
+  active.closest('.turn').open = true
   active.scrollIntoView({ block: 'start' })
 }
 askSeparate.onclick = () => {
@@ -559,7 +616,7 @@ window.addEventListener('message', ({ data: m }) => {
         renderTurns(next)
       } else {
         previous[index] = t
-        const timeline = main.querySelectorAll(':scope > .turn')[index]?.querySelector('.timeline')
+        const timeline = runElement(m.id)?.querySelector('.timeline')
         if (timeline) {
           const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 48
           renderSteps(timeline, t.steps ?? [])
@@ -581,7 +638,7 @@ window.addEventListener('message', ({ data: m }) => {
     // Never silently redirect an existing draft to a different set of comments.
     if (!draftIds && !pending && (m.focus || added || !ids().length)) scope = defaultScope(m.focus)
     if (m.focus) requestAnimationFrame(() => focusTurn(m.focus))
-    else if (added) toBottom()
+    else if (added) scrollToLatest()
     controls()
     return
   }
@@ -591,7 +648,7 @@ window.addEventListener('message', ({ data: m }) => {
     scope = defaultScope(m.type === 'asked' ? scope : m.scope)
     input.value = ''
     draftIds = undefined
-    toBottom()
+    scrollToLatest()
   } else {
     error.textContent = m.message
     error.hidden = false

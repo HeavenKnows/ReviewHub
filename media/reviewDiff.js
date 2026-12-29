@@ -617,7 +617,9 @@ function render() {
   el('layout').textContent = unified ? '双栏' : '单栏'
   const removed = page.hunks.reduce((sum, h) => sum + h.oldCount, 0)
   const added = page.hunks.reduce((sum, h) => sum + h.count, 0)
-  const round = page.round ? '第 ' + page.round + ' 轮' : ''
+  const round = page.round
+    ? '第 ' + page.round + ' 轮' + (page.part > 1 ? ' · 补充 ' + (page.part - 1) + ' ' : '')
+    : ''
   const snapshot = page.task && !page.source && !page.related
   const kind = el('viewKind')
   kind.classList.toggle('snapshot', !!snapshot)

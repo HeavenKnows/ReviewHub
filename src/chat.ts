@@ -3,7 +3,7 @@ import { detailColumn } from './detailColumn'
 import { randomBytes } from 'node:crypto'
 import type { Task, Review, FollowUp } from './model'
 import type { Activity } from './codexSession'
-import { repairTurn } from './chatView'
+import { repairRounds, repairTurn } from './chatView'
 import { acceptanceQueue, acceptanceLabel } from './acceptance'
 import { zh } from './labels'
 
@@ -233,7 +233,11 @@ export class FixChat implements v.Disposable {
     const previous = this.turns[index]
     let turn
     if (message || previous.state !== task.state || activity?.session) {
-      turn = { ...repairTurn(task), ...this.actions.input?.(task.id), issues: previous.issues }
+      turn = {
+        ...repairTurn(task, undefined, undefined, previous.round),
+        ...this.actions.input?.(task.id),
+        issues: previous.issues,
+      }
       this.turns[index] = turn
     }
     if (this.ready) {
@@ -258,8 +262,9 @@ export class FixChat implements v.Disposable {
     const comments = new Map(r.comments.map((c) => [c.id, c]))
     const available = new Map([...queue.keys()].map((id) => [id, comments.get(id)!.revision]))
     const findings = new Set(r.comments.filter((c) => c.ai).map((c) => c.id))
+    const rounds = repairRounds(tasks)
     const turns = tasks.map((task) => {
-      const turn = repairTurn(task, available, findings)
+      const turn = repairTurn(task, available, findings, rounds.get(task.id))
       if (!turn.end && !turn.stopping) Object.assign(turn, this.actions.input?.(task.id))
       if (!task.report) return turn
       turn.eligible = turn.eligible.filter((id) => queue.get(id)?.task.id === task.id)

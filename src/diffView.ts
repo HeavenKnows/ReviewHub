@@ -22,6 +22,7 @@ type Page = {
   title: string
   external?: boolean
   round?: number
+  part?: number
   sinceRepair?: boolean
   committed?: boolean
   background?: boolean
@@ -108,6 +109,7 @@ export class DiffView {
       historical,
       task: diff.comparisonOnly,
       round: this.page.round,
+      part: this.page.part,
       sinceRepair: this.page.sinceRepair,
       background: this.page.background,
       inspection: this.page.inspection?.(),

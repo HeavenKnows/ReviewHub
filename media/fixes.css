@@ -68,7 +68,19 @@ summary:hover,
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
-/* One call to the repair worker is one collapsible frame. */
+/* Follow-up executions belong to the same conversation. */
+.run {
+  scroll-margin-top: 56px;
+}
+.run + .run {
+  margin-top: 18px;
+}
+.run + .run .info {
+  margin-top: 6px;
+}
+.run + .run > .mine {
+  margin-bottom: 6px;
+}
 .turn {
   --inset: clamp(9px, 2.4vw, 17px);
   --frame: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 25%, transparent));
@@ -116,11 +128,11 @@ summary:hover,
 .turn .snippet {
   border: 0;
 }
-.turn > .files,
-.turn > .tests {
+.run > .files,
+.run > .tests {
   margin-top: 5px;
 }
-.turn > :is(.files, .tests) > summary {
+.run > :is(.files, .tests) > summary {
   padding: 6px 2px;
   font-size: 12px;
 }

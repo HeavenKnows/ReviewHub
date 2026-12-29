@@ -27,7 +27,7 @@ import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
 import { FixChat } from './chat'
-import { repairQuestionSource } from './chatView'
+import { repairQuestionSource, repairRounds } from './chatView'
 import { DiffView } from './diffView'
 import { DiffPage, type Comparison } from './diffPage'
 import { CommitPicker } from './commitPicker'
@@ -89,7 +89,7 @@ export function activate(context: v.ExtensionContext) {
       ensure(index >= 0, '修复轮次已变化。')
       questions.show(
         aiRoot(current),
-        repairQuestionSource(tasks[index], index + 1),
+        repairQuestionSource(tasks[index], repairRounds(tasks).get(taskId)!.number),
         projectAI.forQuestions(current),
         undefined,
         text,
@@ -1430,16 +1430,19 @@ export function activate(context: v.ExtensionContext) {
       (options.background && !diffView.current(options.background))
     )
       return
-    const round = task ? tasks.findIndex((t) => t.id === task.id) + 1 : undefined
+    const group = task ? repairRounds(tasks).get(task.id) : undefined
+    const round = group?.number
+    const part = group?.part
+    const execution = '第 ' + round + ' 轮' + (part && part > 1 ? ' · 补充 ' + (part - 1) : '')
     const title =
       (source
         ? '源码'
         : mark
           ? '覆盖 · ' + mark.target.slice(0, 8)
           : sinceRepair
-            ? '第 ' + round + ' 轮后至当前'
+            ? execution + '后至当前'
             : task
-              ? '第 ' + round + ' 轮修复快照'
+              ? execution + '修复快照'
               : options.original
                 ? '创建时快照'
                 : '审查') +
@@ -1480,6 +1483,7 @@ export function activate(context: v.ExtensionContext) {
         inspection: inspection ? inspectState : undefined,
         external: source?.external,
         round,
+        part,
         sinceRepair,
         committed: !options.related && !task && !mark && !source && data.repairView !== 'repaired',
         review: r,
