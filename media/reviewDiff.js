@@ -116,7 +116,10 @@ function state(previous) {
     el('open').disabled = el('prev').disabled = el('next').disabled = true
     el('number').textContent = '无待审差异'
   } else if (page.stale) notice('审查快照已变化，请刷新差异后继续。')
-  else if (page.canReturn && !page.writable) notice('这是历史快照。点击「回到审查」在最新目标侧评论。')
+  else if (page.canReturn && !page.writable && !page.sinceRepair)
+    notice(
+      page.followRepair && !page.inspection ? '正在更新审查差异…' : '此快照与最新审查内容不同，仅供查看。',
+    )
   else if (previous?.stale || previous?.outsideBranch || (previous?.canReturn && !previous.writable))
     notice('')
   if (previous?.outsideBranch && !page.outsideBranch) {
@@ -176,8 +179,8 @@ function decorate(cell) {
 }
 function refreshIfNeeded() {
   if (
-    !page?.stale ||
-    !page.refreshable ||
+    !page ||
+    (!(page.stale && page.refreshable) && !(page.followRepair && !page.inspection)) ||
     refreshing === page.id ||
     drag ||
     box?.querySelector('textarea')?.value
@@ -188,7 +191,7 @@ function refreshIfNeeded() {
 }
 function closeBox() {
   drag = undefined
-  if (page?.stale) queueMicrotask(refreshIfNeeded)
+  if (page?.stale || page?.followRepair) queueMicrotask(refreshIfNeeded)
   box?.remove()
   box = undefined
   selected = undefined
@@ -610,22 +613,56 @@ function render() {
   main.classList.toggle('unified', !!single)
   main.classList.toggle('one-sided', !!oneSided)
   el('layout').hidden = !!(page.source || oneSided)
+  document.querySelector('.fileNav').hidden = !!page.related
   el('layout').textContent = unified ? '双栏' : '单栏'
   const removed = page.hunks.reduce((sum, h) => sum + h.oldCount, 0)
   const added = page.hunks.reduce((sum, h) => sum + h.count, 0)
+  const round = page.round ? '第 ' + page.round + ' 轮' : ''
+  const snapshot = page.task && !page.source && !page.related
+  const kind = el('viewKind')
+  kind.classList.toggle('snapshot', !!snapshot)
+  kind.textContent = page.related
+    ? '联动文件 · 工作树'
+    : page.source
+      ? '源码预览'
+      : page.sinceRepair
+        ? round + '后至当前'
+        : round
+          ? round + '修复快照'
+          : page.repairView === 'original'
+            ? '创建时快照'
+            : snapshot
+              ? '合并覆盖预览'
+              : '最新审查'
+  const leftLabel = page.related
+    ? '修复前'
+    : page.sinceRepair
+      ? round + '修复后'
+      : round
+        ? '本轮修复前'
+        : page.moduleView
+          ? '修复前'
+          : '审查基准'
+  const rightLabel =
+    page.related || page.sinceRepair
+      ? '当前工作树'
+      : round
+        ? '本轮修复后'
+        : page.moduleView
+          ? '当前源码'
+          : '审查目标'
   const left = node(
     'span',
     'origin',
-    (page.moduleView ? '修复前  −' : '原始  −') +
-      removed +
-      (page.originalPath !== page.file ? '   ' + page.originalPath : ''),
+    leftLabel + '  −' + removed + (page.originalPath !== page.file ? '   ' + page.originalPath : ''),
   )
   const version =
     page.repairView === 'original' ? '创建时 · 只读' : page.repairView === 'repaired' ? '含修复' : ''
   const right = node(
     'span',
     'target',
-    (page.moduleView ? '当前  +' : '目标  +') +
+    rightLabel +
+      '  +' +
       added +
       (version ? ' · ' + version : '') +
       (page.moduleView === 'later' ? ' · 含后续改动' : ''),
@@ -666,7 +703,7 @@ function render() {
         cursor = { side: c.dataset.side, first: page.line - 1, last: page.line - 1, column: 0 }
       c.scrollIntoView({ block: 'center' })
       c.classList.add('selected')
-      if (matching(c.dataset.side, +c.dataset.line).length) {
+      if (!page.background && matching(c.dataset.side, +c.dataset.line).length) {
         selected = { side: c.dataset.side, first: page.line - 1, last: page.line - 1 }
         discuss(c)
       }
@@ -860,7 +897,7 @@ function display(m) {
   el('back').hidden = !(page.canBack ?? page.source)
   el('forward').hidden = !page.canForward
   el('original').hidden = !page.repairView
-  el('original').textContent = page.repairView === 'original' ? '返回修复版' : '查看原版'
+  el('original').textContent = page.repairView === 'original' ? '查看最新审查' : '查看创建时快照'
   if (page.moduleView && page.moduleView !== 'plain' && page.after) {
     el('original').hidden = false
     el('original').textContent = page.moduleView === 'hidden' ? '修复差异' : '当前源码'

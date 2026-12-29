@@ -101,6 +101,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       if (!busy) {
         if (!before) return
         const claimed = core.claim(id, queued.mode, true, before)
+        if (codex && session) claimed.sessionInfo = session.info
         if (connection !== 'cli') core.event(claimed, 'session ' + connection)
         return claimed
       }
@@ -161,7 +162,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
           if (task.state !== 'running') return task
           if (exit) core.event(task, exit)
           if (task.cancelRequested) {
-            session?.dispose()
+            session?.dispose('上轮修复已取消')
             return core.finish(
               id,
               'cancelled',
@@ -189,7 +190,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       }
     }
   }
-  activity({ phase: '正在分析代码', session: connection })
+  activity({ phase: '正在分析代码', session: connection, sessionInfo: t.sessionInfo })
   try {
     const prior =
       connection === 'continued'
@@ -237,10 +238,13 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
         ? ' Write one complete raw JSON object in the final assistant message, following the report template. Do not call a separate output tool.'
         : '')
     if (session && connection !== 'cli') {
-      const timer = monitor(() => session.dispose())
+      const timer = monitor(() => session.dispose(stopReason ? '修复进程心跳中断' : '上轮修复已停止'))
       let report
       try {
         report = await session.turn(t, prompt, schema, publish, activity)
+      } catch (error) {
+        session.dispose()
+        throw error
       } finally {
         clearInterval(timer)
       }
@@ -342,7 +346,6 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     const report = codex ? JSON.parse(readFileSync(output, 'utf8')) : (structured ?? textReport)
     return await finish(true, report, exit)
   } catch (error) {
-    session?.dispose()
     if (busy(error)) throw Error('审查数据库持续繁忙，无法保存结果。请先核对工作树和任务状态。')
     return finish(false)
   }

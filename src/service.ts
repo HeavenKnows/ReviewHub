@@ -205,6 +205,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         }
       }
       case 'compare':
+        if (q.related === true) return core.relatedDiff(id, q.path, q.repairId)
         if (q.moduleView === true) return core.moduleView(id, q.path, q.repairId, q.plain === true)
         return core.compare(id, q.path, q.taskId, q.sinceRepair === true, q.original === true)
       case 'add': {

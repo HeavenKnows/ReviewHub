@@ -349,12 +349,23 @@ textarea {
 #batch:hover {
   text-decoration: underline;
 }
-#adjust {
+#askSeparate {
   margin-left: auto;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+#askSeparate:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+#askSeparate,
+#adjust {
+  white-space: nowrap;
   border: 0;
   border-radius: 6px;
-  padding: 4px 15px;
+  padding: 4px 10px;
   cursor: pointer;
+}
+#adjust {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
 }

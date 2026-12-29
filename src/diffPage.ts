@@ -5,6 +5,7 @@ import { canContinue } from './followUp'
 
 type Part = { index: number; oldIndex: number; count: number; oldCount: number }
 export type Comparison = {
+  related?: boolean
   moduleView?: 'plain' | 'repair' | 'later' | 'hidden'
   repairView?: 'original' | 'repaired'
   before: string
@@ -40,6 +41,7 @@ export type DiffMessage =
 export class DiffPage {
   readonly reviewId: string
   private readonly version: string
+  private readonly openedTarget?: string
   private readonly base: string
   private readonly hashes: { before: string; after: string }
 
@@ -53,6 +55,7 @@ export class DiffPage {
   ) {
     this.reviewId = review.id
     this.version = review.current
+    if (repair) this.openedTarget = review.files.find((f) => f.path === file)?.contentHash
     this.base = review.base
     this.hashes = { before: hash(data.before), after: hash(data.after) }
   }
@@ -113,14 +116,21 @@ export class DiffPage {
               },
             ]
           })
-    const stale = !this.comparisonOnly && (!current || (!file && !this.source))
+    // A repair preview is historical evidence when opened explicitly. Follow the
+    // review only if this file changes again while that preview is open.
+    const followRepair =
+      this.repair && !current && !!file && !file.skip && file.contentHash !== this.openedTarget
+    const stale = this.data.related
+      ? this.version !== r.current
+      : !this.comparisonOnly && (!current || (!file && !this.source))
     const writable = !stale && current && r.status === 'active'
     return {
       comments,
+      followRepair,
       canReturn: this.comparisonOnly && !this.source && !!file && !file.skip,
       stale,
       outsideBranch: !!r.branch?.checkout && !file && !this.source && !this.comparisonOnly,
-      refreshable: !!file && !file.skip && !this.source && !this.comparisonOnly,
+      refreshable: !!this.data.related || (!!file && !file.skip && !this.source && !this.comparisonOnly),
       writable,
       fix: writable,
       frozen: r.readOnly && !r.branch?.checkout,

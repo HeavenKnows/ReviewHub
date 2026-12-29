@@ -63,6 +63,21 @@ test('Module file uses pre-repair worktree, can switch to plain source, and acce
   assert.equal(view(done.id, true).after, view(done.id).after)
   assert.equal(f.fix(review, 1).claimed.payload.comments[0].selectedText, 'updated content')
 })
+test('Related file navigation shows cumulative live edits and leaves the task evidence intact', (t) => {
+  const f = setup(t)
+  f.write(file, 'first line\nsecond line\n')
+  const review = f.create([{ kind: 'directory', path: 'src' }])
+  const fix = f.fix(review, 1)
+  f.write('main.ts', 'first\n')
+  const done = fix.finish('updated\n', 1)
+  f.write('main.ts', 'second\n')
+  const query = { path: 'main.ts', repairId: done.id, related: true }
+  const live = f.rpc('compare', review.id, query)
+  assert.match(live.before, /answer/)
+  assert.equal(live.after, 'second\n')
+  assert.equal(f.rpc('compare', review.id, { path: 'main.ts', taskId: done.id }).after, 'first\n')
+  assert.throws(() => f.rpc('compare', review.id, { ...query, path: 'tsconfig.json' }))
+})
 test('Merged review replays two consecutive fixes while excluding skipped lines from the same file', (t) => {
   const f = setup(t)
   const lines = Array.from({ length: 22 }, (_, i) => 'initial value ' + i + '\n')

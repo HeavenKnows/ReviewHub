@@ -799,17 +799,19 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   await receiveChat({ type: 'open', id: task.id, path: file, line: 2 })
   await receive({ type: 'ready' })
   const viaLink = eventsFromHost.at(-1)
-  assert.ok(viaLink.task && viaLink.before.includes('😀中文') && viaLink.after.includes('updated'))
+  assert.ok(!viaLink.task && viaLink.writable && viaLink.after.includes('updated'))
+  assert.equal(viaLink.round, undefined)
   assert.equal(viaLink.line, 2)
   await receiveChat({ type: 'source', id: task.id, commentId: task.payload.comments[0].id })
   for (let i = 0; i < 100 && eventsFromHost.at(-1).id === viaLink.id; i++)
     await new Promise((resolve) => setTimeout(resolve, 20))
   const viaCard = eventsFromHost.at(-1)
   assert.equal(viaCard.line, 1)
-  assert.ok(viaCard.task && viaCard.after.includes('updated'))
+  assert.ok(!viaCard.task && viaCard.after.includes('updated'))
   await commands.get('reviewhub.inspectFixes')()
   await receive({ type: 'ready' })
   const first = eventsFromHost.at(-1)
+  assert.equal(first.round, 1)
   assert.equal(first.inspection.comment, 'first')
   assert.equal(first.inspection.report, 'done')
   assert.equal(first.line, 1)
@@ -829,6 +831,64 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   assert.deepEqual(state(), ['resolved', 'resolved'])
   assert.match(tree.getChildren().find((row) => row.kind === 'chat').detail, /最近一轮 · 已解决/)
   assert.equal(tree.getChildren().find((row) => row.icon === 'tasklist').children[0].detail, '已解决')
+})
+
+test('An open repair diff follows the next edit without reopening the file or stealing focus', async (t) => {
+  const { api, commands, f, receive, receiveChat, eventsFromHost } = activate(t)
+  const file = 'src/中文.ts'
+  f.write(file, 'export const text = "start"\nexport const answer = 41\n')
+  await commands.get('reviewhub.working')()
+  const [review] = f.rpc('list', null, { repo: f.repo })
+  async function repair(value) {
+    f.comment(review, value)
+    const task = f.rpc('enqueue', review.id)
+    f.rpc('task.claim', task.id, { agent: 'fixture' })
+    f.write(file, 'export const text = "' + value + '"\nexport const answer = 41\n')
+    f.rpc('task.report', task.id, { result: f.report(task) })
+    await commands.get('reviewhub.refresh')()
+    return task
+  }
+  const first = await repair('first')
+  await commands.get('reviewhub.chat')()
+  await receiveChat({ type: 'ready' })
+  await receiveChat({ type: 'open', id: first.id, path: file, line: 1 })
+  await receive({ type: 'ready' })
+  const snapshot = eventsFromHost.at(-1)
+  assert.equal(snapshot.task, false)
+  assert.equal(snapshot.followRepair, false)
+  await repair('second')
+  const updated = eventsFromHost.findLast((m) => m.type === 'state' && m.id === snapshot.id)
+  assert.ok(updated.stale && updated.refreshable)
+  await receive({ type: 'refresh', id: snapshot.id, automatic: true, line: 1 })
+  const latest = eventsFromHost.at(-1)
+  assert.equal(latest.type, 'diff')
+  assert.equal(latest.task, false)
+  assert.ok(latest.background && latest.writable)
+  assert.match(latest.after, /second/)
+  assert.doesNotMatch(latest.before, /first/)
+  await receiveChat({ type: 'open', id: first.id, path: file, line: 2 })
+  const reopened = eventsFromHost.at(-1)
+  assert.equal(reopened.task, false)
+  assert.equal(reopened.line, 2)
+  assert.match(reopened.after, /second/)
+  const documentText = reopened.after
+  api.workspace.openTextDocument = async (uri) => ({
+    uri,
+    lineCount: 3,
+    lineAt: (n) => ({ text: documentText.split('\n')[n] }),
+    getText: () => documentText,
+    validatePosition: (p) => p,
+  })
+  api.commands.executeCommand = async (name, uri) =>
+    name === 'vscode.executeDefinitionProvider'
+      ? [{ uri, range: { start: { line: 0, character: 0 } } }]
+      : undefined
+  await receive({ id: reopened.id, type: 'definition', side: 'after', first: 0, last: 0, column: 5 })
+  const definition = eventsFromHost.at(-1)
+  assert.ok(definition.source && definition.writable, JSON.stringify(definition))
+  await receive({ id: definition.id, type: 'back' })
+  assert.equal(eventsFromHost.at(-1).id, reopened.id)
+  assert.ok(eventsFromHost.at(-1).writable)
 })
 
 test('Author context commands decorate disjoint editor selections and clear on demand', async (t) => {

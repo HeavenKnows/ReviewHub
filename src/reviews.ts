@@ -730,6 +730,19 @@ export class Reviews extends Store {
     this.save(r)
     return { comment: c, review: r, previousUpdatedAt }
   }
+  relatedDiff(id: string, p: string, repairId: string) {
+    const review = this.review(id)
+    const task = this.task(repairId)
+    const change = task.changes?.find((c) => c.path === p)
+    check(task.reviewId === id && task.after && change, '该文件没有对应的修复。')
+    const originalPath = change.from ?? p
+    const old = this.cachedSnapshot(task.payload.beforeSnapshotId).files[originalPath]
+    const live = git.workingEntry(this.sourceRoot(review), p, this.put, old?.mode)
+    check(!old?.skip && !live?.skip, 'Unsupported content')
+    const before = old ? this.blob(old.hash) : ''
+    const after = live ? this.blob(live.hash) : ''
+    return { related: true, originalPath, before, after, hunks: git.hunks(before, after) }
+  }
   moduleView(id: string, p: string, repairId?: string, plain = false) {
     const r = this.review(id)
     const file = r.files.find((f) => f.path === p)

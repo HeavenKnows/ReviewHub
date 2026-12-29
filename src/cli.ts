@@ -179,7 +179,6 @@ async function main() {
             const result = await execute(core, { op: 'task.run', id, progress }, repo, session)
             send({ id, result })
           } catch (e) {
-            session.dispose()
             send({ id, error: err(e) })
           }
         })

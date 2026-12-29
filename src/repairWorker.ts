@@ -54,7 +54,8 @@ function connect<T>(
     if (!req) return
     if (typeof data.message === 'string') return req.progress(data.message, data.activity)
     requests.delete(data.id)
-    if (!requests.size && !closed) timer = setTimeout(retire, 15 * 60 * 1000)
+    // The repair worker owns the ephemeral Codex thread for this review.
+    if (mode === 'review-worker' && !requests.size && !closed) timer = setTimeout(retire, 15 * 60 * 1000)
     if (data.error) req.reject(Error(data.error))
     else req.resolve(data.result)
   })
@@ -92,8 +93,8 @@ export class RepairWorker {
       node,
       env.REVIEWHUB_HOME,
       env.REVIEWHUB_CODEX,
-      t.model,
-      t.effort,
+      cli,
+      owner,
     ])
     if (!this.client || this.client.closed || this.key !== key) {
       this.dispose()

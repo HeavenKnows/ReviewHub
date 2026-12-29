@@ -10,6 +10,7 @@ type Jump = (path: string, line: number, column?: v.ViewColumn) => Promise<void>
 export type Selection = { source: Source; column?: v.ViewColumn; display?: Promise<Preview> }
 export function sameSource(a: Source, b: Source) {
   return (
+    a.repair?.id === b.repair?.id &&
     a.path === b.path &&
     a.line === b.line &&
     a.end === b.end &&
@@ -73,7 +74,11 @@ export class QuestionPanel implements v.Disposable {
       this.send('empty')
       return
     }
-    this.panel.title = '问答详情 · ' + basename(selection.source.path)
+    this.panel.title =
+      '问答详情 · ' +
+      (selection.source.repair
+        ? '修复第 ' + selection.source.repair.round + ' 轮'
+        : basename(selection.source.path))
     this.send('source', { source: selection.source, question })
     // Function previews are for the reader only and never enter model history.
     void selection.display
@@ -119,7 +124,9 @@ export class QuestionPanel implements v.Disposable {
             detail: [
               root,
               source.path + ' · L' + source.line + '–' + source.end,
-              '将向配置的模型发送问题、当前选区以及该选区最近 6 轮问答。AI 可只读检索仓库中的其他文件，可能产生费用。',
+              source.repair
+                ? '将向问答模型发送问题、本轮评论、相关选区、修复结果和最近 6 轮相关问答。模型可只读检索仓库，可能产生费用。'
+                : '将向配置的模型发送问题、当前选区以及该选区最近 6 轮问答。AI 可只读检索仓库中的其他文件，可能产生费用。',
               executable,
             ].join('\n'),
           },
@@ -182,6 +189,7 @@ export class QuestionPanel implements v.Disposable {
   ) {
     if (this.root !== root) this.dispose()
     this.root = root
+    if (initialQuestion && (this.running || this.deferred)) throw Error('请先等待当前问答结束或停止提问。')
     if (source && this.running && sameSource(source, this.running.source)) source = undefined
     if (source) this.select(root, { source, column, display })
     if (!this.ready) this.deferred = initialQuestion || this.deferred

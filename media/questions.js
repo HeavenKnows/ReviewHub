@@ -55,7 +55,13 @@ function prepare(text, fromEditor) {
 }
 function question(text, selection) {
   const article = node('article', 'mine')
-  const link = node('button', 'origin', selection.path.split('/').at(-1) + ' · ' + range(selection))
+  const link = node(
+    'button',
+    'origin',
+    selection.repair
+      ? '修复第 ' + selection.repair.round + ' 轮'
+      : selection.path.split('/').at(-1) + ' · ' + range(selection),
+  )
   link.title = '返回源码 · ' + selection.path
   link.onclick = () => openSource(selection.path, selection.line)
   article.append(link, node('div', 'question', text))
@@ -112,12 +118,16 @@ window.addEventListener('message', ({ data: m }) => {
       source = m.source
       el('#location').title = source.path
       context.hidden = false
-      context.open = true
-      el('#location').textContent = source.path
+      context.open = !source.repair
+      el('#location').textContent = source.repair
+        ? '修复第 ' + source.repair.round + ' 轮 · ' + source.path
+        : source.path
       el('#lines').textContent = range(source)
       el('#preview').textContent = source.text
-      el('#suggestions').hidden = false
-      el('#start h2').textContent = '想了解这段代码的哪一部分？'
+      el('#suggestions').hidden = !!source.repair
+      el('#start h2').textContent = source.repair
+        ? '想了解本轮修复的哪一部分？'
+        : '想了解这段代码的哪一部分？'
       el('#help').textContent = '在下方输入问题，或从一个常见问题开始。'
       input.placeholder = '提问或继续追问…'
       controls()

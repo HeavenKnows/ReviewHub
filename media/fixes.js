@@ -190,8 +190,11 @@ function turn(t, index, last) {
   header.append(clock, node('span', 'badge ' + t.state, t.label))
   const info = node('div', 'info meta')
   info.append(node('span', '', t.provider + ' · ' + t.model))
-  if (t.session && (t.state !== 'queued' || t.session !== '独立运行'))
-    info.append(node('span', 'session', t.session))
+  if (t.session && (t.state !== 'queued' || t.session !== '独立运行')) {
+    const badge = node('span', 'session', [t.session, t.sessionInfo?.tag].filter(Boolean).join(' · '))
+    badge.title = t.sessionInfo?.reason || '相同标识表示沿用同一 Codex 会话'
+    info.append(badge)
+  }
   if (t.time)
     info.append(
       node(
@@ -325,7 +328,7 @@ function turn(t, index, last) {
     for (const f of [...t.files].sort((a, b) => Number(!!b.extra) - Number(!!a.extra))) {
       const button = node('button', 'file')
       button.type = 'button'
-      button.title = '查看本轮差异 · ' + f.path
+      button.title = '查看最新差异 · ' + f.path
       button.append(
         node('span', 'meta', f.status),
         node('span', 'path', f.from ? f.from + ' → ' + f.path : f.path),
@@ -413,6 +416,7 @@ function renderTurns(turns) {
 
 const form = document.querySelector('form'),
   input = document.querySelector('textarea'),
+  askSeparate = document.querySelector('#askSeparate'),
   send = document.querySelector('#adjust'),
   batch = document.querySelector('#batch'),
   target = document.querySelector('#target'),
@@ -451,8 +455,14 @@ function controls() {
         : '暂无可调整的评论'
   batch.hidden = pending || !total || (!changed && scope !== 'all' && total === count)
   batch.textContent = scope === 'all' ? '仅回复最近一轮' : '调整全部 ' + total + ' 条'
-  input.disabled = pending || !writable
-  input.placeholder = total ? '告诉 AI 接下来要怎么修改…' : '等待修复结果，或先派发评论…'
+  input.disabled = pending
+  const questionIndex = index >= 0 ? index : previous.length - 1
+  askSeparate.disabled = pending || questionIndex < 0 || !input.value.trim()
+  askSeparate.title = 'Ctrl+Enter · 就第 ' + (questionIndex + 1) + ' 轮向问答模型提问，只读，不修改代码'
+  if ((!count || !writable) && !changed) target.textContent = '第 ' + (questionIndex + 1) + ' 轮 · 仅可提问'
+  send.hidden = !writable
+  input.placeholder =
+    count && writable ? '补充修改要求，或 Ctrl+Enter 单独提问…' : '输入问题，Ctrl+Enter 单独提问…'
   send.disabled = pending || !count || !writable || !input.value.trim() || !!changed
   const live = inFlight()
   const direct = live && liveById[live.id]?.steerable
@@ -461,7 +471,7 @@ function controls() {
     target.textContent = title + (direct ? ' · 直接补充到本轮' : ' · 完成后自动发送')
     batch.hidden = true
   }
-  send.textContent = pending ? '发送中…' : live ? (direct ? '补充本轮' : '下一轮发送') : '发送'
+  send.textContent = scope === 'all' ? '统一调整' : live && !direct ? '下一轮发送' : '补充本轮'
   send.title = '向项目 AI 发送修复指令，允许修改代码。Enter 发送，Shift+Enter 换行'
   for (const section of main.querySelectorAll('.turn')) {
     const button = section.querySelector('.reply-round')
@@ -493,6 +503,15 @@ function focusTurn(id) {
   active.open = true
   active.scrollIntoView({ block: 'start' })
 }
+askSeparate.onclick = () => {
+  controls()
+  if (askSeparate.disabled) return
+  pending = true
+  error.hidden = true
+  controls()
+  const turn = previous.find((t) => t.id === scope) ?? previous.at(-1)
+  api.postMessage({ type: 'askSeparate', scope: turn.id, text: input.value.trim() })
+}
 form.onsubmit = (e) => {
   e.preventDefault()
   controls()
@@ -512,7 +531,8 @@ form.onsubmit = (e) => {
 input.onkeydown = (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return
   e.preventDefault()
-  form.requestSubmit()
+  if (e.ctrlKey || e.metaKey) askSeparate.click()
+  else form.requestSubmit()
 }
 window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'context') {
@@ -557,7 +577,6 @@ window.addEventListener('message', ({ data: m }) => {
     const added = m.turns.length > previous.length
     renderTurns(m.turns)
     form.hidden = !previous.length
-    document.querySelector('.composer').hidden = !writable
     // A resolved, cancelled or superseded last turn cannot receive a follow-up.
     // Never silently redirect an existing draft to a different set of comments.
     if (!draftIds && !pending && (m.focus || added || !ids().length)) scope = defaultScope(m.focus)
@@ -566,10 +585,10 @@ window.addEventListener('message', ({ data: m }) => {
     controls()
     return
   }
-  if (m.type !== 'submitted' && m.type !== 'error') return
+  if (m.type !== 'submitted' && m.type !== 'asked' && m.type !== 'error') return
   pending = false
-  if (m.type === 'submitted') {
-    scope = defaultScope(m.scope)
+  if (m.type === 'submitted' || m.type === 'asked') {
+    scope = defaultScope(m.type === 'asked' ? scope : m.scope)
     input.value = ''
     draftIds = undefined
     toBottom()

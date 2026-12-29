@@ -17,6 +17,20 @@ function load(t, source, mock) {
   })
   return [f, require(outfile)]
 }
+test('Read-only questions use the selected repair comments and report, never the task internals', (t) => {
+  const [f, { repairQuestionSource }] = load(t, 'chatView')
+  const r = f.create()
+  f.comment(r, 'request')
+  const task = f.rpc('enqueue', r.id)
+  task.report = f.report(task)
+  const source = repairQuestionSource(task, 8)
+  assert.deepEqual(source.repair, { id: task.id, round: 8 })
+  assert.match(source.text, /request/)
+  assert.match(source.text, /done/)
+  assert.ok(!source.text.includes(f.repo))
+  task.payload.comments[0].body = 'x'.repeat(18000)
+  assert.ok(repairQuestionSource(task, 8).text.length <= 16000)
+})
 test('Row dispatch cannot fall back to tree selection and batch controls select only eligible drafts', async (t) => {
   const [f, { pickRepairs, singleDraft }] = load(
     t,
@@ -113,6 +127,7 @@ test(
 const fs=require('node:fs'),assert=require('node:assert/strict')
 const log=x=>fs.appendFileSync(${JSON.stringify(trace)},x+'\\n')
 log(process.argv[2])
+const thread='thread-'+process.pid
 let n=0
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const {id,method,params:p}=JSON.parse(line)
@@ -121,10 +136,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(method==='thread/start'){
    assert.equal(p.ephemeral,true)
    assert.equal(p.sandbox,'workspace-write')
-   send({thread:{id:'thread'}})
+   send({thread:{id:thread}})
  }
  if(method==='turn/steer'){
-   assert.equal(p.threadId,'thread')
+   assert.equal(p.threadId,thread)
    assert.equal(p.expectedTurnId,'2')
    assert.match(p.input[0].text,/补充测试/)
    send({turnId:'2'})
@@ -133,16 +148,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(method!=='turn/start')return
  const turnId=String(++n)
  log('turn '+turnId)
- assert.equal(p.threadId,'thread')
+ assert.equal(p.threadId,thread)
  assert.equal(p.approvalPolicy,'never')
  assert.equal(p.sandboxPolicy.type,'workspaceWrite')
  assert.equal(p.sandboxPolicy.networkAccess,false)
- assert.equal(p.effort,'medium')
+ assert.ok(['medium','high'].includes(p.effort))
  assert.ok(p.outputSchema.properties.taskId)
  assert.ok(p.outputSchema.properties.comments.items.required.includes('edits'))
  assert.ok(p.outputSchema.properties.comments.items.required.includes('testIndices'))
  send({turn:{id:turnId}})
- const notify=(method,data)=>console.log(JSON.stringify({method,params:{threadId:'thread',turnId,...data}}))
+ const notify=(method,data)=>console.log(JSON.stringify({method,params:{threadId:thread,turnId,...data}}))
  if(n===3)process.exit(1)
  const raw=p.input[0].text
  if(n>1)assert.ok(!raw.includes('Previous turns of this review'))
@@ -165,6 +180,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       { mode: 0o700 },
     )
     const worker = new RepairWorker()
+    const sessions = []
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const ai = { provider: 'codex', model: 'fake', effort: 'medium', skills: 'review-style' }
     async function submit(review, model = ai.model, supplement = false) {
       const c = f.comment(review)
@@ -185,16 +202,25 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
         assert.equal(result.state, 'needs_attention')
         assert.ok(events.some((e) => e.state?.preview === '核对调用方'))
       }
+      assert.match(result.sessionInfo.tag, /^[0-9a-f]{8}$/)
+      assert.deepEqual(result.sessionInfo, events.find((e) => e.state?.session).state.sessionInfo)
+      sessions.push(result.sessionInfo)
       return [result.state, events.find((e) => e.state?.session)?.state.session]
     }
     try {
       const review = f.create()
       assert.deepEqual(await submit(review), ['needs_attention', 'new'])
+      t.mock.timers.tick(16 * 60 * 1000)
+      ai.effort = 'high'
       assert.deepEqual(await submit(review, ai.model, true), ['needs_attention', 'continued'])
       assert.deepEqual(await submit(review), ['failed', 'continued'])
       assert.equal(fs.readFileSync(trace, 'utf8'), 'app-server\nturn 1\nturn 2\nturn 3\n')
       assert.deepEqual(await submit(review), ['needs_attention', 'new'])
+      assert.equal(sessions[0].tag, sessions[1].tag)
+      assert.notEqual(sessions[3].tag, sessions[0].tag)
+      assert.match(sessions[3].reason, /中断/)
       assert.deepEqual(await submit(review, 'model2'), ['needs_attention', 'new'])
+      assert.match(sessions[4].reason, /模型/)
       assert.deepEqual(await submit(f.create(), 'model2'), ['needs_attention', 'new'])
     } finally {
       worker.dispose()

@@ -1,5 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { readFileSync } from 'node:fs'
 import type { Task } from './model'
@@ -8,6 +9,7 @@ export type Activity = {
   steerable?: boolean
   phase?: string
   preview?: string
+  sessionInfo?: Task['sessionInfo']
   session?: 'new' | 'continued' | 'cli'
 }
 export type Progress = (message: string, activity?: Activity) => void
@@ -35,6 +37,15 @@ export class CodexSession {
   private child?: ReturnType<typeof start>
   private thread = ''
   private key = ''
+  private used = false
+  private reason = '当前修复进程首次连接'
+  get info(): Task['sessionInfo'] {
+    if (!this.thread) return { reason: '无法建立 Codex 会话，使用独立 CLI' }
+    return {
+      tag: createHash('sha256').update(this.thread).digest('hex').slice(0, 8),
+      reason: this.used ? undefined : this.reason,
+    }
+  }
   private serial = 0
   private current?: { taskId: string; threadId: string; turnId: string }
   private steering?: { id: number; finish: (accepted: boolean) => void; turnId: string }
@@ -75,7 +86,7 @@ export class CodexSession {
   }
   private async call(method: string, params: object) {
     const id = ++this.serial
-    const timeout = setTimeout(() => this.dispose(), 15000)
+    const timeout = setTimeout(() => this.dispose('Codex 连接超时'), 15000)
     try {
       return await new Promise<any>((resolve, reject) => {
         this.pending = { id, resolve, reject }
@@ -88,20 +99,14 @@ export class CodexSession {
   }
   async prepare(executable: string, t: Task) {
     const cwd = t.payload.repositoryRoot
-    const key = JSON.stringify([
-      executable,
-      cwd,
-      t.payload.worktreeId,
-      t.reviewId,
-      t.model,
-      t.effort,
-      t.skills,
-    ])
-    if (this.child && key === this.key && this.thread) return 'continued'
-    this.dispose()
+    const key = JSON.stringify([executable, cwd, t.payload.worktreeId, t.reviewId, t.model, t.skills])
+    // Effort is a turn/start option. A rejected task may have opened a thread
+    // without ever submitting the first prompt.
+    if (this.child && key === this.key && this.thread) return this.used ? 'continued' : 'new'
+    if (this.child) this.dispose('模型、Skill 或工作树配置已变化')
     const child = (this.child = start(executable, cwd))
     const disconnect = () => {
-      if (this.child === child) this.dispose()
+      if (this.child === child) this.dispose('Codex 连接中断')
     }
     child.once('error', disconnect)
     child.once('close', disconnect)
@@ -228,6 +233,7 @@ export class CodexSession {
       this.current = { taskId: t.id, threadId, turnId }
       activity({ steerable: true })
       await done
+      this.used = true
       return JSON.parse(report)
     } finally {
       clear()
@@ -238,7 +244,9 @@ export class CodexSession {
       this.events = undefined
     }
   }
-  dispose() {
+  dispose(reason = '上次修复中断') {
+    if (this.child) this.reason = reason
+    this.used = false
     const child = this.child
     this.child = undefined
     this.thread = ''

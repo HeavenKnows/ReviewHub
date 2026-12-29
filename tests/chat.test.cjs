@@ -54,11 +54,13 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
       open: (...args) => opens.push(args),
       input: () => ({ acceptsInput: true, queuedText: '' }),
       stop: async (id) => control.push(['stop', id]),
+      askSeparate: (...args) => questions.push(args),
       supplement: async (...args) => control.push(args),
       adjust: async (request) => requests.push(request),
       jump: async (...args) => opens.push(args),
     },
   )
+  const questions = []
   const r = f.create()
   const c = f.comment(r)
   const task = f.rpc('enqueue', r.id)
@@ -79,6 +81,11 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
   await probe.receive({ ...inspect, commentId: 'unknown' })
   assert.doesNotMatch(probe.html, /<select|id="ask"|id="clock"/)
   await probe.receive({ type: 'ask', scope: task.id, text: 'old action' })
+  await probe.receive({ type: 'askSeparate', scope: 'bogus', text: 'skip' })
+  assert.equal(probe.messages.at(-1).type, 'error')
+  await probe.receive({ type: 'askSeparate', scope: task.id, text: ' 为什么 ' })
+  assert.deepEqual(questions, [[task.id, '为什么']])
+  assert.equal(probe.messages.at(-1).type, 'asked')
   await probe.receive({ type: 'adjust', scope: task.id, text: 'changed', ids: ['wrong'] })
   assert.equal(probe.messages.at(-1).type, 'error')
   assert.equal(requests.length, 0)

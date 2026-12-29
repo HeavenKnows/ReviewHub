@@ -2,6 +2,42 @@ import type { Task } from './model'
 import { reportMessage, displayModel } from './providers'
 import { legacyHeartbeatFailure, repairStatus, zh } from './labels'
 
+// Use the frozen task, never a file path or snippet supplied by the webview.
+export function repairQuestionSource(t: Task, round: number): import('./ask').Source {
+  const first = t.payload.comments[0]
+  if (!first) throw Error('本轮没有可提问的评论。')
+  const parts = [
+    '修复第 ' + round + ' 轮',
+    t.payload.followUp?.text,
+    ...t.events.filter((e) => e.type.startsWith('steer ')).map((e) => e.type.slice(6)),
+    t.changes?.length
+      ? '涉及文件 · ' +
+        t.changes
+          .map((c) => c.path)
+          .join('、')
+          .slice(0, 1500)
+      : undefined,
+  ]
+  if (!t.report) parts.push(...repairTurn(t).progress.slice(-2))
+  for (const c of t.payload.comments) {
+    const answer = t.report?.comments.find((x) => x.commentId === c.id)
+    parts.push(
+      c.path + ' · L' + (c.range.startLine + 1),
+      '评论 · ' + c.body.slice(0, 2000),
+      c.selectedText.slice(0, 2000),
+      answer ? '修复回复 · ' + answer.report.slice(0, 3000) : undefined,
+    )
+  }
+  const text = parts.filter(Boolean).join('\n')
+  return {
+    repair: { id: t.id, round },
+    path: first.path,
+    line: first.range.startLine + 1,
+    end: Math.max(first.range.startLine + 1, first.range.endLine + Number(!!first.range.endColumn)),
+    text: text.length > 16000 ? text.slice(0, 15990) + '\n…（已截断）' : text,
+  }
+}
+
 // Old tasks only persist progress as text. Collapse command chatter for them too.
 export function repairTurn(t: Task, available?: Map<string, number>, findings?: Set<string>) {
   const progress: string[] = []
@@ -102,6 +138,7 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     time: t.events[0]?.at,
     started: t.events.find((e) => e.type === 'running' || e.type.startsWith('session '))?.at,
     end: ['queued', 'running'].includes(t.state) ? undefined : t.events.at(-1)?.at,
+    sessionInfo: t.sessionInfo,
     session: t.events.some((e) => e.type === 'session continued')
       ? '延续会话'
       : t.events.some((e) => e.type === 'session new')

@@ -27,6 +27,7 @@ import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
 import { FixChat } from './chat'
+import { repairQuestionSource } from './chatView'
 import { DiffView } from './diffView'
 import { DiffPage, type Comparison } from './diffPage'
 import { CommitPicker } from './commitPicker'
@@ -82,6 +83,18 @@ export function activate(context: v.ExtensionContext) {
     input(taskId) {
       return { queuedText: queuedInputs.get(taskId) ?? '', acceptsInput: streamingTasks.has(taskId) }
     },
+    askSeparate(taskId, text) {
+      const current = review()
+      const index = tasks.findIndex((t) => t.id === taskId && t.reviewId === current.id)
+      ensure(index >= 0, '修复轮次已变化。')
+      questions.show(
+        aiRoot(current),
+        repairQuestionSource(tasks[index], index + 1),
+        projectAI.forQuestions(current),
+        undefined,
+        text,
+      )
+    },
     async supplement(taskId, text, steer) {
       const current = review()
       const t = tasks.find((x) => x.id === taskId && x.reviewId === current.id)
@@ -108,7 +121,7 @@ export function activate(context: v.ExtensionContext) {
       const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       if (!task) return
       if (file === undefined) void showCode(virtual('task.json', JSON.stringify(task, null, 2))).catch(fail)
-      else if (task.changes?.some((c) => c.path === file)) void diff(file, { task }).catch(fail)
+      else if (task.changes?.some((c) => c.path === file)) void referenceDiff(file)?.catch(fail)
     },
     async context(id) {
       const task = tasks.find((t) => t.id === id && t.reviewId === r?.id)
@@ -142,7 +155,7 @@ export function activate(context: v.ExtensionContext) {
       const t = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       const item = t?.payload.comments.find((c) => c.id === commentId)
       if (!t || !item) return
-      const comparison = referenceDiff(item.path, item.range.startLine + 1, t, commentId)
+      const comparison = referenceDiff(item.path, item.range.startLine + 1, commentId)
       if (comparison) {
         void comparison.catch(fail)
         return
@@ -165,7 +178,7 @@ export function activate(context: v.ExtensionContext) {
         editor.revealRange(range(item.range), v.TextEditorRevealType.InCenter)
       })().catch(fail)
     },
-    jump: (path, line, id) => jumpToReference(path, line, id ? tasks.find((t) => t.id === id) : undefined),
+    jump: (path, line) => jumpToReference(path, line),
     async adjust(request, ids) {
       const current = review()
       const targets = followTargets(current, tasks, request.taskId)
@@ -1297,7 +1310,8 @@ export function activate(context: v.ExtensionContext) {
     const p = projectPath || path.basename(u.fsPath || u.path) || '外部源码'
     const text = doc.getText()
     ensure(text.length <= 2 * 1024 * 1024, '文件过大，无法在差异页预览。')
-    let writable = !!projectPath && sources.has(p) && !doc.isDirty && !page.comparisonOnly
+    let writable =
+      !!projectPath && sources.has(p) && !doc.isDirty && (!page.comparisonOnly || !!page.data.related)
     if (writable && review().readOnly) writable = (await rpc('snapshotSource', { path: p })) === text
     if (!diffView.current(page)) return
     await diff(p, {
@@ -1370,6 +1384,7 @@ export function activate(context: v.ExtensionContext) {
   }
   type DiffOptions = {
     moduleView?: boolean
+    related?: boolean
     plain?: boolean
     original?: boolean
     background?: DiffPage
@@ -1387,11 +1402,14 @@ export function activate(context: v.ExtensionContext) {
       request = ++diffRequest
     const mark = override === undefined ? undefined : current.overrides?.[override]
     const moduleView = options.moduleView && moduleFile(current, p)
-    const repairId = moduleView
-      ? [...tasks]
-          .reverse()
-          .find((t) => t.mode !== 'manual' && t.after && t.changes?.some((c) => c.path === p))?.id
-      : undefined
+    // Keep the left side stable across successive fixes to the same file.
+    const repairId =
+      moduleView || options.related
+        ? tasks.find(
+            (t) =>
+              (options.related || t.mode !== 'manual') && t.after && t.changes?.some((c) => c.path === p),
+          )?.id
+        : undefined
     const data: Comparison = source
       ? { before: '', after: source.text, originalPath: p, hunks: [] }
       : mark
@@ -1403,6 +1421,7 @@ export function activate(context: v.ExtensionContext) {
             original: options.original,
             moduleView,
             repairId,
+            related: options.related,
             plain: options.plain,
           })
     if (
@@ -1411,23 +1430,26 @@ export function activate(context: v.ExtensionContext) {
       (options.background && !diffView.current(options.background))
     )
       return
+    const round = task ? tasks.findIndex((t) => t.id === task.id) + 1 : undefined
     const title =
       (source
         ? '源码'
         : mark
           ? '覆盖 · ' + mark.target.slice(0, 8)
           : sinceRepair
-            ? '修复后至当前'
+            ? '第 ' + round + ' 轮后至当前'
             : task
-              ? '修复'
-              : '审查') +
+              ? '第 ' + round + ' 轮修复快照'
+              : options.original
+                ? '创建时快照'
+                : '审查') +
       ' · ' +
       path.posix.basename(p)
     const page = new DiffPage(
       current,
       p,
       data,
-      source ? !source.writable : !!task || !!mark || !!options.original,
+      source ? !source.writable : !!task || !!mark || !!options.original || !!options.related,
       !!source,
       !!task && !sinceRepair,
     )
@@ -1457,7 +1479,9 @@ export function activate(context: v.ExtensionContext) {
         diff: page,
         inspection: inspection ? inspectState : undefined,
         external: source?.external,
-        committed: !task && !mark && !source && data.repairView !== 'repaired',
+        round,
+        sinceRepair,
+        committed: !options.related && !task && !mark && !source && data.repairView !== 'repaired',
         review: r,
         line,
         historical,
@@ -1492,6 +1516,13 @@ export function activate(context: v.ExtensionContext) {
               return diff(p, { original: action.original })
             case 'refresh':
               if (source) return diffView.navigate(r)
+              if (options.related && r.files.some((f) => f.path === p && !f.skip))
+                return diff(p, { moduleView: moduleFile(r, p), background: page, line: action.line })
+              if (task && action.automatic) {
+                if (!page.details(r).followRepair || inspectState()) return
+                // Re-compare against the review base, never the old task's frozen 'after'.
+                return diff(p, { moduleView: moduleFile(r, p), background: page, line: action.line })
+              }
               return diff(p, {
                 ...options,
                 background: action.automatic ? page : undefined,
@@ -1627,35 +1658,42 @@ export function activate(context: v.ExtensionContext) {
     })
     if (pick) return browse(pick.entry)
   }
-  function referenceDiff(p: string, line: number, turn?: Task, commentId?: string) {
+  // Repair conversations are navigation entry points. Only explicit acceptance
+  // actions should pin the right pane to a task's after-snapshot.
+  function referenceDiff(p: string, line?: number, commentId?: string) {
     const current = review()
-    const changed = (t: Task) =>
-      t.reviewId === current.id && t.after && t.changes?.some((c) => c.path === p || c.from === p)
-    // Keep links from old rounds tied to their original repair, even if the file changed again.
-    const task = tasks
-      .slice(0, turn ? tasks.indexOf(turn) + 1 : tasks.length)
-      .reverse()
-      .find(changed)
-    const edit = task?.changes?.find((c) => c.path === p || c.from === p)
-    if (task && edit) {
-      const links = commentId
-        ? task.evidence?.[commentId]?.links.filter((l) => l.path === edit.path)
-        : undefined
-      const link = links?.find((l) => l.local) ?? links?.[0]
-      const historical = link ? !link.added : edit.status === 'deleted' || edit.from === p
-      return diff(edit.path, {
-        task,
+    const comment = commentId && current.comments.find((c) => c.id === commentId)
+    const anchor = comment ? latest(comment) : undefined
+    if (anchor && !['outdated', 'ambiguous'].includes(anchor.status)) {
+      p = anchor.path
+      line = anchor.range.startLine + 1
+    }
+    const file =
+      current.files.find((f) => !f.skip && f.path === p) ??
+      current.files.find((f) => !f.skip && f.from === p)
+    if (file) {
+      const historical = file.status === 'deleted' || file.from === p || anchor?.status === 'historical'
+      return diff(file.path, {
+        line,
         historical,
-        line: link ? (historical ? link.oldLine : link.line) : line,
+        moduleView: !historical && moduleFile(current, file.path),
       })
     }
-    const file = current.files.find(
-      (f) => !f.skip && f.status !== 'unchanged' && (f.path === p || f.from === p),
-    )
-    if (file) return diff(file.path, { line, historical: file.status === 'deleted' || file.from === p })
+    const related = [...tasks]
+      .reverse()
+      .find(
+        (t) => t.reviewId === current.id && t.after && t.changes?.some((c) => c.path === p || c.from === p),
+      )
+    const edit = related?.changes?.find((c) => c.path === p || c.from === p)
+    if (edit)
+      return diff(edit.path, {
+        line,
+        related: true,
+        historical: edit.status === 'deleted' || edit.from === p,
+      })
   }
-  async function jumpToReference(p: string, line: number, turn?: Task) {
-    const comparison = referenceDiff(p, line, turn)
+  async function jumpToReference(p: string, line: number) {
+    const comparison = referenceDiff(p, line)
     if (comparison) return comparison
     const id = review().id
     ensure(sources.has(p), '引用超出可用源码范围。')
@@ -1779,6 +1817,7 @@ export function activate(context: v.ExtensionContext) {
         if (activity?.steerable === true) steering.add(t.id)
         if (activity?.steerable === false) steering.delete(t.id)
         if (activity?.session || message) live.state = 'running'
+        if (activity?.sessionInfo) live.sessionInfo = activity.sessionInfo
         if (activity?.session)
           live.events.push({ at: new Date().toISOString(), type: 'session ' + activity.session })
         if (message) live.events.push({ at: new Date().toISOString(), type: 'chat ' + message })

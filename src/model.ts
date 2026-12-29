@@ -228,6 +228,7 @@ export type Evidence = {
   observed?: { path: string; fingerprint: string }[]
 }
 export type Task = {
+  sessionInfo?: { tag?: string; reason?: string }
   id: string
   reviewId: string
   key: string

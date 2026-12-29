@@ -15,6 +15,7 @@ type Actions = {
   jump: (path: string, line: number, taskId?: string) => Promise<void>
   stop: (taskId: string) => Promise<void>
   input: (taskId: string) => { queuedText: string; acceptsInput: boolean }
+  askSeparate: (taskId: string, text: string) => void
   supplement: (taskId: string, text: string, steer: boolean) => Promise<void>
   adjust: (request: FollowUp, ids: string[]) => Promise<void>
 }
@@ -121,6 +122,18 @@ export class FixChat implements v.Disposable {
             await this.actions.stop(task.id).catch((e) => v.window.showWarningMessage(zh(e.message)))
           return
         }
+        if (msg.type === 'askSeparate') {
+          try {
+            const text = typeof msg.text === 'string' ? msg.text.trim() : ''
+            if (busy || !text || text.length > 4000 || !this.turns.some((t) => t.id === msg.scope))
+              throw Error('请确认提问内容与修复轮次。')
+            this.actions.askSeparate(msg.scope, text)
+            send({ type: 'asked' })
+          } catch (e) {
+            send({ type: 'error', message: e instanceof Error ? zh(e.message) : '提问失败。' })
+          }
+          return
+        }
         if (msg.type === 'supplement' && !busy) {
           const t = this.turns.find((t) => t.id === msg.scope)
           busy = true
@@ -192,8 +205,8 @@ export class FixChat implements v.Disposable {
 <form hidden>
 <header id="activity" hidden><span id="indicator"></span><button type="button" id="state"><span id="stage" aria-live="polite"></span><span id="ticker"><span></span></span></button><button type="button" id="stop">停止</button></header>
 <div class="composer">
-<textarea rows="2" maxlength="4000" aria-label="发送修复指令" placeholder="告诉 AI 接下来要怎么修改…"></textarea>
-<div class="controls"><span id="target"></span><button type="button" id="batch" hidden></button><button type="submit" id="adjust" title="Enter 发送，Shift+Enter 换行">发送</button></div>
+<textarea rows="2" maxlength="4000" aria-label="补充修复指令或单独提问" placeholder="告诉 AI 接下来要怎么修改…"></textarea>
+<div class="controls"><span id="target"></span><button type="button" id="batch" hidden></button><button type="button" id="askSeparate">单独提问</button><button type="submit" id="adjust" title="Enter 发送，Shift+Enter 换行">发送</button></div>
 </div><div role="alert" id="error" hidden></div>
 </form>
 <script nonce="${nonce}" src="${web.asWebviewUri(v.Uri.joinPath(dist, 'markdown.js'))}"></script><script nonce="${nonce}" src="${asset('preview.js')}"></script><script nonce="${nonce}" src="${asset('fixes.js')}"></script></body></html>`
@@ -228,6 +241,7 @@ export class FixChat implements v.Disposable {
         state: turn.state,
         started: turn.started,
         session: turn.session,
+        sessionInfo: turn.sessionInfo,
         label: turn.label,
         progress: turn.progress,
         steps: turn.steps,
