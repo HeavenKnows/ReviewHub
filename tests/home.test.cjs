@@ -220,11 +220,8 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   const rowFor = (key) => tree.getChildren().find((x) => x.action === key)
   const label = (key) => rowFor(key)?.detail
   await commands.get('reviewhub.refresh')()
-  assert.equal(rowFor('configureBuild').checked, false)
-  await commands.get('reviewhub.configureBuild')(rowFor('configureBuild'))
-  assert.equal(rowFor('configureBuild').checked, true)
-  await commands.get('reviewhub.configureBuild')(rowFor('configureBuild'))
-  assert.equal(rowFor('configureBuild').checked, false)
+  assert.equal(rowFor('configureBuild'), undefined)
+  assert.equal(commands.has('reviewhub.configureBuild'), false)
   assert.equal(rowFor('configureAI').label, '修复模型')
   assert.equal(rowFor('configureQuestionAI').label, '问答模型')
   assert.match(label('configureQuestionAI'), /跟随修复.*sample-model/)
@@ -248,6 +245,7 @@ test('Home shows saved project settings, updates them, and a linked skill never 
   assert.match(label('questionHistory'), /CodeBuddy CLI.*fast-model/)
   assert.match(label('chat'), /sample-model.*思考强度 高/)
   const menus = require('../package.json').contributes.menus['view/item/context']
+  assert.ok(!menus.some((m) => m.command === 'reviewhub.diff'))
   for (const [row, action] of [
     ['chat', 'configureAI'],
     ['questionHistory', 'configureQuestionAI'],
@@ -627,7 +625,8 @@ test('New review offers four modes, with local options and a unified module pick
   await commands.get('reviewhub.' + row.action)(row)
   await receive({ type: 'ready' })
   const opened = eventsFromHost.at(-1)
-  assert.equal(opened.moduleView, 'plain')
+  assert.equal(opened.moduleView, 'working')
+  assert.match(opened.before, /answer/)
   assert.equal(opened.after, 'staged')
   const menu = {
     webviewSection: 'reviewhubTarget',
@@ -931,4 +930,164 @@ test('Author context commands decorate disjoint editor selections and clear on d
   for (const menu of ['webview/context', 'editor/context'])
     assert.ok(menus[menu].some((x) => x.command === 'reviewhub.lineAuthors'))
   assert.ok(!menus['editor/title'].some((x) => x.command === 'reviewhub.lineAuthors'))
+})
+
+test(
+  'Initial inspection stays interactive while scanning and compiling and reports observed edits',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { f, commands, api, tree, receiveChat, chatEvents, messages, receive, eventsFromHost } =
+      activate(t)
+    const executable = path.join(f.dir, 'mock-codex')
+    const file = 'src/中文.ts'
+    const signal = (name) => path.join(f.dir, name)
+    const waitFor = async (predicate) => {
+      const end = Date.now() + 15000
+      while (!predicate()) {
+        if (Date.now() > end) throw Error(JSON.stringify({ messages, events: chatEvents.slice(-2) }))
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
+    fs.writeFileSync(
+      executable,
+      `#!/usr/bin/env node
+const fs=require('node:fs'),args=process.argv,assert=require('node:assert/strict')
+if(args.includes('app-server'))process.exit(1)
+if(args.includes('--version')){ console.log('codex-cli fake');process.exit(0) }
+if(args.includes('--help')){ console.log('--output-schema');process.exit(0) }
+const input=fs.readFileSync(0,'utf8')
+const block = stage=>{
+ const path=__dirname+'/'+stage
+ fs.writeFileSync(path,'')
+ const until=Date.now()+18000
+ while(!fs.existsSync(path+'.go')){
+   if(Date.now()>until)process.exit(1)
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30)
+ }
+}
+const path=${JSON.stringify(file)}
+assert.ok(args.includes('workspace-write'))
+assert.match(input,/cpp-standard/)
+assert.match(input,/compile the affected targets/)
+assert.match(input,/中文.ts/)
+assert.ok(!input.includes('mechanical style'))
+const p=JSON.parse(input.split('\\n').find(line=>line.startsWith('{"schemaVersion":')))
+block('scan')
+fs.writeFileSync(path,'export const answer = 41\\n')
+block('compile')
+const report={...p,changedPaths:[path],summary:'已处理',tests:[{command:'build',exitCode:0,summary:'ok'}]}
+fs.writeFileSync(args[args.indexOf('--output-last-message')+1],JSON.stringify(report))
+`,
+      { mode: 0o700 },
+    )
+    const configuration = api.workspace.getConfiguration()
+    api.workspace.getConfiguration = () => ({
+      get: (k, d) => (k === 'codex' ? executable : configuration.get(k, d)),
+    })
+    api.window.showInformationMessage = (msg, options, ...choices) =>
+      choices.find((x) => x === '开始初审并修改')
+    api.window.showWarningMessage = (m) => messages.push(m)
+    f.write(file, 'export const answer  = 41\n')
+    f.write('main.ts', 'other file\n')
+    await commands.get('reviewhub.working')()
+    const [review] = f.rpc('list', null, { repo: f.repo })
+    const start = commands.get('reviewhub.inspect')()
+    await waitFor(() => fs.existsSync(signal('scan')))
+    await receiveChat({ type: 'ready' })
+    assert.equal(chatEvents.at(-1).turns[0].inspection.count, 2)
+    const row = () =>
+      tree
+        .getChildren()
+        .find((g) => g.icon === 'files')
+        .children.find((x) => x.path === 'main.ts')
+    await commands.get('reviewhub.reviewed')(row())
+    assert.equal(row().viewKind, 'reviewedFile')
+    fs.writeFileSync(signal('scan.go'), '')
+    await start
+    await waitFor(() => fs.existsSync(signal('compile')))
+    await commands.get('reviewhub.unreviewed')(row())
+    await commands.get('reviewhub.source')(row())
+    await receive({ type: 'ready' })
+    const page = eventsFromHost.at(-1)
+    await receive({
+      type: 'comment',
+      id: page.id,
+      side: 'after',
+      first: 0,
+      last: 0,
+      body: 'review while compiling',
+    })
+    assert.equal(eventsFromHost.at(-1).type, 'done')
+    await commands.get('reviewhub.reviewed')(row())
+    assert.equal(row().viewKind, 'reviewedFile')
+    fs.writeFileSync(signal('compile.go'), '')
+    await waitFor(() => chatEvents.some((e) => e.turns?.some((t) => t.state === 'succeeded')))
+    const state = f.rpc('state', review.id)
+    assert.deepEqual(
+      state.review.comments.map((c) => c.body),
+      ['review while compiling'],
+    )
+    assert.equal(state.review.files.find((x) => x.path === 'main.ts').progress, 'reviewed')
+    const result = chatEvents.findLast((e) => e.type === 'turns')
+    assert.equal(result.turns[0].inspection.summary, '已处理')
+    assert.equal(result.turns[0].issues.length, 0)
+    assert.equal(result.turns[0].files[0].path, file)
+  },
+)
+
+test('Review toolbar has one entry per action and reset requires explicit confirmation in overflow', async (t) => {
+  const { commands, api, f, tree, saved, repositoryId, workspaceState } = activate(t)
+  const menus = require('../package.json').contributes.menus
+  const top = menus['view/title']
+  assert.equal(new Set(top.map((x) => x.command)).size, top.length)
+  assert.deepEqual(
+    top
+      .filter((x) => x.when.includes('reviewhub.session') && x.group.startsWith('navigation'))
+      .map((x) => x.command),
+    ['reviewhub.new', 'reviewhub.switch', 'reviewhub.refresh', 'reviewhub.inspect'],
+  )
+  assert.ok(!top.find((x) => x.command === 'reviewhub.resetReview').group.startsWith('navigation'))
+  assert.ok(menus.commandPalette.some((x) => x.command === 'reviewhub.resetReview' && x.when === 'false'))
+  f.write('main.ts', 'local\n')
+  await commands.get('reviewhub.working')()
+  const id = workspaceState.get('review').id
+  const row = () => tree.getChildren().find((g) => g.icon === 'files').children[0]
+  await commands.get('reviewhub.reviewed')(row())
+  api.window.showWarningMessage = async () => undefined
+  await commands.get('reviewhub.resetReview')()
+  assert.equal(row().viewKind, 'reviewedFile')
+  api.window.showWarningMessage = async (_, opt, action) => opt.modal && action
+  await commands.get('reviewhub.resetReview')()
+  const fresh = workspaceState.get('review').id
+  assert.notEqual(fresh, id)
+  assert.equal(row().viewKind, 'file')
+  assert.equal(f.rpc('list', null, { repo: f.repo }).length, 1)
+  assert.equal(saved.get('reviewhub.standard.' + repositoryId).skills, 'cpp-standard')
+  assert.equal(saved.get('reviewhub.ai.' + repositoryId).model, 'sample-model')
+})
+
+test('Diff annotations include the Git subject inline and keep the hash in the hover', async (t) => {
+  const { f, commands, tree, receive, eventsFromHost } = activate(t)
+  f.write('main.ts', 'a\n   \nb\n')
+  f.git('commit', '-qam', '修复跨模块跳转')
+  f.write('main.ts', 'a\n   \nb\nnew\n')
+  await commands.get('reviewhub.working')()
+  const row = tree.getChildren().find((x) => x.icon === 'files').children[0]
+  await commands.get('reviewhub.source')(row)
+  await receive({ type: 'ready' })
+  const page = eventsFromHost.at(-1)
+  await commands.get('reviewhub.lineAuthors')({
+    webviewSection: 'reviewhubTarget',
+    reviewhubPage: page.id,
+    reviewhubQuery: 55,
+    reviewhubRanges: '[{"first":1,"last":4}]',
+  })
+  const groups = eventsFromHost.at(-1).groups
+  assert.deepEqual(
+    groups.map((x) => x.first),
+    [1, 3, 4],
+  )
+  assert.match(groups[0].label, /Fixture · \d{4}-\d\d-\d\d · 修复跨模块跳转/)
+  assert.ok(groups[0].detail.includes(f.git('rev-parse', 'HEAD').slice(0, 10)))
+  assert.doesNotMatch(groups[2].label, /修复跨模块跳转/)
 })

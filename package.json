@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.34",
+  "version": "0.2.35",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -67,16 +67,15 @@
         "icon": "$(git-compare)"
       },
       {
-        "command": "reviewhub.configureBuild",
-        "title": "切换暂不编译验证",
-        "category": "ReviewHub",
-        "icon": "$(tools)"
-      },
-      {
         "command": "reviewhub.configureQuestionAI",
         "title": "设置问答模型",
         "category": "ReviewHub",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "reviewhub.resetReview",
+        "title": "重置审查…",
+        "category": "ReviewHub"
       },
       {
         "command": "reviewhub.deleteReview",
@@ -632,23 +631,13 @@
     "menus": {
       "view/title": [
         {
-          "command": "reviewhub.locate",
-          "when": "view == reviewhub.repository",
-          "group": "navigation@0"
-        },
-        {
           "command": "reviewhub.new",
-          "when": "view == reviewhub.session",
+          "when": "view == reviewhub.session && reviewhub.hasReview",
           "group": "navigation@0"
-        },
-        {
-          "command": "reviewhub.switchWorktree",
-          "when": "view == reviewhub.session",
-          "group": "navigation@3"
         },
         {
           "command": "reviewhub.switch",
-          "when": "view == reviewhub.session",
+          "when": "view == reviewhub.session && reviewhub.hasReview",
           "group": "navigation@1"
         },
         {
@@ -657,69 +646,44 @@
           "group": "navigation@2"
         },
         {
-          "command": "reviewhub.add",
-          "when": "view == reviewhub.session && reviewhub.canExtend",
-          "group": "navigation@0"
-        },
-        {
-          "command": "reviewhub.all",
-          "when": "view == reviewhub.session && reviewhub.canAdd",
-          "group": "navigation@1"
-        },
-        {
           "command": "reviewhub.inspect",
-          "when": "view == reviewhub.session && reviewhub.hasReview",
-          "group": "navigation@0"
-        },
-        {
-          "command": "reviewhub.chat",
-          "when": "view == reviewhub.session && reviewhub.hasReview",
-          "group": "reviewActions@0"
+          "when": "view == reviewhub.session && reviewhub.canExtend",
+          "group": "navigation@3"
         },
         {
           "command": "reviewhub.report",
           "when": "view == reviewhub.session && reviewhub.hasReview",
-          "group": "reviewActions@1"
-        },
-        {
-          "command": "reviewhub.findFile",
-          "when": "view == reviewhub.session && reviewhub.hasReview",
-          "group": "reviewActions@2"
+          "group": "reviewActions@0"
         },
         {
           "command": "reviewhub.manual",
-          "when": "view == reviewhub.session && reviewhub.hasReview",
-          "group": "reviewActions@3"
+          "when": "view == reviewhub.session && reviewhub.canAdd",
+          "group": "reviewActions@1"
         },
         {
           "command": "reviewhub.complete",
+          "when": "view == reviewhub.session && reviewhub.canExtend",
+          "group": "reviewActions@2"
+        },
+        {
+          "command": "reviewhub.resetReview",
           "when": "view == reviewhub.session && reviewhub.hasReview",
-          "group": "reviewActions@4"
-        },
-        {
-          "command": "reviewhub.configureAI",
-          "when": "view == reviewhub.session",
           "group": "reviewhub@0"
-        },
-        {
-          "command": "reviewhub.standard",
-          "when": "view == reviewhub.session",
-          "group": "reviewhub@1"
         },
         {
           "command": "reviewhub.deleteReview",
           "when": "view == reviewhub.session",
-          "group": "reviewhub@2"
+          "group": "reviewhub@1"
+        },
+        {
+          "command": "reviewhub.locate",
+          "when": "view == reviewhub.repository",
+          "group": "navigation@0"
         },
         {
           "command": "reviewhub.findFile",
           "when": "view == reviewhub.repository",
           "group": "navigation@0"
-        },
-        {
-          "command": "reviewhub.refresh",
-          "when": "view == reviewhub.repository",
-          "group": "navigation@1"
         }
       ],
       "view/item/context": [
@@ -734,29 +698,14 @@
           "group": "inline@0"
         },
         {
-          "command": "reviewhub.diff",
-          "when": "view == reviewhub.session && viewItem == file",
-          "group": "inline@0"
-        },
-        {
           "command": "reviewhub.reviewed",
           "when": "view == reviewhub.session && viewItem == file",
           "group": "inline@1"
         },
         {
-          "command": "reviewhub.diff",
-          "when": "view == reviewhub.session && viewItem == reviewedFile",
-          "group": "inline@0"
-        },
-        {
           "command": "reviewhub.unreviewed",
           "when": "view == reviewhub.session && viewItem == reviewedFile",
           "group": "inline@1"
-        },
-        {
-          "command": "reviewhub.diff",
-          "when": "view == reviewhub.session && viewItem == rereviewFile",
-          "group": "inline@0"
         },
         {
           "command": "reviewhub.reviewed",
@@ -767,11 +716,6 @@
           "command": "reviewhub.unreviewed",
           "when": "view == reviewhub.session && viewItem == rereviewFile",
           "group": "inline@2"
-        },
-        {
-          "command": "reviewhub.diff",
-          "when": "view == reviewhub.session && viewItem == frozenFile",
-          "group": "inline@0"
         },
         {
           "command": "reviewhub.edit",
@@ -1242,6 +1186,10 @@
         {
           "command": "reviewhub.clearAuthors",
           "when": "reviewhub.hasAuthors"
+        },
+        {
+          "command": "reviewhub.resetReview",
+          "when": "false"
         }
       ],
       "webview/context": [

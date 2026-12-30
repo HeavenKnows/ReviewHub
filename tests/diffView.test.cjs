@@ -51,7 +51,7 @@ if (browser) {
   check(document.querySelector('.after.changed').getBoundingClientRect().height>0)
   check(el('prev').innerText==='↑ 上一处' && el('next').innerText==='下一处 ↓')
   check(el('prevFile').innerText.includes('上一文件') && el('nextFile').innerText.includes('下一文件'))
-  check(el('open').innerText==='在编辑器打开' && !el('locate'))
+  check(el('open').innerText==='查看源码' && !el('locate'))
   el('open').click()
   check(sent.at(-1).type==='open' && sent.at(-1).editor===true)
   document.querySelector('.after.changed .line').click()
@@ -239,7 +239,7 @@ if (browser) {
   check(!rows.querySelector('.lineAuthor'))
   send({type:'state',id:'module',comments:[],stale:true,refreshable:true,writable:false})
   check(sent.at(-1).type==='refresh' && sent.at(-1).automatic)
-  send({...method,moduleView:'repair'})
+  send({...method,moduleView:'working'})
   check(el('original').innerText==='当前源码' && !el('mark').hidden && rows.querySelector('.changed'))
   el('original').click()
   check(sent.at(-1).type==='toggleModule')
@@ -317,8 +317,18 @@ function acquireVsCodeApi(){return {postMessage(m){sent.push(m)}}}
 const emit=data=>window.dispatchEvent(new MessageEvent('message',{data}))
 </script><script src="${url('dist/markdown.js')}"></script><script src="${url('media/preview.js')}"></script><script>${read('media/fixes.js')}</script><script>
 const t={id:'live',files:[],issues:[{id:'c',path:'a.cpp',body:'fix this please',location:'L1'}],eligible:[],state:'running',warnings:[],tests:[],progress:[],cancellable:true,acceptsInput:true}
-emit({type:'turns',turns:[t],writable:true})
 const insist=(b,m)=>{if(!b)throw Error(m)}
+const initialReview={...t,id:'scan',issues:[],inspection:{label:'Skill · test',count:3},label:'执行中'}
+emit({type:'turns',turns:[initialReview],writable:true})
+insist(main.innerText.includes('AI 初审') && !bar.hidden,'scan status')
+insist(!main.querySelector('.issues') && form.querySelector('.composer').hidden,'no review comments')
+main.querySelector('.stop').click()
+insist(sent.at(-1).type==='stop' && sent.at(-1).id==='scan','stop scan')
+emit({type:'turns',turns:[{...initialReview,end:'now',state:'succeeded',label:'初审完成',files:[{path:'a.cpp',status:'已修改'}],inspection:{...initialReview.inspection,captured:true,summary:'已修正'}}],writable:true})
+insist(main.innerText.includes('1 个文件变化') && main.innerText.includes('已修正'),'show repair impact')
+main.querySelector('.file').click()
+insist(sent.at(-1).type==='diff' && sent.at(-1).path==='a.cpp','open changed file')
+emit({type:'turns',turns:[t],writable:true})
 input.value='followup';input.oninput()
 insist(send.textContent==='排队补充'&&!send.disabled,'queue button')
 emit({type:'activity',id:t.id,state:{steerable:true}})

@@ -58,6 +58,8 @@ async function serve(core: Tasks, mcp: boolean) {
             'task.source',
             'task.context',
             'unreviewed',
+            'resetReview',
+            'ai.inspect',
             'ai.plan',
             'ai.import',
             'comment.accept',

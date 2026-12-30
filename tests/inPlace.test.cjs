@@ -47,20 +47,21 @@ function setup(t) {
   }
   return { ...f, fix }
 }
-test('Module file uses pre-repair worktree, can switch to plain source, and accepts new fixes', (t) => {
+test('Module file includes existing local edits, can switch to plain source, and accepts new fixes', (t) => {
   const f = setup(t)
   const before = 'local edit before review\nold content\n'
   f.write(file, before)
   const review = f.create([{ kind: 'directory', path: 'src' }])
-  const view = (repairId, plain = false) =>
-    f.rpc('compare', review.id, { path: file, moduleView: true, repairId, plain })
-  assert.deepEqual(view().hunks, [])
+  const view = (plain = false) => f.rpc('compare', review.id, { path: file, moduleView: true, plain })
+  assert.equal(view().moduleView, 'working')
   assert.equal(view().after, before)
-  const done = f.fix(review, 1).finish('local edit before review\nupdated content\n', 2)
-  assert.equal(view(done.id).before, before)
-  assert.equal(view(done.id).hunks[0].index, 1)
-  assert.equal(view(done.id, true).before, '')
-  assert.equal(view(done.id, true).after, view(done.id).after)
+  const committed = view().before
+  assert.match(committed, /answer/)
+  f.fix(review, 1).finish('local edit before review\nupdated content\n', 2)
+  assert.equal(view().before, committed)
+  assert.equal(view().hunks[0].index, 0)
+  assert.equal(view(true).before, '')
+  assert.equal(view(true).after, view().after)
   assert.equal(f.fix(review, 1).claimed.payload.comments[0].selectedText, 'updated content')
 })
 test('Related file navigation shows cumulative live edits and leaves the task evidence intact', (t) => {
@@ -137,6 +138,7 @@ test('Git authors group adjacent committed lines, distinguish worktree text and 
   const history = author({ committed: true })
   assert.equal(history.groups.length, 1)
   assert.equal(history.groups[0].oid, target)
+  assert.equal(history.groups[0].summary, 'initial author')
   const disjoint = author({
     committed: true,
     ranges: [
@@ -172,4 +174,29 @@ test('Git authors group adjacent committed lines, distinguish worktree text and 
   assert.equal(author({ path: 'untracked.ts' }).groups[0].oid, '')
   assert.throws(() => author({ path: '../other' }))
   assert.throws(() => author({ first: 0 }))
+})
+
+test('Line authors omit blank lines without shifting commit descriptions or untracked ranges', (t) => {
+  const f = setup(t)
+  const text = '\r\nfirst\r\n  \t\r\nsecond\r\n\r\n'
+  f.write(file, text)
+  f.git('commit', '-qam', '修正定时器重入问题', '-m', '提交的正文')
+  const r = f.create([{ kind: 'directory', path: 'src' }])
+  const query = (opts = {}) =>
+    f.rpc('lineAuthors', r.id, { path: file, text, first: 1, last: 5, ...opts }).groups
+  assert.deepEqual(
+    query().map((g) => [g.first, g.last, g.summary]),
+    [
+      [2, 2, '修正定时器重入问题'],
+      [4, 4, '修正定时器重入问题'],
+    ],
+  )
+  assert.deepEqual(query({ first: 3, last: 3 }), [])
+  assert.deepEqual(
+    query({ path: 'untracked.ts' }).map((g) => [g.first, g.last]),
+    [
+      [2, 2],
+      [4, 4],
+    ],
+  )
 })

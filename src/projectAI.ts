@@ -107,12 +107,6 @@ export class ProjectAI {
   get(p: Project) {
     return this.context.globalState.get<AI>(key(p))
   }
-  skipBuild(p: Project) {
-    return this.context.globalState.get<boolean>('reviewhub.skipBuild.' + p.repositoryId) === true
-  }
-  setSkipBuild(p: Project, value: boolean) {
-    return this.context.globalState.update('reviewhub.skipBuild.' + p.repositoryId, value)
-  }
   question(p: Project) {
     return this.context.globalState.get<AI>(key(p, true))
   }

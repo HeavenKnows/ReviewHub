@@ -634,7 +634,9 @@ function render() {
             ? '创建时快照'
             : snapshot
               ? '合并覆盖预览'
-              : '最新审查'
+              : page.moduleView === 'working'
+                ? '工作树差异'
+                : '最新审查'
   const leftLabel = page.related
     ? '修复前'
     : page.sinceRepair
@@ -642,7 +644,7 @@ function render() {
       : page.repair
         ? '修复前'
         : page.moduleView
-          ? '修复前'
+          ? '审查基准'
           : '审查基准'
   const rightLabel =
     page.related || page.sinceRepair
@@ -659,15 +661,7 @@ function render() {
   )
   const version =
     page.repairView === 'original' ? '创建时 · 只读' : page.repairView === 'repaired' ? '含修复' : ''
-  const right = node(
-    'span',
-    'target',
-    rightLabel +
-      '  +' +
-      added +
-      (version ? ' · ' + version : '') +
-      (page.moduleView === 'later' ? ' · 含后续改动' : ''),
-  )
+  const right = node('span', 'target', rightLabel + '  +' + added + (version ? ' · ' + version : ''))
   el('columns').replaceChildren(
     ...(page.source
       ? [node('span', '', '源码预览 · 只读' + (page.writable ? ' · 可评论' : ''))]
@@ -901,7 +895,7 @@ function display(m) {
   el('original').textContent = page.repairView === 'original' ? '查看最新审查' : '查看创建时快照'
   if (page.moduleView && page.moduleView !== 'plain' && page.after) {
     el('original').hidden = false
-    el('original').textContent = page.moduleView === 'hidden' ? '修复差异' : '当前源码'
+    el('original').textContent = page.moduleView === 'hidden' ? '工作树差异' : '当前源码'
   }
   clearAuthors()
   el('open').disabled = !page.after

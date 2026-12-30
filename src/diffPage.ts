@@ -6,7 +6,7 @@ import { canContinue } from './followUp'
 type Part = { index: number; oldIndex: number; count: number; oldCount: number }
 export type Comparison = {
   related?: boolean
-  moduleView?: 'plain' | 'repair' | 'later' | 'hidden'
+  moduleView?: 'plain' | 'working' | 'hidden'
   repairView?: 'original' | 'repaired'
   before: string
   after: string
@@ -156,7 +156,7 @@ export class DiffPage {
         line: Number.isSafeInteger(m.line) ? m.line : undefined,
       } as const
     if (m.type === 'toggleModule') {
-      check(this.data.moduleView && Number.isSafeInteger(m.line) && m.line > 0, '当前文件没有修复差异。')
+      check(this.data.moduleView && Number.isSafeInteger(m.line) && m.line > 0, '当前文件没有工作树差异。')
       return { type: 'toggleModule', line: m.line, plain: this.data.moduleView !== 'hidden' } as const
     }
     if (m.type === 'toggleOriginal') {

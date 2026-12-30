@@ -128,7 +128,12 @@ export function activate(context: v.ExtensionContext) {
       const task = tasks.find((t) => t.id === taskId && t.reviewId === r?.id)
       if (!task) return
       if (file === undefined) void showCode(virtual('task.json', JSON.stringify(task, null, 2))).catch(fail)
-      else if (task.changes?.some((c) => c.path === file)) void referenceDiff(file)?.catch(fail)
+      else if (task.changes?.some((c) => c.path === file)) {
+        // If a frozen comparison could not absorb a repair, show its real working tree changes.
+        if (task.inspection && r?.readOnly && !r.branch?.checkout && !r.repairedPaths?.includes(file))
+          void diff(file, { related: true }).catch(fail)
+        else void referenceDiff(file)?.catch(fail)
+      }
     },
     async context(id) {
       const task = tasks.find((t) => t.id === id && t.reviewId === r?.id)
@@ -198,7 +203,7 @@ export function activate(context: v.ExtensionContext) {
       await dispatch(targets, false, request)
     },
   })
-  context.subscriptions.push(standards, chat)
+  context.subscriptions.push(chat)
   controller.options = {
     prompt: '写评论或向 AI 提问',
     placeHolder:
@@ -264,27 +269,13 @@ export function activate(context: v.ExtensionContext) {
         if (x.id && ['comment', 'aiDraft'].includes(x.kind) && reviewTree?.hasRepair(x.id))
           i.contextValue += 'WithRepair'
         i.description = x.detail
-        if (x.checked !== undefined)
-          i.checkboxState = x.checked ? v.TreeItemCheckboxState.Checked : v.TreeItemCheckboxState.Unchecked
-        else i.iconPath = new v.ThemeIcon(x.icon)
+        i.iconPath = new v.ThemeIcon(x.icon)
         i.tooltip = [x.label, x.detail].filter(Boolean).join('\n')
         if (x.action) i.command = { command: 'reviewhub.' + x.action, title: x.label, arguments: [x] }
         return i
       },
     },
   })
-  if (tree.onDidChangeCheckboxState)
-    context.subscriptions.push(
-      tree.onDidChangeCheckboxState(({ items }) => {
-        for (const [row, state] of items)
-          if (row.kind === 'build')
-            void command(
-              'configureBuild',
-              row,
-              state === v.TreeItemCheckboxState.Checked ? 'skip' : 'normal',
-            ).catch(fail)
-      }),
-    )
   const repositoryChange = new v.EventEmitter<void>()
   let repository: RepositoryIndex | undefined
   let included = new Set<string>()
@@ -893,11 +884,6 @@ export function activate(context: v.ExtensionContext) {
         detail:
           (projectAI.question(project) ? '' : '跟随修复 · ') + displayAI(projectAI.forQuestions(project)),
       }),
-      item('build', '暂不编译验证', '', {
-        action: 'configureBuild',
-        folder,
-        checked: projectAI.skipBuild(project),
-      }),
       item('standard', '审查规范', 'book', {
         action: 'standard',
         folder,
@@ -1237,6 +1223,8 @@ export function activate(context: v.ExtensionContext) {
       (
         await win.showQuickPick(
           [...tasks].reverse().map((t) => {
+            if (t.inspection)
+              return { label: 'AI 初审', description: t.inspection.label, detail: zh(t.state), t }
             const c = t.payload.comments[0]
             return {
               label: c.body,
@@ -1364,7 +1352,7 @@ export function activate(context: v.ExtensionContext) {
     })
     return groups.map((g) => ({
       ...g,
-      label: [g.author, g.date].filter(Boolean).join(' · '),
+      label: [g.author, g.date, g.oid && g.summary].filter(Boolean).join(' · '),
       detail: [g.author, g.date, g.oid.slice(0, 10), g.summary].filter(Boolean).join(' · '),
     }))
   }
@@ -1381,7 +1369,7 @@ export function activate(context: v.ExtensionContext) {
         last: Math.min(limit, end.line + 1 - Number(end.character === 0 && end.line > start.line)),
       }))
       .filter((range) => range.last >= range.first)
-    ensure(ranges.length, '请选择有内容的代码行。')
+    if (!ranges.length) return clearAuthors()
     const request = ++authorRequest
     const groups = await authors(p, doc.getText(), ranges)
     if (request !== authorRequest || active() !== editor || doc.version !== version) return
@@ -1394,8 +1382,8 @@ export function activate(context: v.ExtensionContext) {
       }
     }
     editor.setDecorations(authorDecoration, options)
-    authorEditor = editor
-    void cmd.executeCommand('setContext', 'reviewhub.hasAuthors', true)
+    authorEditor = options.length ? editor : undefined
+    void cmd.executeCommand('setContext', 'reviewhub.hasAuthors', !!options.length)
   }
   function moduleFile(current: Review, p: string) {
     return (
@@ -1424,14 +1412,9 @@ export function activate(context: v.ExtensionContext) {
       request = ++diffRequest
     const mark = override === undefined ? undefined : current.overrides?.[override]
     const moduleView = options.moduleView && moduleFile(current, p)
-    // Keep the left side stable across successive fixes to the same file.
-    const repairId =
-      moduleView || options.related
-        ? tasks.find(
-            (t) =>
-              (options.related || t.mode !== 'manual') && t.after && t.changes?.some((c) => c.path === p),
-          )?.id
-        : undefined
+    const repairId = options.related
+      ? tasks.find((t) => t.after && t.changes?.some((c) => c.path === p))?.id
+      : undefined
     const data: Comparison = source
       ? { before: '', after: source.text, originalPath: p, hunks: [] }
       : mark
@@ -1864,7 +1847,15 @@ export function activate(context: v.ExtensionContext) {
         void win.showWarningMessage(
           'ReviewHub · ' + zh(result.state) + ' · ' + zh(result.warnings[0] || '请查看修复对话。'),
         )
-      else void win.showInformationMessage('ReviewHub · 修复完成，请验收。')
+      else
+        void win.showInformationMessage(
+          t.inspection
+            ? 'ReviewHub · 初审完成，' +
+                (result.changes?.length
+                  ? '检测到 ' + result.changes.length + ' 个文件变化，请审查差异。'
+                  : '未检测到代码改动。')
+            : 'ReviewHub · 修复完成，请验收。',
+        )
     } finally {
       streamingTasks.delete(t.id)
       steering.delete(t.id)
@@ -1913,7 +1904,7 @@ export function activate(context: v.ExtensionContext) {
             hash: latest(c).contentHash,
           })),
           mode: ai?.provider ?? 'manual',
-          ai: ai && { ...ai, skills: standards.skills(target), skipBuild: projectAI.skipBuild(target) },
+          ai: ai && { ...ai, skills: standards.skills(target) },
           key: randomUUID(),
         }),
     )
@@ -2078,7 +2069,21 @@ export function activate(context: v.ExtensionContext) {
   }
   async function runInspection() {
     try {
-      await standards.run(review(), sourceRoot(), rpc, () => r?.id, projectAI.get(review()) ?? defaultAI)
+      const current = review()
+      const task: Task | undefined = await standards.run(
+        current,
+        sourceRoot(),
+        rpc,
+        () => r?.id,
+        projectAI.get(current) ?? defaultAI,
+      )
+      if (task) {
+        if (r?.id === current.id) void launch(task).catch(fail)
+        else {
+          await rpc('task.cancel', { id: task.id }, current.root)
+          void win.showWarningMessage('已切换审查，未启动初审。')
+        }
+      }
     } finally {
       await reload()
     }
@@ -2169,7 +2174,6 @@ export function activate(context: v.ExtensionContext) {
     included.clear()
     questions.dispose()
     chat.dispose()
-    standards.dispose()
     status.hide()
     tree.title = '代码审查'
     syncThreads()
@@ -2328,7 +2332,10 @@ export function activate(context: v.ExtensionContext) {
     for (const [thread, id] of threads)
       if (id === c.id) thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed
     if (inDiff) return inspectFix(target)
-    await command('comments', { id: target })
+    // Cursor batches native thread updates. Let the previous input close before
+    // opening the next one, or focus can jump back to the source editor.
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    if (r?.id === current.id && queue.has(target)) await command('comments', { id: target })
   }
   // Keep the native zero-comment template disposable until an actual submission.
   function emptyComposer(thread: v.CommentThread, question: boolean) {
@@ -2379,11 +2386,39 @@ export function activate(context: v.ExtensionContext) {
     await reload(false, { review: updated, sources, tasks })
   }
   async function command(k: string, x?: any, multi?: any[] | string): Promise<any> {
-    if (k === 'configureBuild') {
-      const folder = await settingsFolder(x)
-      const project = r ?? (await rpc('identity', {}, folder.fsPath))
-      await projectAI.setSkipBuild(project, multi ? multi === 'skip' : !projectAI.skipBuild(project))
-      return reload()
+    if (k === 'resetReview') {
+      const current = review()
+      const folder = root!
+      ensure(
+        !tasks.some((t) => ['running', 'queued', 'interrupted'].includes(t.state)),
+        '请先停止初审或修复，再重置审查。',
+      )
+      const confirm = '重置审查'
+      const answer = await win.showWarningMessage(
+        '重置「' + current.title + '」？',
+        {
+          modal: true,
+          detail:
+            '清空这次审查的评论、问答、AI 初审和修复记录、验收及已审进度。保留名称、范围、排除规则、项目设置和磁盘上的所有代码改动。此操作无法撤销。',
+        },
+        confirm,
+      )
+      if (answer !== confirm) return
+      ensure(r?.id === current.id, '审查已切换。')
+      const fresh = await rpc(
+        'resetReview',
+        { id: current.id, human: true, updatedAt: current.updatedAt },
+        folder.fsPath,
+      )
+      if (!r || r.id === current.id) {
+        queuedInputs.clear()
+        steering.clear()
+        await activateReview(fresh.review, folder, fresh)
+      }
+      if (fresh.leftovers.length)
+        void win.showWarningMessage('部分修复记录目录未能清理 · ' + fresh.leftovers.join('、'))
+      else void win.showInformationMessage('审查已重置，工作树改动已保留。')
+      return
     }
     if (k === 'switchWorktree') return worktrees.switch(await settingsFolder(x))
     if (k === 'configureAI' || k === 'configureQuestionAI' || k === 'deleteReview') {
@@ -2639,9 +2674,11 @@ export function activate(context: v.ExtensionContext) {
         activePath() ||
         (await win.showQuickPick(current.files.map((f) => f.path)))
       if (!p) return
-      if (k === 'source' && x?.kind === 'file' && moduleFile(current, p)) {
+      if (k === 'source' && x?.kind === 'file') {
         ensure(x.id === current.id, '审查已切换。')
-        return diff(p, { moduleView: true })
+        const file = current.files.find((f) => f.path === p)
+        ensure(file && !file.skip, '文件不可用或已跳过 · ' + zh(file?.skip ?? p))
+        return diff(p, { moduleView: moduleFile(current, p) })
       }
       if (k === 'source') return open(p)
       if (k === 'diff') return diff(p)

@@ -85,6 +85,8 @@ else{
  const input=fs.readFileSync(0,'utf8')
  assert.equal(args[args.indexOf('--model')+1],'sample-model-1')
  assert.ok(args.includes(stream?'acceptEdits':'workspace-write'))
+ if(stream) assert.match(args[args.indexOf('--tools')+1],/Bash/)
+ assert.match(input,/compile the affected targets/)
  assert.equal(args[args.indexOf(stream?'--effort':'-c')+1],stream?'high':'model_reasoning_effort="high"')
  const p=JSON.parse(input.split('## Task JSON')[1].split('\\nThis is an automated run')[0])
  if(p.comments.length>1)assert.ok(input.includes('上次修复'))
@@ -99,7 +101,7 @@ else{
   assert.ok(args.includes('--strict-mcp-config'))
   assert.ok(!args.includes('--json-schema'))
   assert.match(input,/same defect/)
-  assert.equal(input.includes('SKIP COMPILATION'),p.comments.length>1)
+  assert.match(input,/compile the affected targets/)
   const fence=String.fromCharCode(96).repeat(3)
   const text='StructuredOutput 工具在当前会话不可用，以下为报告 JSON：'+[ '',fence+'json',JSON.stringify(report,null,2),fence ].join('\\n')
   send({type:'assistant',message:{content:[{type:'text',text:'公开进展'},{type:'tool_use',name:'Read',input:{file_path:'main.ts'}},{type:'tool_use',name:'Glob'}]}})
@@ -107,7 +109,7 @@ else{
   send({type:'result',subtype:'success',result:p.comments.length>1?'已汇报':text})
   process.exitCode=0
 
-  assert.equal(args[args.indexOf('--tools')+1],'Read,Edit,Write,Glob,Grep')
+  assert.equal(args[args.indexOf('--tools')+1],'Read,Edit,Write,Glob,Grep,Bash')
   assert.ok(!args.includes('--dangerously-skip-permissions'))
  }else {
  send({type:'assistant',message:{content:[{type:'thinking',text:'secret'},{type:'text',text:'公开进展'}]}})
@@ -128,7 +130,7 @@ else{
           f.comment(r, 'second')
           f.comment(r, 'third')
         }
-        const task = i ? f.rpc('enqueue', r.id, { mode: provider, ai: { ...ai, skipBuild: true } }) : one
+        const task = i ? f.rpc('enqueue', r.id, { mode: provider, ai }) : one
         assert.equal(task.payload.comments.length, i + 1)
         assert.equal(task.effort, 'high')
         const done = f.rpc('task.run', task.id)
@@ -289,4 +291,61 @@ test('Repair scope is explicit and the chat pairs results by ID and collapses co
     { type: 'actions', items: ['读取 mode.hpp', '修改文件 · mode.hpp'] },
   ])
   assert.deepEqual([view.commands, view.failed, view.tools], [2, 1, 1])
+})
+
+test('Reset preserves current scopes, filters and disk edits while removing only this review history', (t) => {
+  const f = sample(t)
+  const a = f.create([{ kind: 'directory', path: 'src' }])
+  const b = f.create()
+  const kept = f.comment(b)
+  f.rpc('addScope', a.id, { scopes: [{ kind: 'file', path: 'main.ts' }] })
+  f.rpc('setExclusions', a.id, {
+    human: true,
+    exclusions: { extensions: ['.md'], directories: [], files: ['main.ts'] },
+  })
+  f.comment(a)
+  const reset = (opts) =>
+    f.rpc('resetReview', a.id, { human: true, updatedAt: f.rpc('state', a.id).review.updatedAt, ...opts })
+  const task = f.rpc('enqueue', a.id)
+  const pack = f.rpc('task.pack', task.id)
+  assert.throws(() => reset())
+  f.rpc('task.cancel', task.id)
+  f.rpc('reviewed', a.id, { path: file, snapshot: f.rpc('state', a.id).review.current })
+  const before = f.rpc('state', a.id).review
+  f.write(file, 'edits to preserve\n')
+  assert.throws(() => reset({ human: false }))
+  assert.throws(() => reset({ updatedAt: 'stale' }))
+  assert.ok(fs.existsSync(pack))
+  const result = reset()
+  const fresh = result.review
+  assert.notEqual(fresh.id, a.id)
+  assert.deepEqual(fresh.scopes, before.scopes)
+  assert.deepEqual(fresh.exclusions, before.exclusions)
+  assert.equal(fresh.title, a.title)
+  assert.deepEqual([fresh.comments, fresh.reviewed, result.tasks, result.leftovers], [[], {}, [], []])
+  assert.equal(fresh.files.length, 1)
+  assert.equal(fresh.files[0].progress, 'unreviewed')
+  assert.equal(f.rpc('compare', fresh.id, { path: file }).after, 'edits to preserve\n')
+  assert.equal(fs.existsSync(pack), false)
+  assert.equal(f.rpc('comment.get', kept.id).body, kept.body)
+  assert.throws(() => f.rpc('state', a.id))
+  assert.throws(() => f.rpc('task.get', task.id))
+})
+
+test('Reset of a completed commit review keeps frozen endpoints and appended scope', (t) => {
+  const f = sample(t)
+  const base = f.git('rev-parse', 'HEAD')
+  f.write(file, 'target\n')
+  f.git('commit', '-qam', 'change')
+  const target = f.git('rev-parse', 'HEAD')
+  const r = f.create([{ kind: 'commit', base, target }])
+  f.rpc('addScope', r.id, { scopes: [{ kind: 'file', path: 'main.ts' }] })
+  f.rpc('complete', r.id, { human: true, confirm: true })
+  const old = f.rpc('state', r.id).review
+  f.write(file, 'live\n')
+  const { review } = f.rpc('resetReview', r.id, { human: true, updatedAt: old.updatedAt })
+  assert.equal(review.status, 'active')
+  assert.deepEqual(review.scopes, old.scopes)
+  assert.equal(f.rpc('compare', review.id, { path: file }).after, 'target\n')
+  assert.equal(fs.readFileSync(path.join(f.repo, file), 'utf8'), 'live\n')
 })

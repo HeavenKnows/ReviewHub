@@ -90,6 +90,12 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
   if (q.op === 'task.run')
     return run(core, id, typeof q.progress === 'function' ? q.progress : undefined, session)
   core.tx(() => core.recover())
+  if (q.op === 'resetReview' || q.op === 'deleteReview') {
+    check(q.human === true, 'Requires human review')
+    if (q.op === 'deleteReview') return core.cleanupPackages(core.tx(() => core.deleteReview(id)))
+    const { state, removed } = core.tx(() => core.resetReview(id, q.updatedAt))
+    return { ...state, ...core.cleanupPackages(removed) }
+  }
   return core.tx(() => {
     switch (q.op) {
       case 'identity':
@@ -124,9 +130,6 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
         const review = core.create(q.repo!, q.title, q.scopes)
         return q.includeSources === true ? core.state(review.id, true) : review
       }
-      case 'deleteReview':
-        check(q.human === true, 'Requires human review')
-        return core.deleteReview(id)
       case 'list':
         return core.list(q.repo)
       case 'poll': {
@@ -145,6 +148,9 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       }
       case 'state':
         return core.state(id, q.includeSources === true)
+      case 'ai.inspect':
+        check(q.human === true, '请先确认 AI 初审。')
+        return core.enqueueInspection(id, q.ai, q.document, q.snapshot, q.base)
       case 'ai.plan':
         return reviewPlan(core, id)
       case 'ai.import':
@@ -206,7 +212,7 @@ export function execute(core: Tasks, q: Request, root?: string, session?: CodexS
       }
       case 'compare':
         if (q.related === true) return core.relatedDiff(id, q.path, q.repairId)
-        if (q.moduleView === true) return core.moduleView(id, q.path, q.repairId, q.plain === true)
+        if (q.moduleView === true) return core.moduleView(id, q.path, q.plain === true)
         return core.compare(id, q.path, q.taskId, q.sinceRepair === true, q.original === true)
       case 'add': {
         const { comment, review, previousUpdatedAt, incremental } = core.add(id, q as any, worktree)

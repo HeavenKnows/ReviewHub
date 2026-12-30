@@ -248,3 +248,25 @@ test('Branch AI repair refreshes a linked checkout including unstaged changes an
   assert.equal(git('-C', root, 'diff', '--cached', '--name-only'), '')
   assert.equal(git('status', '--porcelain'), '')
 })
+
+test('Reset follows the branch checkout without losing the selected base or extra files', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  const { git, rpc, repo, dir } = f
+  git('branch', '-M', 'main')
+  const tree = path.join(dir, 'linked project')
+  const target = 'refs/heads/reset-test'
+  git('worktree', 'add', '-q', '-b', 'reset-test', tree, 'main')
+  const start = rpc('branchStart', null, { repo, target })
+  fs.writeFileSync(path.join(tree, 'main.ts'), 'before')
+  const r = rpc('createBranch', null, { repo, target, start: start.oid, title: 'branch' })
+  rpc('addScope', r.id, { scopes: [{ kind: 'file', path: 'tsconfig.json' }] })
+  const old = rpc('state', r.id).review
+  fs.writeFileSync(path.join(tree, 'main.ts'), 'after')
+  const { review } = rpc('resetReview', r.id, { human: true, updatedAt: old.updatedAt })
+  assert.deepEqual(review.scopes, old.scopes)
+  assert.equal(review.branch.checkout.root, tree)
+  assert.equal(review.scopes[0].base, start.oid)
+  assert.equal(rpc('compare', review.id, { path: 'main.ts' }).after, 'after')
+  assert.match(fs.readFileSync(path.join(repo, 'main.ts'), 'utf8'), /answer/)
+})

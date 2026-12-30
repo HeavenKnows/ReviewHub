@@ -198,7 +198,7 @@ export class DiffView {
       <div class="files"><button id="back" title="返回上一个位置 (Alt+←)" hidden>← 返回</button><button id="forward" title="前进到下一位置 (Alt+→)" hidden>前进 →</button><span id="viewKind"></span><button id="returnReview" hidden>查看最新审查</button><span id="file"></span></div>
       <div class="tools">
         <button id="prev" title="上一处改动 (Shift+F7)">↑ 上一处</button><span id="number"></span><button id="next" title="下一处改动 (F7)">下一处 ↓</button>
-        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="open" title="在编辑器中打开当前工作树文件并定位到对应行">在编辑器打开</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
+        <button id="original" hidden>查看原版</button><button id="layout">单栏</button><button id="open" title="在编辑器中打开当前工作树文件并定位到对应行">查看源码</button><div class="fileNav"><button id="mark"></button><button id="prevFile" title="上一个文件 (Alt+↑)">‹ 上一文件</button><button id="nextFile" title="下一个文件 (Alt+↓)">下一文件 ›</button></div>
       </div>
     </header>
     <section id="inspection" hidden aria-label="修复验收"></section>

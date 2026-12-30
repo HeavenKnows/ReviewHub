@@ -12,7 +12,7 @@ function setup(t) {
   f.comment(review, '这块的格式不符合项目规范')
   const task = f.rpc('enqueue', review.id, {
     mode: 'codex',
-    ai: { provider: 'codex', model: '', skipBuild: true },
+    ai: { provider: 'codex', model: '' },
   })
   const outfile = path.join(f.dir, 'runner.cjs')
   require('esbuild').buildSync({
@@ -162,7 +162,7 @@ test('Automatic scans defer across reviews of one worktree, and resume after the
   const refresh = (automatic) => f.rpc('refresh', second.id, { automatic, includeSources: true })
   let deferred, manual
   const result = await run((prompt) => {
-    assert.match(prompt, /This only limits verification/)
+    assert.match(prompt, /compile the affected targets/)
     assert.match(prompt, /actually edit the worktree/)
     deferred = refresh(true)
     manual = refresh(false)

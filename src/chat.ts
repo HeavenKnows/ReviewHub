@@ -275,6 +275,7 @@ export class FixChat implements v.Disposable {
     const findings = new Set(r.comments.filter((c) => c.ai).map((c) => c.id))
     const turns = tasks.map((task) => {
       const turn = repairTurn(task, available, findings)
+      if (task.inspection) return turn
       if (!turn.end && !turn.stopping) Object.assign(turn, this.actions.input?.(task.id))
       if (!task.report) return turn
       turn.eligible = turn.eligible.filter((id) => queue.get(id)?.task.id === task.id)

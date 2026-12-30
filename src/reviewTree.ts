@@ -18,7 +18,6 @@ export type Item = {
   index?: number
   children?: Item[]
   action?: string
-  checked?: boolean
 }
 export function item(kind: string, label: string, icon: string, other: Partial<Item> = {}): Item {
   return { kind, label, icon, ...other }
@@ -229,19 +228,21 @@ export class ReviewTree {
     if (r.status === 'active') this.comments.viewKind = 'commentsGroup'
     const model = (kind: string) => settings.find((row) => row.kind === kind)?.detail
     const related = r.comments.filter((c) => this.hasRepair(c.id))
-    const status = tasks.some((t) => t.state === 'running')
-      ? '修复中'
-      : tasks.some((t) => t.state === 'queued')
-        ? '排队中'
-        : tasks.some((t) => t.state === 'interrupted')
-          ? '修复中断'
-          : queue.size
-            ? queue.size + ' 条待核对'
-            : related.length
-              ? related.every((c) => c.status === 'resolved')
-                ? '已解决'
-                : related.length + ' 条评论'
-              : undefined
+    const status = tasks.some((t) => t.inspection && t.state === 'running')
+      ? '初审中'
+      : tasks.some((t) => t.state === 'running')
+        ? '修复中'
+        : tasks.some((t) => t.state === 'queued')
+          ? '排队中'
+          : tasks.some((t) => t.state === 'interrupted')
+            ? '修复中断'
+            : queue.size
+              ? queue.size + ' 条待核对'
+              : related.length
+                ? related.every((c) => c.status === 'resolved')
+                  ? '已解决'
+                  : related.length + ' 条评论'
+                : undefined
     this.rows = [
       ...settings.filter((row) => row.kind !== 'ai' && row.kind !== 'questionAI'),
       ...(r.status === 'active'

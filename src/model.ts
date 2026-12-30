@@ -107,6 +107,9 @@ export const reportSchema = z.strictObject({
 })
 // Structured output providers require every field. Keep old manual reports readable.
 export const managedSchema = reportSchema.extend({ comments: z.array(reportItem.required()).min(1) })
+export const inspectionSchema = reportSchema.omit({ comments: true }).extend({
+  summary: z.string().trim().min(1).max(32768),
+})
 export type Payload = z.infer<typeof taskSchema>
 export type Report = z.infer<typeof reportSchema>
 export type Entry = { hash: string; mode: string; skip?: string; lines?: number }
@@ -232,7 +235,13 @@ export type Task = {
   id: string
   reviewId: string
   key: string
-  skipBuild?: boolean
+  inspection?: {
+    label: string
+    document?: string
+    scope: string
+    scopeFile: string
+    summary?: string
+  }
   mode: 'manual' | AI['provider']
   skills?: string
   model?: string

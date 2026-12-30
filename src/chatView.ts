@@ -152,6 +152,12 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
     )
   return {
     id: t.id,
+    inspection: t.inspection && {
+      label: t.inspection.label,
+      count: t.payload.fixScope.allowedPaths.length,
+      summary: t.inspection.summary,
+      captured: !!t.after,
+    },
     time: t.events[0]?.at,
     started: t.events.find((e) => e.type === 'running' || e.type.startsWith('session '))?.at,
     end: ['queued', 'running'].includes(t.state) ? undefined : t.events.at(-1)?.at,
@@ -174,7 +180,7 @@ export function repairTurn(t: Task, available?: Map<string, number>, findings?: 
       ? t.payload.comments.filter((c) => available?.get(c.id) === c.revision).map((c) => c.id)
       : [],
     state: legacy ? 'failed' : t.state,
-    label: t.state === 'succeeded' ? '待验收' : repairStatus(t),
+    label: t.state === 'succeeded' ? (t.inspection ? '初审完成' : '待验收') : repairStatus(t),
     issues,
     files,
     warnings,

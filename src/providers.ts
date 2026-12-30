@@ -47,7 +47,7 @@ export function modelArgs({ provider, model, effort }: AI) {
 export function streamArgs(ai: AI, access: 'fix' | 'ask' | 'isolated' | 'inspect', schema?: string) {
   const tools =
     access === 'fix'
-      ? 'Read,Edit,Write,Glob,Grep' + (ai.skills ? ',Skill' : '')
+      ? 'Read,Edit,Write,Glob,Grep,Bash' + (ai.skills ? ',Skill' : '')
       : access === 'ask'
         ? 'Read,Glob,Grep'
         : ''

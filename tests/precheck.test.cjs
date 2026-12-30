@@ -281,3 +281,59 @@ console.log(JSON.stringify({type:'result',structured_output:{findings:[${JSON.st
   assert.equal(submit(findings).added, 1)
   assert.equal(state().comments[0].anchors[0].path, 'main.ts')
 })
+
+test('Direct inspection requires confirmation and persists only the summary and evidence', (t) => {
+  const f = fixture()
+  t.after(f.cleanup)
+  f.write(file, 'frozen text\n')
+  f.git('add', file)
+  f.write(file, 'separate worktree edit\n')
+  const r = f.create([{ kind: 'staged' }])
+  const opts = {
+    snapshot: r.current,
+    base: r.base,
+    document: 'main.ts',
+    ai: { provider: 'codex', model: 'test' },
+  }
+  const inspect = (overrides) => f.rpc('ai.inspect', r.id, { ...opts, ...overrides })
+  assert.throws(() => inspect({}))
+  assert.throws(() => inspect({ human: true, document: '../outside.md' }))
+  assert.throws(() => inspect({ human: true, snapshot: 'stale' }))
+  const task = inspect({ human: true })
+  assert.deepEqual(task.payload.comments, [])
+  assert.throws(() => inspect({ human: true }))
+  const outfile = path.join(f.dir, 'initial.cjs')
+  require('esbuild').buildSync({ entryPoints: ['src/tasks.ts'], outfile, bundle: true, platform: 'node' })
+  const old = process.env.REVIEWHUB_HOME
+  process.env.REVIEWHUB_HOME = f.home
+  const { Tasks, markdown } = require(outfile)
+  const core = new Tasks()
+  if (old === undefined) delete process.env.REVIEWHUB_HOME
+  else process.env.REVIEWHUB_HOME = old
+  t.after(() => core.db.close())
+  const started = core.tx(() => core.claim(task.id, 'codex', true))
+  core.prepareInspection(started)
+  assert.match(markdown(started), /规范文件 "main.ts"/)
+  const selection = JSON.parse(fs.readFileSync(started.inspection.scopeFile, 'utf8'))
+  assert.equal(selection.frozen, true)
+  assert.equal(fs.readFileSync(selection.files[0].after, 'utf8'), 'frozen text\n')
+  assert.match(fs.readFileSync(selection.files[0].before, 'utf8'), /answer/)
+  const done = core.tx(() =>
+    core.finish(task.id, 'succeeded', {
+      schemaVersion: 1,
+      taskId: task.id,
+      attempt: 1,
+      summary: '未修改',
+      changedPaths: [],
+      tests: [],
+    }),
+  )
+  assert.equal(done.state, 'succeeded')
+  assert.deepEqual(done.changes, [])
+  const saved = f.rpc('state', r.id)
+  assert.deepEqual(saved.review.comments, [])
+  assert.equal(saved.tasks[0].inspection.summary, '未修改')
+  const again = inspect({ human: true })
+  assert.equal(f.rpc('task.cancel', again.id).state, 'cancelled')
+  assert.deepEqual(f.rpc('state', r.id).review.comments, [])
+})

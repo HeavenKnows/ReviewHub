@@ -71,7 +71,8 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
             name +
             '，请在仓库所在机器检查 reviewhub.' +
             queued.mode +
-            ' 路径与 CLI 版本。评论已退回草稿。',
+            ' 路径与 CLI 版本。' +
+            (queued.inspection ? '' : '评论已退回草稿。'),
         )
       })
     }
@@ -115,9 +116,12 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       await delay(2000)
     }
   }
-  if (t.state === 'cancelled') return t
+  if (t.state !== 'running') return t
   const output = path.join(core.home, 'tasks', id, 'result.json')
-  const schema = path.join(__dirname, '../schemas/managed.v1.json')
+  const schema = path.join(
+    __dirname,
+    t.inspection ? '../schemas/inspection.v1.json' : '../schemas/managed.v1.json',
+  )
   let failure: string | undefined
   let stopReason: string | undefined
   let lastPulse = t.heartbeat!
@@ -192,8 +196,9 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
   }
   activity({ phase: '正在分析代码', session: connection, sessionInfo: t.sessionInfo })
   try {
+    core.prepareInspection(t)
     const prior =
-      connection === 'continued'
+      t.inspection || connection === 'continued'
         ? []
         : core
             .tasks(t.reviewId)
@@ -272,7 +277,11 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     )
     child.stdin.on('error', () => {})
     child.stdin.end(prompt)
-    publish(name + ' 已启动，正在处理 ' + t.payload.comments.length + ' 条评论。')
+    publish(
+      t.inspection
+        ? name + ' 已开始初审。'
+        : name + ' 已启动，正在处理 ' + t.payload.comments.length + ' 条评论。',
+    )
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
     lines.on('line', (line) => {
       try {

@@ -88,8 +88,11 @@ exports.run = async () => {
   await pause(300)
   assert.ok(v.window.tabGroups.activeTabGroup.activeTab.input instanceof v.TabInputWebview)
   await exec('workbench.action.closeActiveEditor')
+  for (let i = 0; i < 30 && v.window.activeTextEditor?.viewColumn !== codeColumn; i++) await pause(100)
   await exec('reviewhub.comments', { id: process.env.RH_TEST_EXTRA })
   await exec('reviewhub.resolveNext', { id: process.env.RH_TEST_EXTRA })
+  // Cursor can publish the text selection before restoring the tab group after the webview closes.
+  for (let i = 0; i < 30 && v.window.activeTextEditor?.viewColumn !== codeColumn; i++) await pause(100)
   const ed = v.window.activeTextEditor
   assert.equal(ed.viewColumn, codeColumn)
   assert.match(

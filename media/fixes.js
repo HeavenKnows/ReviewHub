@@ -39,7 +39,7 @@ const state = document.querySelector('#state')
 const contexts = new Map()
 function contextFor(section) {
   const id = section.dataset.context
-  if (!section.open || !section.isConnected) return
+  if (!id || !section.open || !section.isConnected) return
   if (!contexts.has(id)) {
     contexts.set(id, null)
     api.postMessage({ type: 'context', id })
@@ -122,7 +122,7 @@ function updateStatus() {
   const phase = data?.phase
   const action = data?.preview || (!phase || phase === '正在分析代码' ? t.progress.at(-1) || phase : phase)
   showAction(action || (t.state === 'queued' ? '等待执行' : '正在处理…'))
-  state.title = currentAction.textContent + ' · 查看关联评论'
+  state.title = currentAction.textContent + (t.inspection ? ' · 查看初审' : ' · 查看关联评论')
   state.onclick = () => focusComment(t.issues.find((c) => c.id === scope)?.id ?? t.issues[0]?.id)
 }
 function duration(group) {
@@ -234,7 +234,7 @@ function run(t, follow, latest) {
     stop.onclick = () => api.postMessage({ type: 'stop', id: t.id })
     info.append(stop)
   }
-  if (latest) {
+  if (latest && !t.inspection) {
     const canFix = writable && (t.eligible.length || t.acceptsInput)
     const reply = node('button', 'reply-comment', canFix ? '回复这条' : '就此提问')
     reply.title = canFix ? '仅补充这条评论的修复要求' : '向问答模型单独提问'
@@ -242,7 +242,7 @@ function run(t, follow, latest) {
     info.append(reply)
   }
   section.append(info)
-  if (!follow) {
+  if (!follow && !t.inspection) {
     const issues = node('div', 'issues')
     for (const c of t.issues) {
       const item = node('article')
@@ -311,6 +311,15 @@ function run(t, follow, latest) {
   } else {
     renderSteps(timeline, t.steps ?? [])
     section.append(timeline)
+  }
+  if (t.inspection && t.end) {
+    if (t.inspection.summary) section.append(message('ai final', '初审结果', t.inspection.summary))
+    const impact = t.inspection.captured
+      ? t.files.length
+        ? '检测到 ' + t.files.length + ' 个文件变化，点击文件查看差异。'
+        : '未检测到代码改动。'
+      : '未记录完成快照，请核对工作树。'
+    section.append(node('p', 'meta', impact))
   }
   for (const c of t.issues) {
     if (!c.report) continue
@@ -433,7 +442,7 @@ function frame(group, last) {
     c = latest.issues[0]
   const section = fold(locationLabel(c), c.body.replace(/\s+/g, ' ').slice(0, 120), 'turn')
   section.dataset.id = c.id
-  section.dataset.context = root.id
+  if (!root.inspection) section.dataset.context = root.id
   section.dataset.state = latest.state
   section.open = last
   const header = section.firstElementChild
@@ -445,7 +454,7 @@ function frame(group, last) {
   group.forEach((t, i) => section.append(run(t, i > 0, t === latest)))
   section.ontoggle = () => contextFor(section)
   header.onclick = () => {
-    if (!section.open && !draftIds && !pending) {
+    if (!root.inspection && !section.open && !draftIds && !pending) {
       scope = c.id
       controls()
     }
@@ -528,7 +537,7 @@ function defaultScope(preferred) {
     )
     if (c) return c.id
   }
-  return previous.at(-1)?.issues[0]?.id ?? ''
+  return previous.findLast((t) => !t.inspection)?.issues[0]?.id ?? ''
 }
 function inFlight() {
   const t = currentEntry()
@@ -681,8 +690,28 @@ window.addEventListener('message', ({ data: m }) => {
     liveById = m.live || {}
     writable = m.writable
     const added = m.turns.length > previous.length
-    renderTurns(m.turns)
-    form.hidden = !previous.length
+    // Initial review has one summary for the whole scope, no persisted code comments.
+    renderTurns(
+      m.turns.map((t) =>
+        t.inspection
+          ? {
+              ...t,
+              acceptsInput: false,
+              issues: [
+                {
+                  id: t.id,
+                  path: 'AI 初审',
+                  location: t.inspection.count + ' 个文件',
+                  body: t.inspection.label,
+                },
+              ],
+            }
+          : t,
+      ),
+    )
+    const hasDiscussion = previous.some((t) => !t.inspection)
+    form.hidden = !hasDiscussion && bar.hidden
+    form.querySelector('.composer').hidden = !hasDiscussion
     // A resolved, cancelled or superseded last turn cannot receive a follow-up.
     // Never silently redirect an existing draft to a different set of comments.
     const focus = m.focusComment ?? previous.find((t) => t.id === m.focus)?.issues[0]?.id

@@ -1074,16 +1074,33 @@ export function lineAuthors(
     date: string
     summary: string
   }[] = []
+  // Filter after blame so whitespace never creates extra -L arguments or changes line numbers.
+  const lines = text.split('\n')
+  function nonBlank(input: typeof groups) {
+    const result: typeof groups = []
+    for (const group of input) {
+      let first = group.first
+      for (let n = first; n <= group.last; n++) {
+        if (lines[n - 1].trim()) continue
+        if (first < n) result.push({ ...group, first, last: n - 1 })
+        first = n + 1
+      }
+      if (first <= group.last) result.push({ ...group, first })
+    }
+    return result
+  }
   if (!revision) {
     const head = line(root, 'rev-parse', '--revs-only', 'HEAD')
     if (!head || !line(root, '--literal-pathspecs', 'ls-tree', '--name-only', head, '--', p))
-      return spans.map((s) => ({
-        ...s,
-        oid: '',
-        author: '尚未提交',
-        date: '',
-        summary: '当前 HEAD 中没有此文件',
-      }))
+      return nonBlank(
+        spans.map((s) => ({
+          ...s,
+          oid: '',
+          author: '尚未提交',
+          date: '',
+          summary: '当前 HEAD 中没有此文件',
+        })),
+      )
   }
   const output = git(
     root,
@@ -1127,5 +1144,5 @@ export function lineAuthors(
     if (part.startsWith('summary ')) g.summary = part.slice(8)
   }
   check(span === spans.length, '无法完整解析行作者。')
-  return groups
+  return nonBlank(groups)
 }

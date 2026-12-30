@@ -72,6 +72,41 @@ export class Reviews extends Store {
         return { id, title, status, root, worktreeId, updatedAt }
       })
   }
+  resetReview(id: string, updatedAt: string) {
+    const r = this.review(id)
+    this.verify(r)
+    check(r.updatedAt === updatedAt, '审查已更新，请刷新后重新确认重置。')
+    check(!this.tasks(id).some(active), '请先停止初审或修复，再重置审查。')
+    this.sourceRoot(r)
+    let next: Review
+    if (!r.readOnly || r.scopes[0]?.kind === 'staged') {
+      // Like a new module or working review, take today's HEAD and index/worktree.
+      next = this.create(r.root, r.title, r.readOnly ? [{ kind: 'staged' }] : r.scopes)
+      next.scopes = r.scopes
+      next.exclusions = r.exclusions
+    } else {
+      // Preserve pinned commit pairs, merge decisions and the chosen branch base.
+      next = {
+        ...r,
+        id: uid(),
+        status: 'active',
+        createdAt: now(),
+        comments: [],
+        reviewed: Object.create(null),
+        files: [],
+      }
+      delete next.repairedPaths
+      if (next.branch?.checkout) {
+        const target = this.live(next, 'initial')
+        next.initial = this.saveSnapshot(target)
+      }
+      next.current = next.initial
+    }
+    this.update(next, this.snap(next.current))
+    const state = this.state(next.id, true)
+    const removed = this.deleteReview(id)
+    return { state, removed }
+  }
   deleteReview(id: string) {
     const r = this.review(id)
     this.verify(r)
@@ -98,10 +133,14 @@ export class Reviews extends Store {
       UNION ALL SELECT json_extract(o.value,'$.beforeHash') FROM reviews r,json_each(r.data,'$.overrides') o
       UNION ALL SELECT json_extract(o.value,'$.afterHash') FROM reviews r,json_each(r.data,'$.overrides') o
     )`)
+    return tasks.map((t) => t.id)
+  }
+  // Remove private execution files only after the database has committed.
+  cleanupPackages(ids: string[]) {
     const leftovers: string[] = []
-    for (const task of tasks) {
-      if (!/^[a-f0-9-]{36}$/.test(task.id)) continue
-      const dir = path.join(this.home, 'tasks', task.id)
+    for (const id of ids) {
+      if (!/^[a-f0-9-]{36}$/.test(id)) continue
+      const dir = path.join(this.home, 'tasks', id)
       try {
         fs.rmSync(dir, { force: true, recursive: true })
       } catch {
@@ -743,31 +782,20 @@ export class Reviews extends Store {
     const after = live ? this.blob(live.hash) : ''
     return { related: true, originalPath, before, after, hunks: git.hunks(before, after) }
   }
-  moduleView(id: string, p: string, repairId?: string, plain = false) {
+  moduleView(id: string, p: string, plain = false) {
     const r = this.review(id)
     const file = r.files.find((f) => f.path === p)
     check(!r.readOnly && file && !file.skip, '该文件不在模块范围内。')
-    const current = this.cachedSnapshot(r.current).files[p]
-    const after = current ? this.blob(current.hash) : ''
-    const source = { after, before: '', originalPath: p, hunks: [], moduleView: 'plain' }
-    if (!repairId) return current ? source : this.compare(id, p)
-    const t = this.task(repairId)
-    const change = t.changes?.find((c) => c.path === p)
-    check(t.reviewId === id && t.after && change, '该文件没有对应的修复。')
-    const originalPath = change.from ?? p
-    const old = this.cachedSnapshot(t.payload.beforeSnapshotId).files[originalPath]
-    if (old?.skip) return source
-    const before = old ? this.blob(old.hash) : ''
-    if (before === after) return source
-    if (plain && current) return { ...source, moduleView: 'hidden' }
-    const modified = this.cachedSnapshot(t.after).files[p]?.hash !== current?.hash
-    return {
-      before,
-      after,
-      originalPath,
-      moduleView: modified ? 'later' : 'repair',
-      hunks: git.hunks(before, after),
-    }
+    // Keep the creation-time Git baseline, including local edits made before the first repair.
+    const live = this.cachedSnapshot(r.current).files[p]
+    const originalPath = file.from ?? p
+    const base = this.cachedSnapshot(r.base).files[originalPath]
+    const after = live ? this.blob(live.hash) : ''
+    const before = base && !base.skip ? this.blob(base.hash) : ''
+    const changed = !base?.skip && (before !== after || !live || !base || originalPath !== p)
+    if (!changed || (plain && live))
+      return { after, before: '', originalPath: p, hunks: [], moduleView: changed ? 'hidden' : 'plain' }
+    return { before, after, originalPath, moduleView: 'working', hunks: git.hunks(before, after) }
   }
   compare(id: string, p: string, taskId?: string, sinceRepair = false, original = false) {
     const r = this.review(id),
