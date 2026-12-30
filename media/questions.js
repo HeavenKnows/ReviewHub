@@ -59,7 +59,7 @@ function question(text, selection) {
     'button',
     'origin',
     selection.repair
-      ? '修复第 ' + selection.repair.round + ' 轮'
+      ? '评论 · ' + selection.path.split('/').at(-1) + ' ' + range(selection)
       : selection.path.split('/').at(-1) + ' · ' + range(selection),
   )
   link.title = '返回源码 · ' + selection.path
@@ -119,14 +119,12 @@ window.addEventListener('message', ({ data: m }) => {
       el('#location').title = source.path
       context.hidden = false
       context.open = !source.repair
-      el('#location').textContent = source.repair
-        ? '修复第 ' + source.repair.round + ' 轮 · ' + source.path
-        : source.path
+      el('#location').textContent = source.repair ? '评论 · ' + source.path : source.path
       el('#lines').textContent = range(source)
       el('#preview').textContent = source.text
       el('#suggestions').hidden = !!source.repair
       el('#start h2').textContent = source.repair
-        ? '想了解本轮修复的哪一部分？'
+        ? '想了解这条评论的修复的哪一部分？'
         : '想了解这段代码的哪一部分？'
       el('#help').textContent = '在下方输入问题，或从一个常见问题开始。'
       input.placeholder = '提问或继续追问…'

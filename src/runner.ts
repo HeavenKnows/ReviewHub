@@ -29,7 +29,7 @@ function busy(error: unknown) {
 export async function run(core: Tasks, id: string, progress?: Progress, session?: CodexSession) {
   const queued = core.task(id)
   if (queued.state === 'cancelled') return queued
-  check(queued.mode !== 'manual' && queued.state === 'queued', '请选择排队中的 AI 任务。')
+  check(queued.mode !== 'manual' && queued.state === 'queued', '请选择排队中的 AI 修复。')
   const codex = queued.mode === 'codex'
   const executable = process.env['REVIEWHUB_' + queued.mode.toUpperCase()] || queued.mode
   const { command, prefix } = cliCommand(queued.mode, executable)
@@ -62,7 +62,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       else check(probe(['--help']).includes('--json-schema'), 'Unsupported ' + name)
     } catch {
       return core.tx(() => {
-        check(core.task(id).state === 'queued', '任务状态已变化。')
+        check(core.task(id).state === 'queued', '修复状态已变化。')
         return core.finish(
           id,
           'failed',
@@ -111,7 +111,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
       )
     })
     if (!t) {
-      activity({ phase: '等待其他任务完成' })
+      activity({ phase: '等待其他修复完成' })
       await delay(2000)
     }
   }
@@ -130,7 +130,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
           const requested = core.tx(() => core.tick(id))
           lastPulse = Date.now()
           if (!requested) {
-            if (contended) activity({ phase: '已恢复任务状态更新' })
+            if (contended) activity({ phase: '已恢复修复状态更新' })
             contended = false
             return
           }
@@ -142,8 +142,8 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
             return
           }
           stopReason = busy(e)
-            ? '审查数据库持续繁忙，无法维持任务心跳，已停止修复。请核对工作树中的改动。'
-            : '任务心跳更新失败，已停止修复。请检查审查数据库和工作树中的改动。'
+            ? '审查数据库持续繁忙，无法维持修复心跳，已停止修复。请核对工作树中的改动。'
+            : '心跳更新失败，已停止修复。请检查审查数据库和工作树中的改动。'
         }
         stopping = true
       }
@@ -220,7 +220,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     const publish = (text: string) => {
       if (!text.trim() || reportMessage(text)) return
       if (count >= 100) {
-        activity({ phase: '正在执行任务' })
+        activity({ phase: '正在执行修复' })
         return
       }
       const message = text.slice(0, 1800)
@@ -346,7 +346,7 @@ export async function run(core: Tasks, id: string, progress?: Progress, session?
     const report = codex ? JSON.parse(readFileSync(output, 'utf8')) : (structured ?? textReport)
     return await finish(true, report, exit)
   } catch (error) {
-    if (busy(error)) throw Error('审查数据库持续繁忙，无法保存结果。请先核对工作树和任务状态。')
+    if (busy(error)) throw Error('审查数据库持续繁忙，无法保存结果。请先核对工作树和修复状态。')
     return finish(false)
   }
 }

@@ -48,9 +48,11 @@ export class CodexSession {
   }
   private serial = 0
   private current?: { taskId: string; threadId: string; turnId: string }
+  private activeComments = new Set<string>()
   private steering?: { id: number; finish: (accepted: boolean) => void; turnId: string }
-  async steer(taskId: string, text: string) {
+  async steer(taskId: string, text: string, commentId?: string) {
     const current = this.current
+    if (commentId && !this.activeComments.has(commentId)) return false
     if (!current || current.taskId !== taskId || this.steering || !text.trim() || text.length > 4000)
       return false
     const id = ++this.serial
@@ -69,7 +71,15 @@ export class CodexSession {
           params: {
             threadId: current.threadId,
             expectedTurnId: current.turnId,
-            input: [{ type: 'text', text: '本轮补充要求（保留原任务的范围约束和报告格式）\n' + text }],
+            input: [
+              {
+                type: 'text',
+                text:
+                  '补充要求（保留原任务的范围约束和报告格式）\n' +
+                  (commentId ? '以下补充仅针对 commentId ' + commentId + '，其他评论的要求不变。\n' : '') +
+                  text,
+              },
+            ],
           },
         })
       } catch {
@@ -230,6 +240,7 @@ export class CodexSession {
       if (!response?.turn?.id || (turnId && response.turn.id !== turnId))
         throw Error('Unexpected Codex turn')
       turnId = response.turn.id
+      this.activeComments = new Set(t.payload.comments.map((c) => c.id))
       this.current = { taskId: t.id, threadId, turnId }
       activity({ steerable: true })
       await done

@@ -2,69 +2,47 @@ import type { Task } from './model'
 import { reportMessage, displayModel } from './providers'
 import { legacyHeartbeatFailure, repairStatus, zh } from './labels'
 
-// Executions keep independent evidence and cancellation IDs. Only explicit
-// round replies share a frame, including chains restored from older reviews.
-type Round = { root: string; number: number; part: number }
-export function repairRounds(tasks: Task[]) {
-  const rounds = new Map<string, Round>()
-  const parts = new Map<string, number>()
-  for (const task of tasks) {
-    const follow = task.payload.followUp
-    const parent = follow?.kind === 'round' && follow.taskId ? rounds.get(follow.taskId) : undefined
-    const root = parent?.root ?? task.id
-    const part = (parts.get(root) ?? 0) + 1
-    const number = parent?.number ?? parts.size + 1
-    parts.set(root, part)
-    rounds.set(task.id, { root, number, part })
-  }
-  return rounds
-}
-
-// Use the frozen task, never a file path or snippet supplied by the webview.
-export function repairQuestionSource(t: Task, round: number): import('./ask').Source {
-  const first = t.payload.comments[0]
-  if (!first) throw Error('本轮没有可提问的评论。')
-  const parts = [
-    '修复第 ' + round + ' 轮',
-    t.payload.followUp?.text,
-    ...t.events.filter((e) => e.type.startsWith('steer ')).map((e) => e.type.slice(6)),
-    t.changes?.length
-      ? '涉及文件 · ' +
-        t.changes
-          .map((c) => c.path)
-          .join('、')
-          .slice(0, 1500)
-      : undefined,
-  ]
-  if (!t.report) parts.push(...repairTurn(t).progress.slice(-2))
-  for (const c of t.payload.comments) {
-    const answer = t.report?.comments.find((x) => x.commentId === c.id)
-    parts.push(
-      c.path + ' · L' + (c.range.startLine + 1),
-      '评论 · ' + c.body.slice(0, 2000),
-      c.selectedText.slice(0, 2000),
-      answer ? '修复回复 · ' + answer.report.slice(0, 3000) : undefined,
-    )
-  }
-  const text = parts.filter(Boolean).join('\n')
+// Only the selected comment's history goes into a separate read-only question.
+export function repairQuestionSource(tasks: Task[], commentId: string): import('./ask').Source {
+  const history = tasks.flatMap((t) => {
+    const c = t.payload.comments.find((c) => c.id === commentId)
+    if (!c) return []
+    const result = t.report?.comments.find((x) => x.commentId === commentId)
+    const parts = [
+      t.payload.followUp?.text,
+      ...t.events.filter((e) => e.type.startsWith('steer ')).map((e) => e.type.slice(6)),
+      ...t.events
+        .filter((e) => e.type.startsWith('input ' + commentId + ' '))
+        .map((e) => e.type.slice(7 + commentId.length)),
+      result && '修复回复 · ' + result.report,
+    ]
+    return [{ c, text: parts.filter(Boolean).join('\n') }]
+  })
+  const c = history.at(-1)?.c
+  if (!c) throw Error('找不到这条评论的修复记录。')
+  const prefix = [
+    c.path + ' · L' + (c.range.startLine + 1),
+    '评论 · ' + c.body.slice(0, 2500),
+    c.selectedText.slice(0, 3000),
+  ].join('\n')
+  const log = history
+    .map((h) => h.text)
+    .filter(Boolean)
+    .join('\n')
+  const tail = log.length > 10000 ? '…（较早的讨论已截断）\n' + log.slice(-10000) : log
   return {
-    repair: { id: t.id, round },
-    path: first.path,
-    line: first.range.startLine + 1,
-    end: Math.max(first.range.startLine + 1, first.range.endLine + Number(!!first.range.endColumn)),
-    text: text.length > 16000 ? text.slice(0, 15990) + '\n…（已截断）' : text,
+    repair: { id: commentId },
+    path: c.path,
+    line: c.range.startLine + 1,
+    end: Math.max(c.range.startLine + 1, c.range.endLine + Number(!!c.range.endColumn)),
+    text: (prefix + '\n' + tail).slice(0, 16000),
   }
 }
 
 // Old tasks only persist progress as text. Collapse command chatter for them too.
-export function repairTurn(
-  t: Task,
-  available?: Map<string, number>,
-  findings?: Set<string>,
-  round?: Round,
-) {
+export function repairTurn(t: Task, available?: Map<string, number>, findings?: Set<string>) {
   const progress: string[] = []
-  const steps: { type: 'note' | 'actions' | 'supplement'; items: string[] }[] = []
+  const steps: { type: 'note' | 'actions' | 'supplement'; items: string[]; commentId?: string }[] = []
   // Combine adjacent tool activity only. Public commentary always keeps its place.
   function action(text: string) {
     const last = steps.at(-1)
@@ -76,6 +54,16 @@ export function repairTurn(
     failed = 0,
     tools = 0
   for (const e of t.events) {
+    if (e.type.startsWith('input ')) {
+      const split = e.type.indexOf(' ', 6)
+      if (split > 6)
+        steps.push({
+          type: 'supplement',
+          commentId: e.type.slice(6, split),
+          items: [e.type.slice(split + 1)],
+        })
+      continue
+    }
     if (e.type.startsWith('steer ')) {
       steps.push({ type: 'supplement', items: [e.type.slice(6)] })
       continue
@@ -113,6 +101,8 @@ export function repairTurn(
     return {
       id: c.id,
       finding: findings?.has(c.id),
+      linkedPaths: proof?.files.map((f) => f.path) ?? result?.edits?.map((e) => e.path) ?? [],
+      testIndices: proof?.tests ?? result?.testIndices ?? [],
       line: start,
       code: c.selectedText.slice(0, 1400).split(/\r?\n/).slice(0, 5),
       truncated: c.selectedText.length > 1400 || c.selectedText.split('\n', 6).length > 5,
@@ -157,12 +147,11 @@ export function repairTurn(
     .filter((w) => !w.startsWith('Unverified attribution.'))
     .map((w) =>
       legacy && w === 'Check for surviving processes and partial edits.'
-        ? '旧版插件更新任务心跳失败，停止了修复。未记录具体原因，请核对工作树中的改动。'
+        ? '旧版插件更新心跳失败，停止了修复。未记录具体原因，请核对工作树中的改动。'
         : zh(w),
     )
   return {
     id: t.id,
-    round,
     time: t.events[0]?.at,
     started: t.events.find((e) => e.type === 'running' || e.type.startsWith('session '))?.at,
     end: ['queued', 'running'].includes(t.state) ? undefined : t.events.at(-1)?.at,
@@ -175,11 +164,11 @@ export function repairTurn(
           ? '独立运行'
           : undefined,
     provider: zh(t.mode),
-    model: t.mode === 'manual' ? t.agent || '手动任务' : displayModel(t),
+    model: t.mode === 'manual' ? t.agent || '手动修复' : displayModel(t),
     adjustment: t.payload.followUp?.text,
     stopping: !!t.cancelRequested && t.state === 'running',
     cancellable: t.state === 'queued' || t.state === 'running' || t.state === 'interrupted',
-    queuedText: '',
+    queuedByComment: {} as Record<string, string>,
     acceptsInput: false,
     eligible: t.report
       ? t.payload.comments.filter((c) => available?.get(c.id) === c.revision).map((c) => c.id)

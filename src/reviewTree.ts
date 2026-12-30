@@ -1,10 +1,9 @@
 import path from 'node:path'
-import { zh, fileDescription, repairStatus } from './labels'
+import { zh, fileDescription } from './labels'
 import { exclusionFilter, extensionLabel } from './exclusions'
 import { dispatchable } from './followUp'
 import { last as latest, removableScope, type Review, type Task, type Comment } from './model'
 
-import { acceptanceLabel } from './acceptance'
 type Queue = ReadonlyMap<string, { label: string; task: Task }>
 
 export type Item = {
@@ -202,43 +201,6 @@ function fileGroup(r: Review) {
   )
 }
 
-function taskGroup(tasks: Task[], label: (task: Task) => string) {
-  return group(
-    '任务',
-    'tasklist',
-    [...tasks]
-      .reverse()
-      .map((t, index) =>
-        item(
-          'task',
-          '第 ' +
-            (tasks.length - index) +
-            ' 轮 · ' +
-            (t.payload.followUp ? '继续修复' : zh(t.mode)) +
-            ' · ' +
-            t.payload.comments.length +
-            ' 条评论',
-          t.state === 'succeeded'
-            ? 'pass'
-            : t.state === 'running'
-              ? 'sync'
-              : t.state === 'queued'
-                ? 'clock'
-                : 'warning',
-          {
-            id: t.id,
-            detail: t.cancelRequested && t.state === 'running' ? '正在停止' : label(t),
-            action: 'status',
-            viewKind:
-              ['queued', 'running', 'interrupted'].includes(t.state) && !t.cancelRequested
-                ? 'activeTask'
-                : 'task',
-          },
-        ),
-      ),
-  )
-}
-
 // VS Code uses row identity for selection, reveal and targeted change notifications.
 // Index the final rows, since grouping by submodule replaces file rows with shorter labels.
 export class ReviewTree {
@@ -246,6 +208,7 @@ export class ReviewTree {
   private readonly files = new Map<string, Item>()
   readonly rows: Item[]
   readonly comments: Item
+  private readonly repairs = new Set<string>()
   constructor(
     private readonly review: Review,
     tasks: Task[],
@@ -256,6 +219,7 @@ export class ReviewTree {
     const files = fileGroup(r)
     this.index(files)
     const pendingAI = r.comments.filter((c) => c.ai?.pending)
+    for (const task of tasks) for (const c of task.payload.comments) this.repairs.add(c.id)
     this.comments = group(
       '评论',
       'comment-discussion',
@@ -264,16 +228,20 @@ export class ReviewTree {
     if (queue.size) this.comments.detail = queue.size + ' 条待核对'
     if (r.status === 'active') this.comments.viewKind = 'commentsGroup'
     const model = (kind: string) => settings.find((row) => row.kind === kind)?.detail
-    const comments = new Map(r.comments.map((c) => [c.id, c]))
-    const taskLabel = (task: Task) =>
-      task.report ? acceptanceLabel(task, comments, queue) : repairStatus(task)
+    const related = r.comments.filter((c) => this.hasRepair(c.id))
     const status = tasks.some((t) => t.state === 'running')
-      ? '执行中'
+      ? '修复中'
       : tasks.some((t) => t.state === 'queued')
         ? '排队中'
-        : tasks.length
-          ? '最近一轮 · ' + taskLabel(tasks.at(-1)!)
-          : undefined
+        : tasks.some((t) => t.state === 'interrupted')
+          ? '修复中断'
+          : queue.size
+            ? queue.size + ' 条待核对'
+            : related.length
+              ? related.every((c) => c.status === 'resolved')
+                ? '已解决'
+                : related.length + ' 条评论'
+              : undefined
     this.rows = [
       ...settings.filter((row) => row.kind !== 'ai' && row.kind !== 'questionAI'),
       ...(r.status === 'active'
@@ -301,7 +269,6 @@ export class ReviewTree {
       ...overrideGroup(r),
       files,
       this.comments,
-      taskGroup(tasks, taskLabel),
     ]
     for (const row of this.rows) if (row !== files) this.index(row)
   }
@@ -319,6 +286,9 @@ export class ReviewTree {
     return this.files.get(path)
   }
 
+  hasRepair(id: string) {
+    return this.repairs.has(id)
+  }
   private commentItem(c: Comment) {
     const r = this.review
     const status = this.queue.get(c.id)?.label ?? zh(c.status)
@@ -347,7 +317,11 @@ export class ReviewTree {
               a.path + ' · L' + (a.range.startLine + 1),
               c.ai.rule,
             ].join(' · ')
-          : [status, zh(a.status)].join(' · '),
+          : [
+              status,
+              path.posix.basename(a.path) + ' · L' + (a.range.startLine + 1),
+              ...(['exact', 'mapped'].includes(a.status) ? [] : [zh(a.status)]),
+            ].join(' · '),
       },
     )
   }

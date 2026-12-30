@@ -154,13 +154,15 @@ async function main() {
       for await (const line of createInterface({ input: process.stdin, terminal: false })) {
         const { id, request } = JSON.parse(line)
         if (request?.op === 'steer') {
-          const { taskId, text } = request
-          if (typeof text !== 'string' || !(await session.steer(taskId, text))) {
-            send({ id, error: '未确认本轮收到补充，输入已保留。请核对本轮结果。' })
+          const { taskId, text, commentId } = request
+          if (typeof text !== 'string' || !(await session.steer(taskId, text, commentId))) {
+            send({ id, error: '未确认 AI 收到补充，输入已保留。请核对修复结果。' })
             continue
           }
           try {
-            core.tx(() => core.event(core.task(taskId), 'steer ' + text))
+            core.tx(() =>
+              core.event(core.task(taskId), (commentId ? 'input ' + commentId + ' ' : 'steer ') + text),
+            )
           } catch {
             // The agent already accepted this input. Do not invite a duplicate send.
           }

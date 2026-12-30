@@ -77,7 +77,7 @@ export class QuestionPanel implements v.Disposable {
     this.panel.title =
       '问答详情 · ' +
       (selection.source.repair
-        ? '修复第 ' + selection.source.repair.round + ' 轮'
+        ? '评论 · ' + basename(selection.source.path) + ' L' + selection.source.line
         : basename(selection.source.path))
     this.send('source', { source: selection.source, question })
     // Function previews are for the reader only and never enter model history.
@@ -89,7 +89,7 @@ export class QuestionPanel implements v.Disposable {
   }
   private select(root: string, selection: Selection) {
     if (this.root !== root) this.dispose()
-    if (this.running || this.deferred) throw Error('请先等待回答或停止本轮提问，再切换选区。')
+    if (this.running || this.deferred) throw Error('请先等待回答或停止当前提问，再切换选区。')
     this.root = root
     this.selected = selection
   }
@@ -125,7 +125,7 @@ export class QuestionPanel implements v.Disposable {
               root,
               source.path + ' · L' + source.line + '–' + source.end,
               source.repair
-                ? '将向问答模型发送问题、本轮评论、相关选区、修复结果和最近 6 轮相关问答。模型可只读检索仓库，可能产生费用。'
+                ? '将向问答模型发送问题、这条评论、相关选区、修复结果和最近 6 轮相关问答。模型可只读检索仓库，可能产生费用。'
                 : '将向配置的模型发送问题、当前选区以及该选区最近 6 轮问答。AI 可只读检索仓库中的其他文件，可能产生费用。',
               executable,
             ].join('\n'),

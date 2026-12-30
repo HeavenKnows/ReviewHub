@@ -348,7 +348,7 @@ textarea {
   font-size: 12px;
   color: var(--muted);
 }
-.reply-round,
+.reply-comment,
 #batch {
   border: 0;
   cursor: pointer;
@@ -357,7 +357,7 @@ textarea {
   font-size: 12px;
   padding: 2px;
 }
-.reply-round:hover,
+.reply-comment:hover,
 #batch:hover {
   text-decoration: underline;
 }
@@ -681,4 +681,26 @@ button:disabled {
   flex-wrap: wrap;
   gap: 4px 12px;
   margin-top: 8px;
+}
+.turn > summary .meta,
+#target {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.turn > summary strong {
+  max-width: 47%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.turn.chosen {
+  border-color: var(--accent);
+}
+#target {
+  max-width: 100%;
+}
+.shared > summary {
+  font-size: 12px;
+  color: var(--muted);
 }

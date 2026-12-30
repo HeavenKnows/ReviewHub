@@ -272,6 +272,8 @@ function discuss(cell) {
     const entry = node('div', 'entry')
     entry.append(node('strong', '', c.author + ' · ' + c.status), node('div', 'body', c.body))
     for (const r of c.replies) entry.append(node('strong', '', r.author), node('div', 'body', r.body))
+    if (c.hasRepair && side === 'after')
+      entry.append(button('修复详情', () => post('chat', { commentId: c.id, revision: c.revision })))
     if (page.writable && side === 'after') {
       const switchTo = (kind) => {
         reply = c
@@ -617,9 +619,6 @@ function render() {
   el('layout').textContent = unified ? '双栏' : '单栏'
   const removed = page.hunks.reduce((sum, h) => sum + h.oldCount, 0)
   const added = page.hunks.reduce((sum, h) => sum + h.count, 0)
-  const round = page.round
-    ? '第 ' + page.round + ' 轮' + (page.part > 1 ? ' · 补充 ' + (page.part - 1) + ' ' : '')
-    : ''
   const snapshot = page.task && !page.source && !page.related
   const kind = el('viewKind')
   kind.classList.toggle('snapshot', !!snapshot)
@@ -628,9 +627,9 @@ function render() {
     : page.source
       ? '源码预览'
       : page.sinceRepair
-        ? round + '后至当前'
-        : round
-          ? round + '修复快照'
+        ? '修复后至当前'
+        : page.repair
+          ? '修复验收'
           : page.repairView === 'original'
             ? '创建时快照'
             : snapshot
@@ -639,17 +638,17 @@ function render() {
   const leftLabel = page.related
     ? '修复前'
     : page.sinceRepair
-      ? round + '修复后'
-      : round
-        ? '本轮修复前'
+      ? '修复后'
+      : page.repair
+        ? '修复前'
         : page.moduleView
           ? '修复前'
           : '审查基准'
   const rightLabel =
     page.related || page.sinceRepair
       ? '当前工作树'
-      : round
-        ? '本轮修复后'
+      : page.repair
+        ? '修复后'
         : page.moduleView
           ? '当前源码'
           : '审查目标'

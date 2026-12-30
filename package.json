@@ -3,7 +3,7 @@
   "displayName": "ReviewHub",
   "description": "本地 Git 代码审查、行内评论、AI 问答与人工验收修复",
   "publisher": "reviewhub-local",
-  "version": "0.2.33",
+  "version": "0.2.34",
   "private": true,
   "engines": {
     "vscode": "^1.96.0",
@@ -376,30 +376,30 @@
       },
       {
         "command": "reviewhub.export",
-        "title": "导出任务",
+        "title": "导出修复记录",
         "category": "ReviewHub"
       },
       {
         "command": "reviewhub.copy",
-        "title": "复制任务提示词",
+        "title": "复制修复提示词",
         "category": "ReviewHub",
         "icon": "$(copy)"
       },
       {
         "command": "reviewhub.status",
-        "title": "查看任务状态",
+        "title": "查看评论修复记录",
         "category": "ReviewHub",
         "icon": "$(info)"
       },
       {
         "command": "reviewhub.cancel",
-        "title": "取消任务",
+        "title": "取消修复",
         "category": "ReviewHub",
         "icon": "$(close)"
       },
       {
         "command": "reviewhub.run",
-        "title": "运行排队中的 AI 任务",
+        "title": "开始排队中的修复",
         "category": "ReviewHub"
       },
       {
@@ -775,32 +775,32 @@
         },
         {
           "command": "reviewhub.edit",
-          "when": "view == reviewhub.session && viewItem == comment",
+          "when": "view == reviewhub.session && viewItem =~ /^comment(WithRepair)?$/",
           "group": "inline@0"
         },
         {
           "command": "reviewhub.resolve",
-          "when": "view == reviewhub.session && viewItem == comment",
+          "when": "view == reviewhub.session && viewItem =~ /^comment(WithRepair)?$/",
           "group": "inline@1"
         },
         {
           "command": "reviewhub.reopen",
-          "when": "view == reviewhub.session && viewItem == comment",
+          "when": "view == reviewhub.session && viewItem =~ /^comment(WithRepair)?$/",
           "group": "inline@2"
         },
         {
           "command": "reviewhub.edit",
-          "when": "view == reviewhub.session && viewItem == draft",
+          "when": "view == reviewhub.session && viewItem =~ /^draft(WithRepair)?$/",
           "group": "inline@0"
         },
         {
           "command": "reviewhub.resolve",
-          "when": "view == reviewhub.session && viewItem == draft",
+          "when": "view == reviewhub.session && viewItem =~ /^draft(WithRepair)?$/",
           "group": "inline@1"
         },
         {
           "command": "reviewhub.selected",
-          "when": "view == reviewhub.session && viewItem == draft",
+          "when": "view == reviewhub.session && viewItem =~ /^draft(WithRepair)?$/",
           "group": "inline@2"
         },
         {
@@ -830,52 +830,42 @@
         },
         {
           "command": "reviewhub.edit",
-          "when": "view == reviewhub.session && viewItem == aiDraft",
+          "when": "view == reviewhub.session && viewItem =~ /^aiDraft(WithRepair)?$/",
           "group": "inline@0"
         },
         {
           "command": "reviewhub.delete",
-          "when": "view == reviewhub.session && viewItem == aiDraft",
+          "when": "view == reviewhub.session && viewItem =~ /^aiDraft(WithRepair)?$/",
           "group": "inline@1"
         },
         {
           "command": "reviewhub.selected",
-          "when": "view == reviewhub.session && viewItem == aiDraft",
+          "when": "view == reviewhub.session && viewItem =~ /^aiDraft(WithRepair)?$/",
           "group": "inline@2"
         },
         {
           "command": "reviewhub.resolve",
-          "when": "view == reviewhub.session && viewItem == aiDraft",
+          "when": "view == reviewhub.session && viewItem =~ /^aiDraft(WithRepair)?$/",
           "group": "inline@3"
         },
         {
           "command": "reviewhub.edit",
-          "when": "view == reviewhub.session && viewItem == aiReadOnly",
+          "when": "view == reviewhub.session && viewItem =~ /^aiReadOnly(WithRepair)?$/",
           "group": "inline@0"
         },
         {
           "command": "reviewhub.delete",
-          "when": "view == reviewhub.session && viewItem == aiReadOnly",
+          "when": "view == reviewhub.session && viewItem =~ /^aiReadOnly(WithRepair)?$/",
           "group": "inline@1"
         },
         {
           "command": "reviewhub.resolve",
-          "when": "view == reviewhub.session && viewItem == aiReadOnly",
+          "when": "view == reviewhub.session && viewItem =~ /^aiReadOnly(WithRepair)?$/",
           "group": "inline@2"
         },
         {
-          "command": "reviewhub.fix",
-          "when": "view == reviewhub.session && viewItem == task",
-          "group": "inline@0"
-        },
-        {
-          "command": "reviewhub.copy",
-          "when": "view == reviewhub.session && (viewItem == task || viewItem == activeTask)",
-          "group": "inline@1"
-        },
-        {
-          "command": "reviewhub.cancel",
-          "when": "view == reviewhub.session && viewItem == activeTask",
+          "command": "reviewhub.chat",
+          "when": "view == reviewhub.session && viewItem =~ /WithRepair$/",
           "group": "inline@0"
         },
         {
@@ -1062,6 +1052,11 @@
         }
       ],
       "comments/commentThread/title": [
+        {
+          "command": "reviewhub.chat",
+          "when": "commentController == reviewhub && commentThread == acceptance",
+          "group": "navigation@6"
+        },
         {
           "command": "reviewhub.questionTab",
           "when": "commentController == reviewhub && reviewhub.canAdd && commentThread != questions && commentThread != newQuestion && commentThread != closed",

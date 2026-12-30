@@ -38,7 +38,7 @@ const state = document.querySelector('#state')
 
 const contexts = new Map()
 function contextFor(section) {
-  const id = section.dataset.id
+  const id = section.dataset.context
   if (!section.open || !section.isConnected) return
   if (!contexts.has(id)) {
     contexts.set(id, null)
@@ -100,6 +100,7 @@ function updateStatus() {
   if (active) {
     stop.disabled = active.stopping
     stop.textContent = active.stopping ? '正在停止…' : active.state === 'queued' ? '取消排队' : '停止'
+    if (active.issues.length > 1 && !active.stopping) stop.textContent = '停止整批'
     stop.onclick = () => api.postMessage({ type: 'stop', id: active.id })
   }
   bar.hidden = !active
@@ -113,17 +114,16 @@ function updateStatus() {
   const data = liveById[t.id]
   const status = t.state === 'running' ? 'AI 执行中' : t.label
   const title =
-    '第 ' +
-    (t.round?.number ?? previous.indexOf(t) + 1) +
-    ' 轮 · ' +
+    (t.issues.length > 1 ? t.issues.length + ' 条评论' : locationLabel(t.issues[0])) +
+    ' · ' +
     status +
     (waiting ? ' · ' + waiting + ' 排队' : '')
   if (stage.textContent !== title) stage.textContent = title
   const phase = data?.phase
   const action = data?.preview || (!phase || phase === '正在分析代码' ? t.progress.at(-1) || phase : phase)
   showAction(action || (t.state === 'queued' ? '等待执行' : '正在处理…'))
-  state.title = currentAction.textContent + ' · 点击定位到这一轮'
-  state.onclick = () => focusTurn(t.id)
+  state.title = currentAction.textContent + ' · 查看关联评论'
+  state.onclick = () => focusComment(t.issues.find((c) => c.id === scope)?.id ?? t.issues[0]?.id)
 }
 function duration(group) {
   let ms = 0,
@@ -143,9 +143,7 @@ function duration(group) {
 function tick() {
   if (document.hidden) return
   for (const section of main.querySelectorAll('.turn[data-state="running"]')) {
-    section.querySelector('.duration').textContent = duration(
-      previous.filter((t) => groupId(t) === section.dataset.id),
-    )
+    section.querySelector('.duration').textContent = duration(threads.get(section.dataset.id) ?? [])
   }
 }
 setInterval(tick, 1000)
@@ -162,7 +160,7 @@ function renderSteps(box, steps) {
     )
       continue
     let row
-    if (step.type === 'supplement') row = message('mine', '我的补充 · 已送达本轮', label)
+    if (step.type === 'supplement') row = message('mine', '我的补充 · 已送达', label)
     else if (step.type === 'note') {
       row = node('div', 'commentary')
       row.append(node('span', 'avatar', '✦'), markdown(label))
@@ -196,11 +194,14 @@ function renderSteps(box, steps) {
   }
   while (box.children.length > steps.length) box.lastElementChild.remove()
 }
-function run(t, follow) {
+function run(t, follow, latest) {
+  const issue = t.issues[0]
   const total = t.issues.length
   const section = node('div', 'run')
   section.dataset.id = t.id
-  if (follow) section.append(message('mine', '我的补充', t.adjustment))
+  if (follow && t.adjustment)
+    section.append(message('mine', t.shared ? '统一调整' : '我的补充', t.adjustment))
+  if (follow && !t.adjustment) section.append(message('mine', '重新提交评论', issue.body))
   const info = node('div', 'info meta')
   info.append(node('span', '', t.provider + ' · ' + t.model))
   if (t.session && (t.state !== 'queued' || t.session !== '独立运行')) {
@@ -226,24 +227,20 @@ function run(t, follow) {
           ? '取消排队'
           : t.state === 'running'
             ? '停止'
-            : '取消任务',
+            : '取消修复',
     )
+    if (t.shared && !t.stopping) stop.textContent = '停止整批'
     stop.disabled = t.stopping
     stop.onclick = () => api.postMessage({ type: 'stop', id: t.id })
     info.append(stop)
   }
-  if (writable && (t.eligible.length || t.acceptsInput)) {
-    const reply = node('button', 'reply-round', '回复本轮')
-    reply.title = t.acceptsInput
-      ? '给本轮修复补充要求'
-      : '仅对本轮 ' + t.eligible.length + ' 条未解决的评论发送指令'
-    reply.onclick = () => choose(t.id)
+  if (latest) {
+    const canFix = writable && (t.eligible.length || t.acceptsInput)
+    const reply = node('button', 'reply-comment', canFix ? '回复这条' : '就此提问')
+    reply.title = canFix ? '仅补充这条评论的修复要求' : '向问答模型单独提问'
+    reply.onclick = () => choose(issue.id)
     info.append(reply)
   }
-  const raw = node('button', 'raw', '原始 JSON')
-  raw.title = '查看原始任务数据，用于排查问题'
-  raw.onclick = () => api.postMessage({ type: 'raw', id: t.id })
-  info.append(raw)
   section.append(info)
   if (!follow) {
     const issues = node('div', 'issues')
@@ -292,15 +289,29 @@ function run(t, follow) {
     if (t.adjustment && total > 1) section.append(message('mine', '我的批量要求', t.adjustment))
   }
   if (t.queuedText) {
-    const queued = message('mine', '我的补充 · 本轮完成后发送', t.queuedText)
+    const queued = message('mine', '我的补充 · 修复完成后发送', t.queuedText)
     const withdraw = node('button', 'raw', '撤回排队补充')
-    withdraw.onclick = () => api.postMessage({ type: 'supplement', scope: t.id, text: '' })
+    withdraw.onclick = () =>
+      api.postMessage({ type: 'supplement', scope: t.id, commentId: issue.id, text: '' })
     queued.append(withdraw)
     section.append(queued)
   }
   const timeline = node('div', 'timeline')
-  renderSteps(timeline, t.steps ?? [])
-  section.append(timeline)
+  if (t.shared) {
+    const shared = fold('批量修复过程', t.shared + ' 条评论共用', 'shared')
+    shared.append(timeline)
+    if (t.unassigned.files.length || t.unassigned.tests.length) {
+      shared.append(node('p', 'meta', '以下改动与检查尚未关联到具体评论。'))
+      evidence(shared, t.unassigned)
+    }
+    shared.ontoggle = () => {
+      if (shared.open) renderSteps(timeline, threads.get(issue.id)?.find((x) => x.id === t.id)?.steps ?? [])
+    }
+    section.append(shared)
+  } else {
+    renderSteps(timeline, t.steps ?? [])
+    section.append(timeline)
+  }
   for (const c of t.issues) {
     if (!c.report) continue
     const result = node(
@@ -309,16 +320,6 @@ function run(t, follow) {
       c.label,
     )
     const reply = message('ai final', t.provider === '手动' ? '处理结果' : 'AI 回复', c.report, result)
-    if (total > 1) {
-      const source = node(
-        'button',
-        'raw reference',
-        '#' + c.number + ' · ' + c.path.split('/').at(-1) + ' ' + c.location,
-      )
-      source.title = c.path
-      source.onclick = () => api.postMessage({ type: 'source', id: t.id, commentId: c.id })
-      reply.querySelector('.caption').insertBefore(source, result)
-    }
     if (writable && t.eligible.includes(c.id)) {
       const footer = node('div', 'check-fix')
       const button = node('button', 'raw', '验收这条 →')
@@ -331,6 +332,10 @@ function run(t, follow) {
   for (const warning of t.warnings)
     if (warning !== '未检测到改动' || !t.issues.some((c) => c.label === '未检测到改动'))
       section.append(prose(warning, 'alert'))
+  evidence(section, t)
+  return section
+}
+function evidence(section, t) {
   if (t.files.length) {
     const extra = t.files.filter((f) => f.extra).length
     const files = fold(
@@ -382,40 +387,70 @@ function run(t, follow) {
     section.append(node('footer', 'meta', '改动可能包含同时进行的编辑，测试结果由 AI 提供。'))
   return section
 }
-const groupId = (t) => t.round?.root ?? t.id
+// The execution id routes events and evidence; the stable comment id owns the conversation.
+let threads = new Map()
+const locationLabel = (c) => (c ? c.path.split('/').at(-1) + ' · ' + c.location : '')
+function visibleSteps(t, id) {
+  return (t.steps ?? []).filter((s) => !s.commentId || s.commentId === id)
+}
 function groups(turns) {
   const result = new Map()
   for (const t of turns) {
-    const id = groupId(t)
-    if (!result.has(id)) result.set(id, [])
-    result.get(id).push(t)
+    const shared = t.issues.length > 1 ? t.issues.length : 0
+    const unassigned = shared
+      ? {
+          id: t.id,
+          files: t.files.filter(
+            (f) => !t.issues.some((c) => c.path === f.path || c.linkedPaths?.includes(f.path)),
+          ),
+          tests: t.tests.filter((_, i) => !t.issues.some((c) => c.testIndices?.includes(i))),
+        }
+      : undefined
+    for (const c of t.issues) {
+      if (!result.has(c.id)) result.set(c.id, [])
+      const files = shared
+        ? t.files.filter((f) => f.path === c.path || c.linkedPaths?.includes(f.path))
+        : t.files
+      const tests = shared ? t.tests.filter((_, i) => c.testIndices?.includes(i)) : t.tests
+      result.get(c.id).push({
+        ...t,
+        shared,
+        unassigned,
+        files,
+        tests,
+        issues: [c],
+        steps: visibleSteps(t, c.id),
+        queuedText: t.queuedByComment?.[c.id],
+        eligible: t.eligible.includes(c.id) ? [c.id] : [],
+      })
+    }
   }
   return result
 }
-function frame(group, index, last) {
+function frame(group, last) {
   const root = group[0],
-    latest = group.at(-1)
-  const files = new Set(group.flatMap((t) => t.files.map((f) => f.path))).size
-  const summary = [
-    root.issues.length + ' 条评论',
-    files && files + ' 个文件',
-    group.length > 1 && group.length - 1 + ' 次补充',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  const section = fold('第 ' + (root.round?.number ?? index + 1) + ' 轮', summary, 'turn')
-  section.dataset.id = root.id
+    latest = group.at(-1),
+    c = latest.issues[0]
+  const section = fold(locationLabel(c), c.body.replace(/\s+/g, ' ').slice(0, 120), 'turn')
+  section.dataset.id = c.id
+  section.dataset.context = root.id
   section.dataset.state = latest.state
-  section.open = last || ['running', 'queued'].includes(latest.state)
+  section.open = last
+  const header = section.firstElementChild
+  header.title = c.path + ' · ' + c.location + ' · ' + c.body
   const clock = node('span', 'duration', duration(group))
-  clock.title = '累计执行时间，不含等待补充的时间'
-  section.firstElementChild.append(clock, node('span', 'badge ' + latest.state, latest.label))
-  group.forEach((t, i) => section.append(run(t, i > 0)))
+  clock.title = '累计修复用时，批量修复按整批用时统计'
+  const status = latest.stopping ? '正在停止' : c.label || latest.label
+  header.append(clock, node('span', 'badge ' + latest.state, status))
+  group.forEach((t, i) => section.append(run(t, i > 0, t === latest)))
   section.ontoggle = () => contextFor(section)
+  header.onclick = () => {
+    if (!section.open && !draftIds && !pending) {
+      scope = c.id
+      controls()
+    }
+  }
   return section
-}
-function runElement(id) {
-  return Array.from(main.querySelectorAll('.run')).find((el) => el.dataset.id === id)
 }
 function toBottom() {
   window.scrollTo(0, document.documentElement.scrollHeight)
@@ -431,20 +466,22 @@ function renderTurns(turns) {
       prose('在行号旁点「+」，输入评论后选择「保存并修复」。也可以一次派发多条草稿。'),
     )
     previous = []
+    threads.clear()
     updateStatus()
     return
   }
   if (!previous.length) main.replaceChildren()
   const existing = main.querySelectorAll(':scope > .turn')
 
-  const oldGroups = groups(previous)
+  const oldGroups = threads
   const grouped = groups(turns)
+  threads = grouped
   Array.from(grouped.values()).forEach((group, i) => {
     const old = existing[i]
-    const id = group[0].id
+    const id = group[0].issues[0].id
     const prior = oldGroups.get(id)
     if (old?.dataset.id === id && JSON.stringify(prior) === JSON.stringify(group)) return
-    const current = frame(group, i, group.at(-1) === turns.at(-1))
+    const current = frame(group, group.at(-1).id === turns.at(-1).id && turns.at(-1).issues[0].id === id)
     if (old) {
       if (old.dataset.id === id) {
         current.open = old.open || group.length > prior.length
@@ -475,60 +512,68 @@ let pending = false,
   writable = false,
   scope = '',
   draftIds
-function defaultScope(preferred) {
-  const available = (t) => (t.acceptsInput && !t.stopping && t.issues.length) || t.eligible.length
-  return (
-    (previous.find((t) => t.id === preferred && available(t)) ?? previous.findLast(available))?.id ?? ''
-  )
+function eligibleIds() {
+  return previous.flatMap((t) => t.eligible)
 }
-function ids() {
-  const live = inFlight()
-  if (live) return live.issues.map((c) => c.id)
-  return previous.filter((t) => scope === 'all' || scope === t.id).flatMap((t) => t.eligible)
+function currentEntry(id = scope) {
+  return threads.get(id)?.at(-1)
+}
+function defaultScope(preferred) {
+  if (preferred && threads.has(preferred)) return preferred
+  for (let i = previous.length - 1; i >= 0; --i) {
+    const t = previous[i]
+    const c = t.issues.find(
+      (c) =>
+        currentEntry(c.id)?.id === t.id && ((t.acceptsInput && !t.stopping) || t.eligible.includes(c.id)),
+    )
+    if (c) return c.id
+  }
+  return previous.at(-1)?.issues[0]?.id ?? ''
 }
 function inFlight() {
-  return previous.find((t) => t.id === scope && t.acceptsInput && !t.stopping)
+  const t = currentEntry()
+  return t?.acceptsInput && !t.stopping ? t : undefined
+}
+function ids() {
+  if (scope === 'all') return eligibleIds()
+  return inFlight() || currentEntry()?.eligible.length ? [scope] : []
 }
 function controls() {
-  const selected = ids()
-  const index = previous.findIndex((t) => t.id === scope)
-  const count = selected.length
-  const total = previous.reduce((n, t) => n + t.eligible.length, 0)
+  const selected = ids(),
+    total = eligibleIds().length
   const changed = draftIds && JSON.stringify(draftIds) !== JSON.stringify(selected)
-  const title = scope === 'all' ? '全部修复' : '第 ' + (previous[index]?.round?.number ?? index + 1) + ' 轮'
-  target.textContent = changed
-    ? '范围已变化，请重新选择'
-    : count
-      ? title + ' · ' + count + ' 条'
-      : total
-        ? '点「回复本轮」选择目标'
-        : '暂无可调整的评论'
-  batch.hidden = pending || !total || (!changed && scope !== 'all' && total === count)
-  batch.textContent = scope === 'all' ? '仅回复最近一轮' : '调整全部 ' + total + ' 条'
-  input.disabled = pending
-  const questionIndex = index >= 0 ? index : previous.length - 1
-  const questionNumber = previous[questionIndex]?.round?.number ?? questionIndex + 1
-  askSeparate.disabled = pending || questionIndex < 0 || !input.value.trim()
-  askSeparate.title = 'Ctrl+Enter · 就第 ' + questionNumber + ' 轮向问答模型提问，只读，不修改代码'
-  if ((!count || !writable) && !changed) target.textContent = '第 ' + questionNumber + ' 轮 · 仅可提问'
-  send.hidden = !writable
-  input.placeholder =
-    count && writable ? '补充修改要求，或 Ctrl+Enter 单独提问…' : '输入问题，Ctrl+Enter 单独提问…'
-  send.disabled = pending || !count || !writable || !input.value.trim() || !!changed
-  const live = inFlight()
+  const entry = currentEntry(),
+    c = entry?.issues[0],
+    live = inFlight()
   const direct = live && liveById[live.id]?.steerable
-  if (live) {
-    input.placeholder = direct ? '补充或调整当前修复…' : '本轮结束后，继续修复这批评论…'
-    target.textContent = title + (direct ? ' · 直接补充到本轮' : ' · 完成后自动发送')
-    batch.hidden = true
-  }
-  send.textContent = scope === 'all' ? '统一调整' : live && !direct ? '排队补充' : '补充本轮'
-  send.title = '向项目 AI 发送修复指令，允许修改代码。Enter 发送，Shift+Enter 换行'
-  for (const section of main.querySelectorAll('.run')) {
-    const button = section.querySelector('.reply-round')
+  const label = scope === 'all' ? '全部 ' + total + ' 条评论' : locationLabel(c)
+  target.textContent = changed
+    ? '评论已变化，请重新选择'
+    : label +
+      (live ? (direct ? ' · 实时补充' : ' · 排队补充') : !selected.length || !writable ? ' · 仅可提问' : '')
+  target.title = c ? c.path + ' · ' + c.body : label
+  batch.hidden = !writable || pending || !!live || (!changed && scope !== 'all' && total < 2)
+  batch.textContent = scope === 'all' ? '仅回复一条' : '调整全部 ' + total + ' 条'
+  input.disabled = pending
+  askSeparate.disabled = pending || !c || !input.value.trim()
+  askSeparate.title = c ? 'Ctrl+Enter · 只读提问 · ' + label : '请先选择一条评论'
+  send.hidden = !writable
+  send.disabled = pending || !selected.length || !writable || !input.value.trim() || !!changed
+  input.placeholder =
+    scope === 'all'
+      ? '给全部待核对评论补充修改要求…'
+      : selected.length && writable
+        ? '补充这条评论的要求，或 Ctrl+Enter 单独提问…'
+        : '输入问题，Ctrl+Enter 单独提问…'
+  send.textContent = scope === 'all' ? '统一调整' : live && !direct ? '排队补充' : '补充修复'
+  send.title = 'Enter 发送修复要求，Shift+Enter 换行'
+  for (const section of main.querySelectorAll('.turn')) {
+    const button = section.querySelector('.reply-comment')
+    const chosen = !changed && scope === section.dataset.id
+    section.classList.toggle('chosen', chosen)
     if (button) {
       button.disabled = pending
-      button.setAttribute('aria-pressed', String(!changed && scope === section.dataset.id))
+      button.setAttribute('aria-pressed', String(chosen))
     }
   }
 }
@@ -540,25 +585,25 @@ function choose(id) {
   controls()
   input.focus({ preventScroll: true })
 }
-batch.onclick = () => choose(scope === 'all' ? previous.findLast((t) => t.eligible.length)?.id : 'all')
+batch.onclick = () => choose(scope === 'all' ? defaultScope() : 'all')
 input.oninput = () => {
-  if (!input.value.trim()) {
-    draftIds = undefined
-    if (!ids().length) scope = defaultScope()
-  } else if (!draftIds && ids().length) draftIds = ids()
+  if (!input.value.trim()) draftIds = undefined
+  else if (!draftIds) draftIds = ids()
   controls()
 }
 function scrollToLatest() {
   const last = previous.at(-1)
-  if (last && groupId(last) !== main.lastElementChild?.dataset.id) {
-    requestAnimationFrame(() => focusTurn(last.id))
-  } else toBottom()
+  if (!last) return
+  const c = last.issues.find((c) => c.id === scope) ?? last.issues[0]
+  if (!c) return
+  requestAnimationFrame(() => focusComment(c.id, true))
 }
-function focusTurn(id) {
-  const active = runElement(id)
+function focusComment(id, tail = false) {
+  const active = Array.from(main.children).find((el) => el.dataset.id === id)
   if (!active) return
-  active.closest('.turn').open = true
-  active.scrollIntoView({ block: 'start' })
+  active.open = true
+  if (tail) active.lastElementChild.scrollIntoView({ block: 'end' })
+  else active.scrollIntoView({ block: 'start' })
 }
 askSeparate.onclick = () => {
   controls()
@@ -566,8 +611,12 @@ askSeparate.onclick = () => {
   pending = true
   error.hidden = true
   controls()
-  const turn = previous.find((t) => t.id === scope) ?? previous.at(-1)
-  api.postMessage({ type: 'askSeparate', scope: turn.id, text: input.value.trim() })
+  api.postMessage({
+    type: 'askSeparate',
+    scope: currentEntry().id,
+    commentId: scope,
+    text: input.value.trim(),
+  })
 }
 form.onsubmit = (e) => {
   e.preventDefault()
@@ -576,14 +625,10 @@ form.onsubmit = (e) => {
   pending = true
   error.hidden = true
   controls()
-  if (inFlight())
-    api.postMessage({
-      type: 'supplement',
-      scope,
-      text: input.value.trim(),
-      steer: !!liveById[scope]?.steerable,
-    })
-  else api.postMessage({ type: 'adjust', scope, ids: ids(), text: input.value.trim() })
+  const t = currentEntry()
+  const msg = { scope: t?.id ?? 'all', commentId: t ? scope : undefined, text: input.value.trim() }
+  if (inFlight()) api.postMessage({ ...msg, type: 'supplement', steer: !!liveById[t.id]?.steerable })
+  else api.postMessage({ ...msg, type: 'adjust', ids: ids() })
 }
 input.onkeydown = (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return
@@ -595,9 +640,9 @@ window.addEventListener('message', ({ data: m }) => {
   if (m.type === 'context') {
     contexts.set(m.id, m.contexts)
     if (contexts.size > 12) contexts.delete(contexts.keys().next().value)
-    const section = Array.from(main.children).find((e) => e.dataset.id === m.id)
+    const sections = Array.from(main.children).filter((e) => e.dataset.context === m.id)
     const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 60
-    if (section) contextFor(section)
+    sections.forEach(contextFor)
     if (pinned) toBottom()
     return
   }
@@ -616,12 +661,16 @@ window.addEventListener('message', ({ data: m }) => {
         renderTurns(next)
       } else {
         previous[index] = t
-        const timeline = runElement(m.id)?.querySelector('.timeline')
-        if (timeline) {
-          const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 48
-          renderSteps(timeline, t.steps ?? [])
-          if (pinned) window.scrollTo(0, document.documentElement.scrollHeight)
+        const pinned = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 48
+        for (const el of main.querySelectorAll('.run')) {
+          if (el.dataset.id !== m.id) continue
+          const id = el.closest('.turn').dataset.id
+          const steps = visibleSteps(t, id)
+          const row = threads.get(id)?.find((x) => x.id === m.id)
+          if (row) row.steps = steps
+          if (!el.querySelector('.shared:not([open])')) renderSteps(el.querySelector('.timeline'), steps)
         }
+        if (pinned) toBottom()
       }
     }
     updateStatus()
@@ -636,8 +685,10 @@ window.addEventListener('message', ({ data: m }) => {
     form.hidden = !previous.length
     // A resolved, cancelled or superseded last turn cannot receive a follow-up.
     // Never silently redirect an existing draft to a different set of comments.
-    if (!draftIds && !pending && (m.focus || added || !ids().length)) scope = defaultScope(m.focus)
-    if (m.focus) requestAnimationFrame(() => focusTurn(m.focus))
+    const focus = m.focusComment ?? previous.find((t) => t.id === m.focus)?.issues[0]?.id
+    if (!draftIds && !pending && (focus || added || (!threads.has(scope) && scope !== 'all')))
+      scope = defaultScope(focus)
+    if (focus) requestAnimationFrame(() => focusComment(focus))
     else if (added) scrollToLatest()
     controls()
     return
@@ -645,10 +696,10 @@ window.addEventListener('message', ({ data: m }) => {
   if (m.type !== 'submitted' && m.type !== 'asked' && m.type !== 'error') return
   pending = false
   if (m.type === 'submitted' || m.type === 'asked') {
-    scope = defaultScope(m.type === 'asked' ? scope : m.scope)
+    scope = defaultScope(m.scope ?? scope)
     input.value = ''
     draftIds = undefined
-    scrollToLatest()
+    if (m.type !== 'asked') requestAnimationFrame(() => focusComment(scope, true))
   } else {
     error.textContent = m.message
     error.hidden = false

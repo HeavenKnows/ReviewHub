@@ -33,7 +33,7 @@ export type DiffMessage =
       revision?: number
       fix?: boolean
     })
-  | { type: 'resolve' | 'reopen' | 'linkedDiff'; commentId: string; revision: number }
+  | { type: 'resolve' | 'reopen' | 'linkedDiff' | 'chat'; commentId: string; revision: number }
   | (Selection & { type: 'comment'; body: string; fix?: boolean })
 
 // A page remains tied to the exact pair of texts used to render it. Use the
@@ -52,6 +52,7 @@ export class DiffPage {
     readonly comparisonOnly: boolean,
     readonly source = false,
     private readonly repair = false,
+    private readonly hasRepair: (id: string) => boolean = () => false,
   ) {
     this.reviewId = review.id
     this.version = review.current
@@ -94,6 +95,7 @@ export class DiffPage {
               {
                 id: c.id,
                 revision: c.revision,
+                hasRepair: this.hasRepair(c.id),
                 resolved: c.status === 'resolved',
                 pending: !!c.ai?.pending,
                 continuable: canContinue(c),
@@ -169,6 +171,10 @@ export class DiffPage {
     }
     if (!('side' in m)) {
       const c = this.details(r).comments.find((x) => x.id === m.commentId && x.side === 'after')
+      if (m.type === 'chat') {
+        check(c?.hasRepair && c.revision === m.revision, '评论已变化，请刷新。')
+        return { type: 'thread', command: 'chat', id: c.id } as const
+      }
       check(
         current &&
           r.status === 'active' &&

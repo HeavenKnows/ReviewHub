@@ -3,7 +3,7 @@ import { detailColumn } from './detailColumn'
 import { randomBytes } from 'node:crypto'
 import type { Task, Review, FollowUp } from './model'
 import type { Activity } from './codexSession'
-import { repairRounds, repairTurn } from './chatView'
+import { repairTurn } from './chatView'
 import { acceptanceQueue, acceptanceLabel } from './acceptance'
 import { zh } from './labels'
 
@@ -14,9 +14,9 @@ type Actions = {
   source: (taskId: string, commentId: string) => void
   jump: (path: string, line: number, taskId?: string) => Promise<void>
   stop: (taskId: string) => Promise<void>
-  input: (taskId: string) => { queuedText: string; acceptsInput: boolean }
-  askSeparate: (taskId: string, text: string) => void
-  supplement: (taskId: string, text: string, steer: boolean) => Promise<void>
+  input: (taskId: string) => { queuedByComment: Record<string, string>; acceptsInput: boolean }
+  askSeparate: (commentId: string, text: string) => void
+  supplement: (taskId: string, text: string, steer: boolean, commentId: string) => Promise<void>
   adjust: (request: FollowUp, ids: string[]) => Promise<void>
 }
 export class FixChat implements v.Disposable {
@@ -27,6 +27,7 @@ export class FixChat implements v.Disposable {
   private live = new Map<string, Activity>()
   private ready = false
   private focus?: string
+  private focusComment?: string
   constructor(
     private context: v.ExtensionContext,
     private actions: Actions,
@@ -39,6 +40,7 @@ export class FixChat implements v.Disposable {
     this.live.clear()
     this.ready = false
     this.focus = undefined
+    this.focusComment = undefined
   }
   private publish() {
     if (!this.ready || !this.panel) return
@@ -48,12 +50,15 @@ export class FixChat implements v.Disposable {
       live: Object.fromEntries(this.live),
       writable: this.writable,
       focus: this.focus,
+      focusComment: this.focusComment,
     })
     this.focus = undefined
+    this.focusComment = undefined
   }
-  show(r: Review, tasks: Task[], taskId?: string, focusPanel = false) {
+  show(r: Review, tasks: Task[], taskId?: string, focusPanel = false, commentId?: string) {
     if (this.id !== r.id) this.dispose()
     this.focus = taskId
+    this.focusComment = commentId
     if (!this.panel) {
       const assets = v.Uri.joinPath(this.context.extensionUri, 'media')
       const dist = v.Uri.joinPath(this.context.extensionUri, 'dist')
@@ -122,12 +127,13 @@ export class FixChat implements v.Disposable {
             await this.actions.stop(task.id).catch((e) => v.window.showWarningMessage(zh(e.message)))
           return
         }
+        const selected = this.turns.find((t) => t.id === msg.scope)
+        const issue = selected?.issues.find((c) => c.id === msg.commentId)
         if (msg.type === 'askSeparate') {
           try {
             const text = typeof msg.text === 'string' ? msg.text.trim() : ''
-            if (busy || !text || text.length > 4000 || !this.turns.some((t) => t.id === msg.scope))
-              throw Error('请确认提问内容与修复轮次。')
-            this.actions.askSeparate(msg.scope, text)
+            if (busy || !text || text.length > 4000 || !issue) throw Error('请确认问题和关联评论。')
+            this.actions.askSeparate(issue.id, text)
             send({ type: 'asked' })
           } catch (e) {
             send({ type: 'error', message: e instanceof Error ? zh(e.message) : '提问失败。' })
@@ -141,13 +147,14 @@ export class FixChat implements v.Disposable {
             if (
               !this.writable ||
               !t?.acceptsInput ||
+              !issue ||
               typeof msg.text !== 'string' ||
               msg.text.length > 4000 ||
-              (!msg.text.trim() && !t.queuedText)
+              (!msg.text.trim() && !t.queuedByComment[issue.id])
             )
-              throw Error('本轮状态已变化，请核对后再发送。')
-            await this.actions.supplement(t.id, msg.text.trim(), msg.steer === true)
-            send({ type: msg.text.trim() ? 'submitted' : 'withdrawn', scope: t.id })
+              throw Error('评论状态已变化，请核对后再发送。')
+            await this.actions.supplement(t.id, msg.text.trim(), msg.steer === true, issue.id)
+            send({ type: msg.text.trim() ? 'submitted' : 'withdrawn', scope: issue.id })
           } catch (e) {
             send({ type: 'error', message: e instanceof Error ? zh(e.message) : '发送失败。' })
           } finally {
@@ -157,8 +164,12 @@ export class FixChat implements v.Disposable {
         }
         if (busy || msg.type !== 'adjust' || typeof msg.text !== 'string') return
         const text = msg.text.trim()
-        const turn = this.turns.find((t) => t.id === msg.scope)
-        const targets = msg.scope === 'all' ? this.turns.flatMap((t) => t.eligible) : turn?.eligible
+        const targets =
+          msg.scope === 'all'
+            ? this.turns.flatMap((t) => t.eligible)
+            : issue && selected?.eligible.includes(issue.id)
+              ? [issue.id]
+              : []
         if (
           !this.writable ||
           !text ||
@@ -174,12 +185,12 @@ export class FixChat implements v.Disposable {
         try {
           await this.actions.adjust(
             {
-              ...(turn ? { kind: 'round', taskId: turn.id } : { kind: 'all' }),
+              kind: msg.scope === 'all' ? 'all' : 'thread',
               text,
             },
             targets,
           )
-          send({ type: 'submitted' })
+          send({ type: 'submitted', scope: issue?.id })
         } catch (e) {
           send({ type: 'error', message: e instanceof Error ? zh(e.message) : '请求失败。' })
         } finally {
@@ -234,7 +245,7 @@ export class FixChat implements v.Disposable {
     let turn
     if (message || previous.state !== task.state || activity?.session) {
       turn = {
-        ...repairTurn(task, undefined, undefined, previous.round),
+        ...repairTurn(task),
         ...this.actions.input?.(task.id),
         issues: previous.issues,
       }
@@ -262,9 +273,8 @@ export class FixChat implements v.Disposable {
     const comments = new Map(r.comments.map((c) => [c.id, c]))
     const available = new Map([...queue.keys()].map((id) => [id, comments.get(id)!.revision]))
     const findings = new Set(r.comments.filter((c) => c.ai).map((c) => c.id))
-    const rounds = repairRounds(tasks)
     const turns = tasks.map((task) => {
-      const turn = repairTurn(task, available, findings, rounds.get(task.id))
+      const turn = repairTurn(task, available, findings)
       if (!turn.end && !turn.stopping) Object.assign(turn, this.actions.input?.(task.id))
       if (!task.report) return turn
       turn.eligible = turn.eligible.filter((id) => queue.get(id)?.task.id === task.id)

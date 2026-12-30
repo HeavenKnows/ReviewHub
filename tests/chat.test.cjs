@@ -52,7 +52,7 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
       review: (...args) => reviews.push(args),
       source: (...args) => opens.push(args),
       open: (...args) => opens.push(args),
-      input: () => ({ acceptsInput: true, queuedText: '' }),
+      input: () => ({ acceptsInput: true, queuedByComment: {} }),
       stop: async (id) => control.push(['stop', id]),
       askSeparate: (...args) => questions.push(args),
       supplement: async (...args) => control.push(args),
@@ -83,25 +83,25 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
   await probe.receive({ type: 'ask', scope: task.id, text: 'old action' })
   await probe.receive({ type: 'askSeparate', scope: 'bogus', text: 'skip' })
   assert.equal(probe.messages.at(-1).type, 'error')
-  await probe.receive({ type: 'askSeparate', scope: task.id, text: ' 为什么 ' })
-  assert.deepEqual(questions, [[task.id, '为什么']])
+  await probe.receive({ type: 'askSeparate', scope: task.id, commentId: c.id, text: ' 为什么 ' })
+  assert.deepEqual(questions, [[c.id, '为什么']])
   assert.equal(probe.messages.at(-1).type, 'asked')
   await probe.receive({ type: 'adjust', scope: task.id, text: 'changed', ids: ['wrong'] })
   assert.equal(probe.messages.at(-1).type, 'error')
   assert.equal(requests.length, 0)
-  await probe.receive({ type: 'adjust', scope: task.id, text: '补测试', ids: [c.id] })
-  assert.deepEqual(requests[0], { kind: 'round', taskId: task.id, text: '补测试' })
+  await probe.receive({ type: 'adjust', scope: task.id, commentId: c.id, text: '补测试', ids: [c.id] })
+  assert.deepEqual(requests[0], { kind: 'thread', text: '补测试' })
   await probe.receive({ type: 'adjust', scope: 'all', text: '统一调整', ids: [c.id] })
   assert.deepEqual(requests[1], { kind: 'all', text: '统一调整' })
   await probe.receive({ type: 'adjust', scope: 'invalid', text: 'invalid' })
   await probe.receive({ type: 'stop', id: task.id })
   assert.deepEqual(control, [])
   chat.update(review, [{ ...task, mode: 'codex', state: 'running', report: undefined }])
-  await probe.receive({ type: 'supplement', scope: task.id, text: '继续', steer: true })
+  await probe.receive({ type: 'supplement', scope: task.id, commentId: c.id, text: '继续', steer: true })
   await probe.receive({ type: 'stop', id: 'wrong' })
   await probe.receive({ type: 'stop', id: task.id })
   assert.deepEqual(control, [
-    [task.id, '继续', true],
+    [task.id, '继续', true, c.id],
     ['stop', task.id],
   ])
   chat.update({ ...review, status: 'complete' }, [task])
@@ -125,5 +125,16 @@ test('Repair chat focuses a turn and accepts only explicit, current repair targe
   assert.equal(resolved.label, '已解决')
   assert.equal(resolved.issues[0].label, '已解决')
   assert.deepEqual(resolved.eligible, [])
+  const sibling = { ...c, id: 'sibling', body: 'other', status: 'ready_for_review' }
+  const batch = structuredClone(task)
+  batch.payload.comments.push({ ...batch.payload.comments[0], id: sibling.id, body: sibling.body })
+  batch.report.comments.push({ ...batch.report.comments[0], commentId: sibling.id })
+  chat.update({ ...review, comments: [...review.comments, sibling] }, [batch])
+  const adjustment = { type: 'adjust', scope: task.id, commentId: sibling.id, text: 'only this one' }
+  await probe.receive({ ...adjustment, ids: [c.id, sibling.id] })
+  assert.equal(probe.messages.at(-1).type, 'error')
+  await probe.receive({ ...adjustment, ids: [sibling.id] })
+  assert.equal(probe.messages.at(-1).type, 'submitted')
+  assert.deepEqual(requests.at(-1), { kind: 'thread', text: 'only this one' })
   chat.dispose()
 })

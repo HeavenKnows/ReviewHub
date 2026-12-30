@@ -17,21 +17,24 @@ function load(t, source, mock) {
   })
   return [f, require(outfile)]
 }
-test('Round follow-ups retain their frame across other tasks and a history reload', (t) => {
-  const [, { repairRounds }] = load(t, 'chatView')
-  const make = (id, kind, taskId) => ({ id, payload: { followUp: kind ? { kind, taskId } : undefined } })
-  const rounds = repairRounds([
-    make('a'),
-    make('b'),
-    make('c', 'round', 'a'),
-    make('d', 'round', 'c'),
-    make('e', 'all'),
-    make('f', 'round', 'missing'),
-  ])
-  assert.deepEqual(rounds.get('c'), { root: 'a', number: 1, part: 2 })
-  assert.deepEqual(rounds.get('d'), { root: 'a', number: 1, part: 3 })
-  assert.deepEqual(rounds.get('e'), { root: 'e', number: 3, part: 1 })
-  assert.deepEqual(rounds.get('f'), { root: 'f', number: 4, part: 1 })
+test('A comment question includes its history but excludes batch siblings, even at identical path and line', (t) => {
+  const [f, { repairQuestionSource }] = load(t, 'chatView')
+  const r = f.create()
+  const first = f.comment(r, 'selected issue')
+  const other = f.comment(r, 'private sibling')
+  const task = f.rpc('enqueue', r.id)
+  task.report = f.report(task)
+  task.events.push(
+    { type: 'input ' + other.id + ' other request' },
+    { type: 'input ' + first.id + ' my request' },
+  )
+  task.report.comments.find((x) => x.commentId === other.id).report = 'other fix'
+  const follow = structuredClone(task)
+  follow.payload.followUp = { kind: 'thread', text: 'follow up' }
+  const source = repairQuestionSource([task, follow], first.id)
+  assert.match(source.text, /my request/)
+  assert.match(source.text, /follow up/)
+  assert.doesNotMatch(source.text, /private sibling|other fix|other request/)
 })
 test('Read-only questions use the selected repair comments and report, never the task internals', (t) => {
   const [f, { repairQuestionSource }] = load(t, 'chatView')
@@ -39,13 +42,13 @@ test('Read-only questions use the selected repair comments and report, never the
   f.comment(r, 'request')
   const task = f.rpc('enqueue', r.id)
   task.report = f.report(task)
-  const source = repairQuestionSource(task, 8)
-  assert.deepEqual(source.repair, { id: task.id, round: 8 })
+  const source = repairQuestionSource([task], task.payload.comments[0].id)
+  assert.deepEqual(source.repair, { id: task.payload.comments[0].id })
   assert.match(source.text, /request/)
   assert.match(source.text, /done/)
   assert.ok(!source.text.includes(f.repo))
   task.payload.comments[0].body = 'x'.repeat(18000)
-  assert.ok(repairQuestionSource(task, 8).text.length <= 16000)
+  assert.ok(repairQuestionSource([task], task.payload.comments[0].id).text.length <= 16000)
 })
 test('Row dispatch cannot fall back to tree selection and batch controls select only eligible drafts', async (t) => {
   const [f, { pickRepairs, singleDraft }] = load(
@@ -91,7 +94,9 @@ test('Row dispatch cannot fall back to tree selection and batch controls select 
     assert.ok(
       actions.some(
         (a) =>
-          a.when.endsWith('== ' + kind) &&
+          (kind === 'commentsGroup'
+            ? a.when.endsWith('== ' + kind)
+            : a.when.endsWith('/^' + kind + '(WithRepair)?$/')) &&
           a.command === 'reviewhub.' + (kind === 'commentsGroup' ? 'all' : 'selected'),
       ),
     )
@@ -157,7 +162,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(method==='turn/steer'){
    assert.equal(p.threadId,thread)
    assert.equal(p.expectedTurnId,'2')
-   assert.match(p.input[0].text,/补充测试/)
+   assert.match(p.input[0].text,/仅针对 commentId/);assert.match(p.input[0].text,/补充测试/)
    send({turnId:'2'})
    return
  }
@@ -206,11 +211,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       let sent
       const result = await worker.run(process.execPath, f.cli, f.env, task, (message, state) => {
         events.push({ message, state })
-        if (supplement && state?.steerable) sent = worker.steer(task.id, '补充测试')
+        if (supplement && state?.steerable) sent = worker.steer(task.id, '补充测试', c.id)
       })
       if (supplement) {
         await sent
-        assert.ok(result.events.some((e) => e.type === 'steer 补充测试'))
+        assert.ok(result.events.some((e) => e.type === 'input ' + c.id + ' 补充测试'))
         await assert.rejects(worker.steer(task.id, 'already finished'))
       }
       assert.doesNotMatch(JSON.stringify(events), /PRIVATE|FOREIGN|schemaVersion/)

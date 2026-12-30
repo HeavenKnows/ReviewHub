@@ -27,7 +27,7 @@ import type { Progress } from './codexSession'
 import { acceptanceQueue, verificationPrompt } from './acceptance'
 import { ask } from './ask'
 import { FixChat } from './chat'
-import { repairQuestionSource, repairRounds } from './chatView'
+import { repairQuestionSource } from './chatView'
 import { DiffView } from './diffView'
 import { DiffPage, type Comparison } from './diffPage'
 import { CommitPicker } from './commitPicker'
@@ -76,42 +76,49 @@ export function activate(context: v.ExtensionContext) {
   const worker = new RepairWorker()
   const interactive = new ReviewWorker()
   context.subscriptions.push(worker, interactive)
-  const queuedInputs = new Map<string, string>()
+  const queuedInputs = new Map<string, Map<string, string>>()
   const steering = new Set<string>()
   const chat = new FixChat(context, {
     stop: stopTask,
     input(taskId) {
-      return { queuedText: queuedInputs.get(taskId) ?? '', acceptsInput: streamingTasks.has(taskId) }
+      return {
+        queuedByComment: Object.fromEntries(queuedInputs.get(taskId) ?? []),
+        acceptsInput: streamingTasks.has(taskId),
+      }
     },
-    askSeparate(taskId, text) {
+    askSeparate(commentId, text) {
       const current = review()
-      const index = tasks.findIndex((t) => t.id === taskId && t.reviewId === current.id)
-      ensure(index >= 0, '修复轮次已变化。')
       questions.show(
         aiRoot(current),
-        repairQuestionSource(tasks[index], repairRounds(tasks).get(taskId)!.number),
+        repairQuestionSource(tasks, commentId),
         projectAI.forQuestions(current),
         undefined,
         text,
       )
     },
-    async supplement(taskId, text, steer) {
+    async supplement(taskId, text, steer, commentId) {
       const current = review()
       const t = tasks.find((x) => x.id === taskId && x.reviewId === current.id)
       ensure(
-        t && !t.cancelRequested && streamingTasks.has(taskId) && ['running', 'queued'].includes(t.state),
-        '本轮已结束。请检查结果后发送。',
+        t &&
+          t.payload.comments.some((c) => c.id === commentId) &&
+          !t.cancelRequested &&
+          streamingTasks.has(taskId) &&
+          ['running', 'queued'].includes(t.state),
+        '本次修复已结束。请检查结果后发送。',
       )
       if (steer) {
-        ensure(text && steering.has(taskId), '本轮已无法实时接收补充，请核对后重试。')
-        await worker.steer(taskId, text)
+        ensure(text && steering.has(taskId), '本次修复已无法实时接收补充，请核对后重试。')
+        await worker.steer(taskId, text, commentId)
         if (r?.id === current.id) await reload()
         return
       }
-      const combined = [queuedInputs.get(taskId), text].filter(Boolean).join('\n')
-      ensure(!text || combined.length <= 4000, '本轮排队补充累计不能超过 4000 字。')
-      if (text) queuedInputs.set(taskId, combined)
-      else queuedInputs.delete(taskId)
+      const queued = queuedInputs.get(taskId) ?? new Map<string, string>()
+      const combined = [queued.get(commentId), text].filter(Boolean).join('\n')
+      ensure(!text || combined.length <= 4000, '本次修复排队补充累计不能超过 4000 字。')
+      if (text) queued.set(commentId, combined)
+      else queued.delete(commentId)
+      queuedInputs.set(taskId, queued)
       chat.update(current, tasks)
     },
     review(taskId, commentId) {
@@ -181,7 +188,9 @@ export function activate(context: v.ExtensionContext) {
     jump: (path, line) => jumpToReference(path, line),
     async adjust(request, ids) {
       const current = review()
-      const targets = followTargets(current, tasks, request.taskId)
+      const targets = followTargets(current, tasks).filter(
+        (c) => request.kind === 'all' || ids.includes(c.id),
+      )
       ensure(
         targets.length === ids.length && targets.every((c) => ids.includes(c.id)),
         '可修改的评论已变化，请重新选择。',
@@ -252,6 +261,8 @@ export function activate(context: v.ExtensionContext) {
         if (x === reviewTree?.comments) i.id = 'comments/' + r?.id
         if (x.kind === 'file') i.id = 'source/' + r?.id + '/' + x.path
         i.contextValue = x.viewKind ?? x.kind
+        if (x.id && ['comment', 'aiDraft'].includes(x.kind) && reviewTree?.hasRepair(x.id))
+          i.contextValue += 'WithRepair'
         i.description = x.detail
         if (x.checked !== undefined)
           i.checkboxState = x.checked ? v.TreeItemCheckboxState.Checked : v.TreeItemCheckboxState.Unchecked
@@ -491,7 +502,7 @@ export function activate(context: v.ExtensionContext) {
       body.appendText('相关文件后来有变化，以下是修复当时的快照。请检查最新代码。').appendMarkdown('\n\n')
     if (!proof || proof.warning)
       body
-        .appendText(proof?.warning ?? '旧版报告没有逐条关联，请检查本轮完整 Diff。')
+        .appendText(proof?.warning ?? '旧版报告没有逐条关联，请检查本次修复完整 Diff。')
         .appendMarkdown('\n\n')
     for (const link of proof?.links.slice(0, 2) ?? []) {
       const location = link.added ? 'L' + link.line : '原 L' + link.oldLine
@@ -521,7 +532,7 @@ export function activate(context: v.ExtensionContext) {
       tests.length
         ? '关联测试 · 执行方自报'
         : task.report?.tests.length
-          ? '本轮有测试，未关联到此评论'
+          ? '本次修复有测试，未关联到此评论'
           : '未提供测试结果',
     )
     for (const test of tests.slice(0, 3)) {
@@ -944,7 +955,7 @@ export function activate(context: v.ExtensionContext) {
           data.tasks.some((n) => n.id === t.id && !['running', 'queued'].includes(n.state)),
       )
     )
-      void win.showInformationMessage('ReviewHub · 任务已更新，请在「任务」中查看结果。')
+      void win.showInformationMessage('ReviewHub · 修复状态已更新，请在「修复详情」中查看。')
     const needsReview = new Set<string>(
       data.review.files.filter((f) => f.progress === 'needs_rereview').map((f) => f.path),
     )
@@ -1225,9 +1236,20 @@ export function activate(context: v.ExtensionContext) {
       tasks.find((t) => t.id === x?.id) ||
       (
         await win.showQuickPick(
-          [...tasks]
-            .reverse()
-            .map((t) => ({ label: zh(t.state) + ' · ' + zh(t.mode), description: t.id, t })),
+          [...tasks].reverse().map((t) => {
+            const c = t.payload.comments[0]
+            return {
+              label: c.body,
+              description: c.path + ' · L' + (c.range.startLine + 1),
+              detail: [
+                zh(t.state),
+                zh(t.mode),
+                t.payload.comments.length + ' 条评论',
+                t.events[0]?.at,
+              ].join(' · '),
+              t,
+            }
+          }),
         )
       )?.t
     )
@@ -1430,19 +1452,15 @@ export function activate(context: v.ExtensionContext) {
       (options.background && !diffView.current(options.background))
     )
       return
-    const group = task ? repairRounds(tasks).get(task.id) : undefined
-    const round = group?.number
-    const part = group?.part
-    const execution = '第 ' + round + ' 轮' + (part && part > 1 ? ' · 补充 ' + (part - 1) : '')
     const title =
       (source
         ? '源码'
         : mark
           ? '覆盖 · ' + mark.target.slice(0, 8)
           : sinceRepair
-            ? execution + '后至当前'
+            ? '修复后至当前'
             : task
-              ? execution + '修复快照'
+              ? '修复验收'
               : options.original
                 ? '创建时快照'
                 : '审查') +
@@ -1455,6 +1473,7 @@ export function activate(context: v.ExtensionContext) {
       source ? !source.writable : !!task || !!mark || !!options.original || !!options.related,
       !!source,
       !!task && !sinceRepair,
+      (id) => !!reviewTree?.hasRepair(id),
     )
     const inspection = options.inspect
     function inspectState() {
@@ -1482,8 +1501,7 @@ export function activate(context: v.ExtensionContext) {
         diff: page,
         inspection: inspection ? inspectState : undefined,
         external: source?.external,
-        round,
-        part,
+        repair: !!task,
         sinceRepair,
         committed: !options.related && !task && !mark && !source && data.repairView !== 'repaired',
         review: r,
@@ -1584,7 +1602,7 @@ export function activate(context: v.ExtensionContext) {
                 Promise.resolve(action.preview),
               )
             case 'thread':
-              await command(action.command, { id: action.id })
+              await command(action.command, { kind: 'comment', id: action.id })
               return
             case 'edit':
               return writeComment(
@@ -1785,14 +1803,14 @@ export function activate(context: v.ExtensionContext) {
   async function stopTask(id: string) {
     const current = review()
     const t = tasks.find((x) => x.reviewId === current.id && x.id === id)
-    ensure(t && ['queued', 'running', 'interrupted'].includes(t.state), '该任务已结束。')
+    ensure(t && ['queued', 'running', 'interrupted'].includes(t.state), '该修复已结束。')
     const external = t.state === 'interrupted' || (t.state === 'running' && t.mode === 'manual')
     if (
       external &&
       !(await win.showWarningMessage(
         '请先确认外部写入进程已经停止。已有改动将保留。',
         { modal: true },
-        '已停止，取消任务',
+        '已停止，取消修复',
       ))
     )
       return
@@ -1806,7 +1824,7 @@ export function activate(context: v.ExtensionContext) {
     const target = review()
     ensure(
       t.reviewId === target.id && t.state === 'queued' && t.mode !== 'manual',
-      '请选择当前审查中排队的 AI 任务。',
+      '请选择当前审查中排队的修复。',
     )
     if (streamingTasks.has(t.id)) return
     if (!tasks.some((x) => x.id === t.id)) tasks.push(t)
@@ -1841,7 +1859,7 @@ export function activate(context: v.ExtensionContext) {
       completed = !!result.report
       log.appendLine(zh(t.mode) + ' ' + t.id + ' · ' + result.state)
       if (result.state === 'cancelled')
-        void win.showInformationMessage('ReviewHub · 任务已取消，已有改动保留，请核对。')
+        void win.showInformationMessage('ReviewHub · 修复已取消，已有改动保留，请核对。')
       else if (result.state !== 'succeeded')
         void win.showWarningMessage(
           'ReviewHub · ' + zh(result.state) + ' · ' + zh(result.warnings[0] || '请查看修复对话。'),
@@ -1850,14 +1868,14 @@ export function activate(context: v.ExtensionContext) {
     } finally {
       streamingTasks.delete(t.id)
       steering.delete(t.id)
-      const text = queuedInputs.get(t.id)
+      const queued = queuedInputs.get(t.id)
       queuedInputs.delete(t.id)
       if (r?.id === t.reviewId) await reload()
-      if (text) {
-        const targets = completed && r?.id === t.reviewId ? followTargets(r, tasks, t.id) : []
-        if (!targets.length || targets.length !== t.payload.comments.length)
-          void win.showWarningMessage('本轮中断或评论范围已变化，未发送排队补充。')
-        else await dispatch(targets, false, { kind: 'round', taskId: t.id, text })
+      for (const [id, text] of queued ?? []) {
+        const c =
+          completed && r?.id === t.reviewId && followTargets(r, tasks, t.id).find((c) => c.id === id)
+        if (!c) void win.showWarningMessage('修复中断或评论已变化，未发送该评论的排队补充。')
+        else await dispatch([c], false, { kind: 'thread', text }).catch(fail)
       }
     }
   }
@@ -1899,11 +1917,11 @@ export function activate(context: v.ExtensionContext) {
           key: randomUUID(),
         }),
     )
-    ensure(target.id === r?.id, '审查已切换，任务仍在排队。')
+    ensure(target.id === r?.id, '审查已切换，修复仍在排队。')
     if (!manual) {
       if (t.state === 'queued') void launch(t).catch(fail)
       else chat.show(target, tasks)
-    } else if (await win.showInformationMessage('手动任务已创建，等待领取。', '复制提示词'))
+    } else if (await win.showInformationMessage('已准备好手动修复。', '复制提示词'))
       await v.env.clipboard.writeText(await rpc('task.export', { id: t.id, format: 'markdown' }))
     await reload()
   }
@@ -2213,12 +2231,12 @@ export function activate(context: v.ExtensionContext) {
           .filter((change) => !linked.some((l) => l.path === change.path))
           .map((change) => ({
             label: change.path,
-            description: '本轮其他修改 · 未关联',
+            description: '本次修复其他修改 · 未关联',
             line: undefined,
             sinceRepair: false,
           })),
       ]
-      ensure(options.length, '本轮未检测到改动。')
+      ensure(options.length, '本次修复未检测到改动。')
       const selected =
         options.length === 1
           ? options[0]
@@ -2276,7 +2294,7 @@ export function activate(context: v.ExtensionContext) {
             modal: true,
             detail: proof?.stale
               ? '关联文件已变化，请先检查最新代码。'
-              : (proof?.warning ?? '请确认已核对修复结果和本轮警告。'),
+              : (proof?.warning ?? '请确认已核对修复结果和本次修复警告。'),
           },
           '已核对，标记已解决',
         ))
@@ -2397,7 +2415,7 @@ export function activate(context: v.ExtensionContext) {
           {
             modal: true,
             detail:
-              '会清理本次审查的评论、任务、对话及独占快照。保留工作树文件、项目设置和其他审查。此操作无法撤销。',
+              '会清理本次审查的评论、修复记录、对话及独占快照。保留工作树文件、项目设置和其他审查。此操作无法撤销。',
           },
           '删除审查',
         ))
@@ -2406,11 +2424,17 @@ export function activate(context: v.ExtensionContext) {
       const result = await rpc('deleteReview', { id: choice.id, human: true }, folder.fsPath)
       if (choice.id === r?.id) await clearReview()
       if (result.leftovers.length)
-        void win.showWarningMessage('部分任务目录未能清理 · ' + result.leftovers.join('、'))
+        void win.showWarningMessage('部分修复记录目录未能清理 · ' + result.leftovers.join('、'))
       else void win.showInformationMessage('已删除审查 · ' + choice.label)
       return
     }
-    if (k === 'chat') return chat.show(review(), tasks, undefined, true)
+    if (k === 'chat') {
+      const commentId = threads.get(x) ?? (['comment', 'aiDraft'].includes(x?.kind) ? x.id : undefined)
+      const selected =
+        commentId && [...tasks].reverse().find((t) => t.payload.comments.some((c) => c.id === commentId))
+      ensure(!commentId || selected, '此评论还没有修复记录。')
+      return chat.show(review(), tasks, selected?.id, true, commentId)
+    }
     if (k === 'report') return generateReport(review(), projectAI.get(review()) ?? defaultAI)
 
     if (k === 'standard') {
@@ -2754,7 +2778,7 @@ export function activate(context: v.ExtensionContext) {
                 ? '联动改动'
                 : '范围外改动',
           })),
-          { title: '验收本轮修改 · 选择文件查看差异' },
+          { title: '验收修复 · 选择文件查看差异' },
         )
         if (file) return diff(file.label, { task: t })
       }

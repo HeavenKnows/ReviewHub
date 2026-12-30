@@ -34,7 +34,7 @@ function connect<T>(
       req.reject(
         Error(
           mode === 'repair-worker'
-            ? '修复进程已断开，请核对任务状态。'
+            ? '修复进程已断开，请核对修复状态。'
             : '审查进程已断开，请刷新确认保存结果。',
         ),
       )
@@ -65,7 +65,7 @@ function connect<T>(
       return closed
     },
     run(id: string, progress: Progress, request?: object) {
-      if (requests.has(id)) throw Error('任务已在运行。')
+      if (requests.has(id)) throw Error('请求正在处理。')
       clearTimeout(timer)
       return new Promise<T>((resolve, reject) => {
         requests.set(id, { progress, resolve, reject })
@@ -103,9 +103,9 @@ export class RepairWorker {
     }
     return this.client.run(t.id, progress)
   }
-  async steer(taskId: string, text: string) {
-    if (!this.client || this.client.closed) throw Error('当前会话已结束，请等本轮结束后补充。')
-    await this.client.run(randomUUID(), () => {}, { op: 'steer', taskId, text })
+  async steer(taskId: string, text: string, commentId?: string) {
+    if (!this.client || this.client.closed) throw Error('当前会话已结束，请等修复结束后补充。')
+    await this.client.run(randomUUID(), () => {}, { op: 'steer', taskId, text, commentId })
   }
   dispose() {
     this.client?.retire()

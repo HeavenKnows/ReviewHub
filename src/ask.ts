@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import path from 'node:path'
 export type Source = {
-  repair?: { id: string; round: number }
+  repair?: { id: string }
   path: string
   line: number
   end: number

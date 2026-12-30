@@ -78,7 +78,7 @@ exports.run = async () => {
   const inspection = v.window.tabGroups.activeTabGroup
   assert.equal(inspection.viewColumn, codeColumn)
   assert.ok(inspection.activeTab.input instanceof v.TabInputWebview)
-  assert.match(inspection.activeTab.label, /^第 \d+ 轮修复快照 · 中文\.ts$/)
+  assert.equal(inspection.activeTab.label, '修复验收 · 中文.ts')
   // Return to the native editor to exercise the inline next-fix command too.
   await exec('workbench.action.closeActiveEditor')
   await pause(250)

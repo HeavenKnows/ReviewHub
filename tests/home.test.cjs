@@ -44,7 +44,8 @@ function activate(t, setup = () => {}) {
   let tree, receive, resume, receiveChat
   const session = { visible: true, onDidChangeVisibility: noop, selection: [], reveal: async () => {} }
   const reveals = [],
-    eventsFromHost = []
+    eventsFromHost = [],
+    chatEvents = []
   const folder = { uri: new Uri(f.repo), name: 'example' }
   const threads = []
   const api = {
@@ -127,7 +128,7 @@ function activate(t, setup = () => {}) {
           return {
             webview: {
               asWebviewUri: (x) => x,
-              postMessage: noop,
+              postMessage: (m) => chatEvents.push(m),
               onDidReceiveMessage(fn) {
                 receiveChat = fn
                 return { dispose: noop }
@@ -206,6 +207,7 @@ function activate(t, setup = () => {}) {
     messages,
     reveals,
     eventsFromHost,
+    chatEvents,
     receive: (message) => receive(message),
     receiveChat: (message) => receiveChat(message),
     resume: () => resume(),
@@ -777,7 +779,7 @@ test('Immediate fix acknowledges a saved comment before dispatch completes and r
 })
 
 test('Continuous acceptance opens the linked repair, skips without resolving, then advances on approval', async (t) => {
-  const { commands, f, receive, receiveChat, eventsFromHost, messages, tree } = activate(t)
+  const { commands, f, receive, receiveChat, eventsFromHost, messages, tree, chatEvents } = activate(t)
   const file = 'src/中文.ts'
   f.write(file, 'export const text = "😀中文"\nexport const answer = 41\n')
   await commands.get('reviewhub.working')()
@@ -800,7 +802,7 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   await receive({ type: 'ready' })
   const viaLink = eventsFromHost.at(-1)
   assert.ok(!viaLink.task && viaLink.writable && viaLink.after.includes('updated'))
-  assert.equal(viaLink.round, undefined)
+  assert.equal(viaLink.repair, false)
   assert.equal(viaLink.line, 2)
   await receiveChat({ type: 'source', id: task.id, commentId: task.payload.comments[0].id })
   for (let i = 0; i < 100 && eventsFromHost.at(-1).id === viaLink.id; i++)
@@ -811,7 +813,7 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   await commands.get('reviewhub.inspectFixes')()
   await receive({ type: 'ready' })
   const first = eventsFromHost.at(-1)
-  assert.equal(first.round, 1)
+  assert.equal(first.repair, true)
   assert.equal(first.inspection.comment, 'first')
   assert.equal(first.inspection.report, 'done')
   assert.equal(first.line, 1)
@@ -829,8 +831,13 @@ test('Continuous acceptance opens the linked repair, skips without resolving, th
   assert.deepEqual(state(), ['ready_for_review', 'resolved'])
   await receive({ type: 'inspect', id: remaining.id, command: 'resolveNext' })
   assert.deepEqual(state(), ['resolved', 'resolved'])
-  assert.match(tree.getChildren().find((row) => row.kind === 'chat').detail, /最近一轮 · 已解决/)
-  assert.equal(tree.getChildren().find((row) => row.icon === 'tasklist').children[0].detail, '已解决')
+  const rows = tree.getChildren()
+  assert.match(rows.find((row) => row.kind === 'chat').detail, /已解决/)
+  assert.ok(!rows.some((row) => row.icon === 'tasklist' || row.label.startsWith('任务')))
+  const comment = rows.find((row) => row.viewKind === 'commentsGroup').children[1]
+  assert.match(comment.detail, /中文.ts · L/)
+  await commands.get('reviewhub.chat')(comment)
+  assert.equal(chatEvents.findLast((e) => e.type === 'turns')?.focusComment, comment.id)
 })
 
 test('An open repair diff follows the next edit without reopening the file or stealing focus', async (t) => {
